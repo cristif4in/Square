@@ -1180,7 +1180,12 @@ struct PooledConn {
   int fd = -1;         /* raw socket (owned) */
   int kind = 0;        /* 0 plain, 1 OpenSSL TlsSession, 2 SchannelStream */
   void* tls = nullptr; /* owned when kind != 0 */
+  std::chrono::steady_clock::time_point idle_since{}; /* when it was parked */
 };
+
+/* Idle keep-alive connections are dropped after this long instead of being
+ * handed out again: servers close idle connections on their own schedule. */
+static const int kPoolIdleTimeoutMs = 30000;
 static std::mutex g_pool_mtx;
 static std::vector<PooledConn> g_conn_pool;
 
@@ -1204,18 +1209,38 @@ static void conn_close(PooledConn* c) {
   c->key.clear();
 }
 
+/* Drop pooled connections that have been idle too long. */
+static void pool_prune_locked() {
+  auto now = std::chrono::steady_clock::now();
+  for (size_t i = 0; i < g_conn_pool.size();) {
+    long long age = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                        now - g_conn_pool[i].idle_since).count();
+    if (age > kPoolIdleTimeoutMs) {
+      PooledConn c = std::move(g_conn_pool[i]);
+      g_conn_pool.erase(g_conn_pool.begin() + (long)i);
+      conn_close(&c);
+    } else {
+      i++;
+    }
+  }
+}
+
 static void pool_put(PooledConn* c) {
   std::lock_guard<std::mutex> lk(g_pool_mtx);
-  if (c->fd < 0 || g_conn_pool.size() >= 16) { conn_close(c); return; }
+  if (c->fd < 0) { conn_close(c); return; }
+  pool_prune_locked();
+  if (g_conn_pool.size() >= 16) { conn_close(c); return; }
   g_conn_pool.push_back(PooledConn());
   g_conn_pool.back().key = std::move(c->key);
   g_conn_pool.back().fd = c->fd; c->fd = -1;
   g_conn_pool.back().kind = c->kind; c->kind = 0;
   g_conn_pool.back().tls = c->tls; c->tls = nullptr;
+  g_conn_pool.back().idle_since = std::chrono::steady_clock::now();
 }
 
 static bool pool_take(const std::string& key, PooledConn* out) {
   std::lock_guard<std::mutex> lk(g_pool_mtx);
+  pool_prune_locked();
   for (size_t i = 0; i < g_conn_pool.size(); i++) {
     if (g_conn_pool[i].key != key) continue;
     PooledConn c;
@@ -1348,67 +1373,89 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
       }
 
-      TlsSession* tls = nullptr;
-      bool h2_ok_flag = false;
-      if (!https_session(sock, host, timeout_ms, &tls, &out.err, &h2_ok_flag)) return out;
       HttpResult res;
       bool okrd = false;
-      if (getenv("SQRL_H2_DEBUG"))
-        fprintf(stderr, "[h2] alpn h2 negotiated=%d\n", (int)h2_ok_flag);
-      if (h2_ok_flag) {
-        /* HTTP/2 over ALPN */
-        bool h2ran = h2_perform(tls, method, host, pq, "https", extra_headers, jar, cancel,
-                                timeout_ms, &res, &out.err);
-        if (getenv("SQRL_H2_DEBUG"))
-          fprintf(stderr, "[h2] negotiated=%d ran=%d err='%s' status=%d size=%zu\n",
-                  (int)h2_ok_flag, (int)h2ran, out.err.c_str(), res.status, res.body.size());
-        if (!h2ran) {
-          /* h2 failed at the protocol level, retry once over HTTP/1.1 */
-          delete tls;
-          sock.close_fd(); /* close the h2 connection's raw socket */
+      /* Fresh connection, retried once: a handshake or send/read failure on a
+       * brand-new connection is usually transient. */
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          sock.close_fd();
           sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
           if (!sock.valid()) return out;
-          TcpSocket& sock2 = sock;
-          TlsSession* tls2 = nullptr;
-          if (!https_session(sock2, host, timeout_ms, &tls2, &out.err, nullptr)) return out;
-          StreamOps io11;
-          io11.read = [tls2](char* d, size_t n) { return tls_read(d, n, tls2); };
-          io11.write = [tls2](const char* d, size_t n) { return tls_write(d, n, tls2); };
-          if (!io11.write(req.data(), req.size())) { out.err = "send failed"; delete tls2; return out; }
-          okrd = read_http_response(io11, &res, cancel);
-          delete tls2;
+        }
+        TlsSession* tls = nullptr;
+        bool h2_ok_flag = false;
+        if (!https_session(sock, host, timeout_ms, &tls, &out.err, &h2_ok_flag)) {
+          if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+          if (attempt == 0) continue; /* retry once */
+          return out;
+        }
+        if (getenv("SQRL_H2_DEBUG"))
+          fprintf(stderr, "[h2] alpn h2 negotiated=%d\n", (int)h2_ok_flag);
+        if (h2_ok_flag) {
+          /* HTTP/2 over ALPN */
+          bool h2ran = h2_perform(tls, method, host, pq, "https", extra_headers, jar, cancel,
+                                  timeout_ms, &res, &out.err);
           if (getenv("SQRL_H2_DEBUG"))
-            fprintf(stderr, "[h2] fallback 1.1: okrd=%d status=%d size=%zu err='%s'\n",
-                    (int)okrd, res.status, res.body.size(), res.err.c_str());
-          if (!okrd) { out = res; return out; }
-          /* fallback conn: not pooled (session already torn down), the
-           * TcpSocket owns the socket as before */
+            fprintf(stderr, "[h2] negotiated=%d ran=%d err='%s' status=%d size=%zu\n",
+                    (int)h2_ok_flag, (int)h2ran, out.err.c_str(), res.status, res.body.size());
+          if (!h2ran) {
+            /* h2 failed at the protocol level, fall back to HTTP/1.1 */
+            delete tls;
+            sock.close_fd(); /* close the h2 connection's raw socket */
+            sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+            if (!sock.valid()) return out;
+            TlsSession* tls2 = nullptr;
+            if (!https_session(sock, host, timeout_ms, &tls2, &out.err, nullptr)) return out;
+            StreamOps io11;
+            io11.read = [tls2](char* d, size_t n) { return tls_read(d, n, tls2); };
+            io11.write = [tls2](const char* d, size_t n) { return tls_write(d, n, tls2); };
+            if (!io11.write(req.data(), req.size())) { out.err = "send failed"; delete tls2; return out; }
+            okrd = read_http_response(io11, &res, cancel);
+            delete tls2;
+            if (getenv("SQRL_H2_DEBUG"))
+              fprintf(stderr, "[h2] fallback 1.1: okrd=%d status=%d size=%zu err='%s'\n",
+                      (int)okrd, res.status, res.body.size(), res.err.c_str());
+          } else {
+            delete tls;
+            okrd = true;
+          }
         } else {
-          delete tls;
-          okrd = true;
+          StreamOps io;
+          io.read = [tls](char* d, size_t n) { return tls_read(d, n, tls); };
+          io.write = [tls](const char* d, size_t n) { return tls_write(d, n, tls); };
+          if (!io.write(req.data(), req.size())) {
+            out.err = "send failed";
+            delete tls;
+            if (attempt == 0) continue; /* retry once */
+            return out;
+          }
+          okrd = read_http_response(io, &res, cancel);
+          if (!okrd) {
+            delete tls;
+            if (cancel && cancel->load()) { out = res; return out; }
+            if (attempt == 0) continue; /* retry once */
+            out = res;
+            return out;
+          }
+          /* h1.1 session: hand it to the pool when the server allows keep-alive */
+          if (conn_reusable(res)) {
+            PooledConn fpc;
+            fpc.key = ckey;
+            fpc.fd = sock.fd;
+            sock.fd = -1; /* ownership moved to the pool */
+            fpc.kind = 1;
+            fpc.tls = tls; /* pool owns the session now */
+            pool_put(&fpc);
+          } else {
+            delete tls;
+          }
         }
-      } else {
-        StreamOps io;
-        io.read = [tls](char* d, size_t n) { return tls_read(d, n, tls); };
-        io.write = [tls](const char* d, size_t n) { return tls_write(d, n, tls); };
-        if (!io.write(req.data(), req.size())) { out.err = "send failed"; delete tls; return out; }
-        okrd = read_http_response(io, &res, cancel);
-        /* the session's socket is owned by `sock` (closed on scope exit) */
-        if (!okrd) { delete tls; out = res; return out; }
-        /* h1.1 session: hand it to the pool when the server allows keep-alive */
-        if (conn_reusable(res)) {
-          PooledConn fpc;
-          fpc.key = ckey;
-          fpc.fd = sock.fd;
-          sock.fd = -1; /* ownership moved to the pool */
-          fpc.kind = 1;
-          fpc.tls = tls; /* pool owns the session now */
-          tls = nullptr;
-          pool_put(&fpc);
-        } else {
-          delete tls;
-          tls = nullptr;
-        }
+        if (okrd) break;
+        if (cancel && cancel->load()) { out = res; return out; }
+        if (attempt == 0) continue; /* h2 fallback failed: retry once */
+        out = res;
+        return out;
       }
       std::string loc = res.header("Location");
       if ((res.status >= 301 && res.status <= 303) || res.status == 307 || res.status == 308) {
@@ -1452,28 +1499,54 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
       }
 
-      SchannelStream* tls = new SchannelStream();
-      tls->sock = sock.fd;
-      if (!tls->init(host, &out.err)) { delete tls; return out; }
-      StreamOps io;
-      io.read = [tls](char* d, size_t n) { return tls->read(d, n); };
-      io.write = [tls](const char* d, size_t n) { return tls->write(d, n); };
-      if (!io.write(req.data(), req.size())) { out.err = "send failed: " + tls->last_err; delete tls; return out; }
       HttpResult res;
-      bool okrd = read_http_response(io, &res, cancel);
-      if (!okrd) { delete tls; out = res; return out; }
-      /* h1.1 session: hand it to the pool when the server allows keep-alive;
-       * the session object keeps using the socket, ownership moves with it */
-      if (conn_reusable(res)) {
-        PooledConn fpc;
-        fpc.key = ckey;
-        fpc.fd = sock.fd;
-        sock.fd = -1; /* ownership moved to the pool */
-        fpc.kind = 2;
-        fpc.tls = tls;
-        pool_put(&fpc);
-      } else {
-        delete tls;
+      bool okrd = false;
+      /* Fresh connection, retried once when the transport fails. */
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          sock.close_fd();
+          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+          if (!sock.valid()) return out;
+        }
+        SchannelStream* tls = new SchannelStream();
+        tls->sock = sock.fd;
+        if (!tls->init(host, &out.err)) {
+          delete tls;
+          if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+          if (attempt == 0) continue; /* retry once */
+          return out;
+        }
+        StreamOps io;
+        io.read = [tls](char* d, size_t n) { return tls->read(d, n); };
+        io.write = [tls](const char* d, size_t n) { return tls->write(d, n); };
+        if (!io.write(req.data(), req.size())) {
+          out.err = "send failed: " + tls->last_err;
+          delete tls;
+          if (attempt == 0) continue; /* retry once */
+          return out;
+        }
+        okrd = read_http_response(io, &res, cancel);
+        if (!okrd) {
+          delete tls;
+          if (cancel && cancel->load()) { out = res; return out; }
+          if (attempt == 0) continue; /* retry once */
+          out = res;
+          return out;
+        }
+        /* h1.1 session: hand it to the pool when the server allows keep-alive;
+         * the session object keeps using the socket, ownership moves with it */
+        if (conn_reusable(res)) {
+          PooledConn fpc;
+          fpc.key = ckey;
+          fpc.fd = sock.fd;
+          sock.fd = -1; /* ownership moved to the pool */
+          fpc.kind = 2;
+          fpc.tls = tls;
+          pool_put(&fpc);
+        } else {
+          delete tls;
+        }
+        break;
       }
       std::string loc = res.header("Location");
       if ((res.status >= 301 && res.status <= 303) || res.status == 307 || res.status == 308) {
@@ -1490,11 +1563,14 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
     {
       const std::string ckey = "http://" + host + ":" + port;
       PooledConn pc;
-      /* attempt 0: pooled connection (fails fast if it went stale);
-       * attempt 1: fresh connection */
-      for (int attempt = 0; attempt < 2; attempt++) {
-        bool reused = attempt == 0 && pool_take(ckey, &pc);
+      /* attempt 0: pooled connection (fails fast if it went stale); then a
+       * fresh connection, retried once when the transport fails. */
+      int fresh_attempts = 0;
+      for (;;) {
+        bool reused = fresh_attempts == 0 && pool_take(ckey, &pc);
         if (!reused) {
+          if (fresh_attempts >= 2) break;
+          fresh_attempts++;
           pc = PooledConn();
           pc.key = ckey;
           pc.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
@@ -1519,16 +1595,13 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         io.write = [fd](const char* d, size_t n) { return send_all(fd, d, n); };
         if (!io.write(req.data(), req.size())) {
           conn_close(&pc);
-          if (reused) continue; /* stale pooled conn: retry fresh */
-          out.err = "send failed";
-          return out;
+          continue; /* stale pooled conn or transient failure: reconnect */
         }
         HttpResult res;
         if (!read_http_response(io, &res, cancel)) {
           conn_close(&pc);
-          if (reused) continue; /* stale pooled conn: retry fresh */
-          out = res;
-          return out;
+          if (cancel && cancel->load()) { out = res; return out; }
+          continue; /* stale pooled conn or transient failure: reconnect */
         }
         if (conn_reusable(res)) pool_put(&pc);
         else conn_close(&pc);
@@ -1544,7 +1617,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         res.final_url = current;
         return res;
       }
-      out.err = "pooled connection kept failing";
+      out.err = "connection failed";
       return out;
     }
   next_hop:;
