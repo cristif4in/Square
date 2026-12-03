@@ -11,11 +11,13 @@ build-win/
 *.def
 page.png
 
+
 # misc
 *.log
 
 # test folders
 test/
+.freebuff/
 tests/
 thirdparty/tests/
 square_cache/
