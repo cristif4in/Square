@@ -1185,7 +1185,9 @@ static std::mutex g_pool_mtx;
 static std::vector<PooledConn> g_conn_pool;
 
 static void conn_close(PooledConn* c) {
+#ifndef _WIN32
   if (c->kind == 1) delete (TlsSession*)c->tls;
+#endif
 #ifdef _WIN32
   else if (c->kind == 2) delete (SchannelStream*)c->tls;
 #endif
