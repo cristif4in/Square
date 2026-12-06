@@ -31,6 +31,20 @@ static thread_local std::vector<SubgridCtx> g_subgrid_stack;
 float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
   ComputedStyle* cs = b->cs;
   float avail_w = b->cw;
+  /* Definite content height of this grid container, used to size `fr` rows and
+   * to let percentage heights inside grid items resolve. */
+  float cont_h = b->ch_definite;
+  if (cs->height.unit != L_AUTO && cs->height.unit != L_NORMAL) {
+    float basis = (b->parent && b->parent->ch_definite > 0) ? b->parent->ch_definite
+                                                            : (float)lc.vh;
+    cont_h = res_pct_h(cs->height, basis, cs->font_size, lc);
+  }
+  if (cs->max_h.unit != L_AUTO && cs->max_h.unit != L_NORMAL)
+    cont_h = std::min(cont_h, res_l(cs->max_h, avail_w, cs->font_size, lc));
+  if (cs->min_h.unit != L_AUTO && cs->min_h.unit != L_NORMAL)
+    cont_h = std::max(cont_h, res_l(cs->min_h, avail_w, cs->font_size, lc));
+  if (cont_h > 0 && b->ch_definite <= 0) b->ch_definite = cont_h;
+  float row_gap = res_l(cs->gap_row, avail_w, cs->font_size, lc);
   std::vector<Track> cols = cs->grid_cols;
   /* subgrid column-axis: if the first declared track is TR_SUBGRID and we
    * have an active subgrid parent on the stack, replace `cols` with a flat
@@ -72,7 +86,7 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
     std::vector<Node*> anon;      /* anonymous text group nodes */
     bool is_anon = false;
     int col = 0, row = 0, cs_span = 1, rs_span = 1;
-    float w = 0, h = 0;
+    float w = 0, h = 0, xoff = 0;
   };
   std::vector<GridItem> items;
   std::vector<Node*> group;
@@ -115,21 +129,78 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
   }
 
   int ncols = (int)cols.size();
+  auto line_to_col = [ncols](int line) -> int {
+    if (line == 0) return -1;
+    if (line > 0) return line - 1;
+    int c = ncols + line; /* -1 = last line */
+    return c < 0 ? 0 : (c >= ncols ? ncols - 1 : c);
+  };
+  auto line_to_row = [](int line) -> int {
+    if (line == 0) return -1;
+    if (line > 0) return line - 1;
+    return 0; /* negative row lines need the final row count; clamp */
+  };
+  std::vector<std::vector<bool>> occ;
+  auto ensure_rows = [&](int n) {
+    while ((int)occ.size() < n) occ.emplace_back(ncols, false);
+  };
+  auto cell_free = [&](int r, int c, int rs, int cspan) {
+    ensure_rows(r + rs);
+    for (int rr = r; rr < r + rs; rr++)
+      for (int cc = c; cc < c + cspan && cc < ncols; cc++)
+        if (occ[rr][cc]) return false;
+    return true;
+  };
+  auto mark_cells = [&](int r, int c, int rs, int cspan) {
+    ensure_rows(r + rs);
+    for (int rr = r; rr < r + rs; rr++)
+      for (int cc = c; cc < c + cspan && cc < ncols; cc++) occ[rr][cc] = true;
+  };
+  /* pass 1: items with an explicit grid line (grid-area / grid-column / grid-row) */
+  int max_row = 0;
+  for (auto& it : items) {
+    if (!it.node) continue;
+    ComputedStyle* ics = it.node->cs;
+    if (ics->grid_col_start == 0 && ics->grid_row_start == 0) continue;
+    int c = line_to_col(ics->grid_col_start);
+    int r = line_to_row(ics->grid_row_start);
+    if (c < 0) c = 0;
+    if (r < 0) r = 0;
+    if (ics->grid_col_start > 0 && ics->grid_col_end > ics->grid_col_start)
+      it.cs_span = std::max(1, ics->grid_col_end - ics->grid_col_start);
+    if (ics->grid_row_start > 0 && ics->grid_row_end > ics->grid_row_start)
+      it.rs_span = std::max(1, ics->grid_row_end - ics->grid_row_start);
+    it.cs_span = std::min(it.cs_span, ncols);
+    it.col = c;
+    it.row = r;
+    mark_cells(r, c, it.rs_span, it.cs_span);
+    max_row = std::max(max_row, r + it.rs_span);
+  }
+  /* pass 2: auto-place the rest, skipping occupied cells */
   int cur_col = 0, cur_row = 0;
   for (auto& it : items) {
-    if (cur_col + it.cs_span > ncols) {
-      cur_col = 0;
-      cur_row++;
+    if (it.node && (it.node->cs->grid_col_start != 0 || it.node->cs->grid_row_start != 0)) continue;
+    it.cs_span = std::min(std::max(1, it.cs_span), ncols);
+    while (true) {
+      if (cur_col + it.cs_span > ncols) {
+        cur_col = 0;
+        cur_row++;
+      }
+      if (cell_free(cur_row, cur_col, it.rs_span, it.cs_span)) break;
+      cur_col++;
     }
     it.col = cur_col;
     it.row = cur_row;
+    mark_cells(cur_row, cur_col, it.rs_span, it.cs_span);
+    max_row = std::max(max_row, cur_row + it.rs_span);
     cur_col += it.cs_span;
     if (cur_col >= ncols) {
       cur_col = 0;
       cur_row++;
     }
   }
-  int nrows = std::max(cur_row + 1, (int)cs->grid_rows.size());
+  int nrows = std::max(max_row, (int)cs->grid_rows.size());
+  if (nrows < 1) nrows = 1;
   /* column sizes (minmax(a,b) resolves by its max track; min clamped after) */
   std::vector<float> colw(ncols, 0);
   std::vector<float> col_min(ncols, 0);
@@ -153,7 +224,6 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
     }
   }
   float col_gap = res_l(cs->gap_col, avail_w, cs->font_size, lc);
-  float row_gap = res_l(cs->gap_row, avail_w, cs->font_size, lc);
   float used_fixed = 0;
   for (int i = 0; i < ncols; i++) used_fixed += colw[i];
   used_fixed += col_gap * (float)std::max(0, ncols - 1);
@@ -170,6 +240,25 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
     if (col_min[i] > 0) colw[i] = std::max(colw[i], col_min[i]);
   /* layout items at column positions, measure row heights */
   std::vector<float> rowh(nrows, 0);
+  std::vector<bool> row_def(nrows, false);
+  float fr_rows = 0;
+  for (int i = 0; i < nrows; i++) {
+    Track t = i < (int)cs->grid_rows.size() ? cs->grid_rows[i] : Track(TR_AUTO);
+    if (t.type == TR_MINMAX && t.mx) t = *t.mx;
+    if (t.type == TR_PX) { rowh[i] = t.v; row_def[i] = true; }
+    else if (t.type == TR_PCT) { rowh[i] = t.v * avail_w / 100.f; row_def[i] = true; }
+    else if (t.type == TR_FR) fr_rows += std::max(0.01f, t.v);
+  }
+  if (cont_h > 0 && fr_rows > 0) {
+    float used = row_gap * (float)std::max(0, nrows - 1);
+    for (int i = 0; i < nrows; i++) if (row_def[i]) used += rowh[i];
+    float rem = std::max(0.f, cont_h - used);
+    for (int i = 0; i < nrows; i++) {
+      Track t = i < (int)cs->grid_rows.size() ? cs->grid_rows[i] : Track(TR_AUTO);
+      if (t.type == TR_MINMAX && t.mx) t = *t.mx;
+      if (t.type == TR_FR) { rowh[i] = rem * t.v / fr_rows; row_def[i] = true; }
+    }
+  }
   for (auto& it : items) {
     float x0 = 0;
     for (int i = 0; i < it.col; i++) x0 += colw[i] + col_gap;
@@ -179,9 +268,17 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
     span_w = std::max(0.f, span_w);
     if (it.node) {
       ComputedStyle* ics = it.node->cs;
-      resolve_box_edges(it.box, ics, span_w, lc);
-      it.box->w = span_w;
-      it.box->cw = std::max(0.f, span_w - it.box->pad_l - it.box->pad_r - it.box->bor_l - it.box->bor_r);
+      float item_w = span_w;
+      if (cs->justify_items != A_STRETCH) {
+        float mc = measure_max_content_width(it.node, lc);
+        item_w = std::min(span_w, std::max(0.f, mc));
+      }
+      it.xoff = cs->justify_items == A_CENTER ? (span_w - item_w) / 2.f
+               : cs->justify_items == A_END  ? (span_w - item_w)
+                                            : 0.f;
+      resolve_box_edges(it.box, ics, item_w, lc);
+      it.box->w = item_w;
+      it.box->cw = std::max(0.f, item_w - it.box->pad_l - it.box->pad_r - it.box->bor_l - it.box->bor_r);
       it.box->x = 0;
       it.box->y = 0;
       /* push subgrid context: a subgrid item will look at the top of the
@@ -199,9 +296,7 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
       float ch = layout_element(it.box, it.node, lc);
       g_subgrid_stack.pop_back();
       it.h = ch + it.box->pad_t + it.box->pad_b + it.box->bor_t + it.box->bor_b;
-      if (ics->height.unit != L_AUTO && ics->height.unit != L_NORMAL)
-        it.h = res_l(ics->height, span_w, ics->font_size, lc);
-      it.w = span_w;
+      it.w = item_w;
     } else if (it.is_anon) {
       std::vector<InlineItem> seq;
       flatten_nodes(it.anon, cs, &seq, lc, false);
@@ -212,15 +307,9 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
       it.w = span_w;
     }
     (void)x0;
-    for (int rr = it.row; rr < std::min(nrows, it.row + it.rs_span); rr++)
+    for (int rr = it.row; rr < std::min(nrows, it.row + it.rs_span); rr++) {
+      if (row_def[rr]) continue; /* fixed / fr rows keep their resolved size */
       rowh[rr] = std::max(rowh[rr], it.h / (float)it.rs_span);
-  }
-  for (int i = 0; i < (int)cs->grid_rows.size() && i < nrows; i++) {
-    Track& t = cs->grid_rows[i];
-    if (t.type == TR_PX) rowh[i] = t.v;
-    else if (t.type == TR_PCT) rowh[i] = t.v * avail_w / 100.f;
-    else if (t.type == TR_FR) {
-      /* distribute leftover */
     }
   }
   /* place */
@@ -234,10 +323,10 @@ float layout_grid_content(Box* b, Node* el, LayoutCtx& lc) {
       float span_w = 0;
       for (int i = it.col; i < std::min(ncols, it.col + it.cs_span); i++) span_w += colw[i] + col_gap;
       span_w -= col_gap;
-      float fx = b->x + b->pad_l + b->bor_l + x0;
+      float fx = b->x + b->pad_l + b->bor_l + x0 + it.xoff;
       float fy = b->y + b->pad_t + b->bor_t + y;
       offset_box_recursive(it.box, fx - it.box->x, fy - it.box->y);
-      it.box->w = span_w;
+      it.box->w = it.w;
       it.box->h = it.h;
       if (it.node && it.node->cs->height.unit == L_AUTO) it.box->h = rowh[r];
       /* vertical alignment inside the cell (place-items / align-items) */

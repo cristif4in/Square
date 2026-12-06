@@ -175,14 +175,16 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
       cb->y = 0;
       float ch = layout_element(cb, c, lc);
       float total_h = ch;
+      float hbasis = b->ch_definite > 0 ? b->ch_definite : (float)lc.vh;
       if (ccs->height.unit == L_PCT && b->ch_definite > 0)
         total_h = ccs->height.val * b->ch_definite / 100.f;
-      else if (ccs->height.unit != L_AUTO && ccs->height.unit != L_NORMAL)
-        total_h = res_l(ccs->height, avail_w, em, lc);
+      else if (ccs->height.unit != L_AUTO && ccs->height.unit != L_NORMAL &&
+               ccs->height.unit != L_PCT)
+        total_h = res_l(ccs->height, hbasis, em, lc);
       if (ccs->min_h.unit != L_AUTO && ccs->min_h.unit != L_NORMAL)
         total_h = std::max(total_h, res_pct_h(ccs->min_h, b->ch_definite, em, lc));
       if (ccs->max_h.unit != L_AUTO && ccs->max_h.unit != L_NORMAL)
-        total_h = std::min(total_h, res_l(ccs->max_h, avail_w, em, lc));
+        total_h = std::min(total_h, res_l(ccs->max_h, hbasis, em, lc));
       cb->h = total_h;
       int side = ccs->css_float;
       float fx = side == 1 ? x0 + ml : x0 + avail_w - declared_w - mr;
@@ -273,14 +275,16 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
       if (!first_done) cb->y = y0;
       float ch = layout_element(cb, c, lc);
       float total_h = ch;
+      float hbasis = b->ch_definite > 0 ? b->ch_definite : (float)lc.vh;
       if (ccs->height.unit == L_PCT && b->ch_definite > 0)
         total_h = ccs->height.val * b->ch_definite / 100.f;
-      else if (ccs->height.unit != L_AUTO && ccs->height.unit != L_NORMAL)
-        total_h = res_l(ccs->height, avail_w, em, lc);
+      else if (ccs->height.unit != L_AUTO && ccs->height.unit != L_NORMAL &&
+               ccs->height.unit != L_PCT)
+        total_h = res_l(ccs->height, hbasis, em, lc);
       if (ccs->min_h.unit != L_AUTO && ccs->min_h.unit != L_NORMAL)
         total_h = std::max(total_h, res_pct_h(ccs->min_h, b->ch_definite, em, lc));
       if (ccs->max_h.unit != L_AUTO && ccs->max_h.unit != L_NORMAL)
-        total_h = std::min(total_h, res_l(ccs->max_h, avail_w, em, lc));
+        total_h = std::min(total_h, res_l(ccs->max_h, hbasis, em, lc));
       cb->h = total_h;
 
       /* relative offset */
@@ -563,11 +567,11 @@ float layout_element(Box* b, Node* el, LayoutCtx& lc) {
       h = attr_h;
       h_from_attr = true;
     } else if (cs->height.unit != L_AUTO && cs->height.unit != L_NORMAL) {
-      h = cs->height.unit == L_PCT
-              ? (b->parent && b->parent->ch_definite > 0
-                     ? cs->height.val * b->parent->ch_definite / 100.f
-                     : res_l(cs->height, b->cw, cs->font_size, lc))
-              : res_l(cs->height, b->cw, cs->font_size, lc);
+      /* percentages inside height values (including calc()) resolve against
+       * the containing block's definite height, never its width */
+      float hbasis = (b->parent && b->parent->ch_definite > 0) ? b->parent->ch_definite
+                                                               : (float)lc.vh;
+      h = res_l(cs->height, hbasis, cs->font_size, lc);
     }
     if (cs->width.unit != L_AUTO && cs->width.unit != L_NORMAL && !h_from_attr && cs->height.unit == L_AUTO)
       h = w * ih / iw; /* width set + height auto to keep intrinsic ratio */
@@ -667,6 +671,7 @@ static Node* find_anchor_for(Node* node, const std::string& position_anchor) {
 }
 
 static void resolve_anchor_insets(Node* node) {
+  if (!node) return; /* pseudo-element boxes have no DOM node */
   ComputedStyle* cs = node->cs;
   if (!cs) return;
   bool any = false;

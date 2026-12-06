@@ -921,7 +921,13 @@ struct SchannelStream {
 #endif /* _WIN32 */
 
 static const char* kDefaultUA =
-    "Square/1.0 (cristif4in)";
+#if defined(_WIN32)
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#elif defined(__APPLE__)
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#else
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+#endif
 
 #include "square_h2.h"
 
@@ -1190,11 +1196,10 @@ static std::mutex g_pool_mtx;
 static std::vector<PooledConn> g_conn_pool;
 
 static void conn_close(PooledConn* c) {
-#ifndef _WIN32
-  if (c->kind == 1) delete (TlsSession*)c->tls;
-#endif
 #ifdef _WIN32
-  else if (c->kind == 2) delete (SchannelStream*)c->tls;
+  if (c->kind == 2) delete (SchannelStream*)c->tls;
+#else
+  if (c->kind == 1) delete (TlsSession*)c->tls;
 #endif
   if (c->fd >= 0) {
 #ifdef _WIN32

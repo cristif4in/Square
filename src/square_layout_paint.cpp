@@ -864,10 +864,15 @@ static void paint_box(Box* b, PaintCtx& ctx) {
 static void dump_box_tree(Box* b, int depth, int max_depth) {
   if (!b || depth > max_depth) return;
   const char* tag = b->node ? b->node->tag.c_str() : "(anon)";
-  fprintf(stderr, "%*s%s y=%.0f x=%.0f w=%.0f h=%.0f ta=%d disp=%d kids=%zu\n", depth * 2, "", tag,
-          b->y, b->x, b->w, b->h, b->cs ? (int)b->cs->text_align : -1,
-          b->cs ? (int)b->cs->display : -1, b->kids.size());
-  for (size_t i = 0; i < b->kids.size() && i < 8; i++) dump_box_tree(b->kids[i], depth + 1, max_depth);
+  std::string ident;
+  if (b->node) {
+    if (const std::string* id = b->node->attr("id")) ident += "#" + *id;
+    if (const std::string* cls = b->node->attr("class")) ident += "." + *cls;
+  }
+  fprintf(stderr, "%*s%s%s y=%.0f x=%.0f w=%.0f h=%.0f ta=%d disp=%d kids=%zu\n", depth * 2,
+          "", tag, ident.c_str(), b->y, b->x, b->w, b->h,
+          b->cs ? (int)b->cs->text_align : -1, b->cs ? (int)b->cs->display : -1, b->kids.size());
+  for (size_t i = 0; i < b->kids.size(); i++) dump_box_tree(b->kids[i], depth + 1, max_depth);
 }
 
 /* shared geometry: returns effective scrollbar width (0 = hidden); fills

@@ -568,22 +568,23 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     return true;
   }
   if (prop == "place-items" || prop == "justify-items") {
+    std::string s = lc(v);
+    for (char& c : s) if (c == '/') c = ' ';
     std::vector<std::string> toks;
-    split_values(lc(v), &toks);
-    auto map_align = [&](const std::string& s2) {
-      if (s2 == "flex-start" || s2 == "start") cs->align = A_START;
-      else if (s2 == "flex-end" || s2 == "end") cs->align = A_END;
-      else if (s2 == "center") cs->align = A_CENTER;
-      else if (s2 == "baseline") cs->align = A_BASELINE;
-      else cs->align = A_STRETCH;
+    split_values(s, &toks);
+    auto to_align = [](const std::string& s2) -> Align {
+      if (s2 == "flex-start" || s2 == "start") return A_START;
+      if (s2 == "flex-end" || s2 == "end") return A_END;
+      if (s2 == "center") return A_CENTER;
+      if (s2 == "baseline") return A_BASELINE;
+      return A_STRETCH;
     };
     if (prop == "justify-items") {
-      /* grid item inline-axis alignment: only stretch (default) is laid out;
-       * accept and map start/center/end to the block-axis field as approximation */
-      if (!toks.empty()) map_align(toks[0]);
+      if (!toks.empty()) cs->justify_items = to_align(toks[0]);
     } else {
-      /* place-items: <align-items> [/ <justify-items>], block-axis part drives layout */
-      if (!toks.empty()) map_align(toks[0]);
+      /* place-items: <align-items> <justify-items> */
+      if (!toks.empty()) cs->align = to_align(toks[0]);
+      if (toks.size() > 1) cs->justify_items = to_align(toks[1]);
     }
     return true;
   }
@@ -653,22 +654,44 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     }
     return true;
   }
-  if (prop == "grid-column" || prop == "grid-row") {
+  if (prop == "grid-column" || prop == "grid-row" || prop == "grid-area") {
     std::string s = lc(trim(v));
-    if (starts_with(s, "span ")) {
-      int n = atoi(s.c_str() + 5);
-      if (prop == "grid-column") cs->grid_col_span = std::max(1, n);
-      else cs->grid_row_span = std::max(1, n);
+    std::vector<std::string> parts;
+    size_t p = 0;
+    while (true) {
+      size_t q = s.find('/', p);
+      parts.push_back(trim(s.substr(p, q == std::string::npos ? std::string::npos : q - p)));
+      if (q == std::string::npos) break;
+      p = q + 1;
     }
-    /* "2 / span 3" forms: take span part */
-    size_t sp = s.find("span");
-    if (sp != std::string::npos) {
-      int n = atoi(trim(s.substr(sp + 4)).c_str());
-      if (n > 0) {
-        if (prop == "grid-column") cs->grid_col_span = n;
-        else cs->grid_row_span = n;
+    auto parse_token = [](const std::string& tok, int* line, int* span) {
+      if (tok.empty() || tok == "auto") return;
+      if (tok.rfind("span", 0) == 0) {
+        int n = atoi(tok.c_str() + 4);
+        if (n > 0) *span = std::max(1, n);
+        return;
       }
+      int n = atoi(tok.c_str());
+      if (n != 0) *line = n;
+    };
+    int rsp = cs->grid_row_span, csp = cs->grid_col_span;
+    int rs = cs->grid_row_start, re = cs->grid_row_end;
+    int cst = cs->grid_col_start, ce = cs->grid_col_end;
+    if (prop == "grid-area") {
+      if (parts.size() > 0) parse_token(parts[0], &rs, &rsp);
+      if (parts.size() > 1) parse_token(parts[1], &cst, &csp);
+      if (parts.size() > 2) parse_token(parts[2], &re, &rsp);
+      if (parts.size() > 3) parse_token(parts[3], &ce, &csp);
+    } else if (prop == "grid-column") {
+      if (parts.size() > 0) parse_token(parts[0], &cst, &csp);
+      if (parts.size() > 1) parse_token(parts[1], &ce, &csp);
+    } else {
+      if (parts.size() > 0) parse_token(parts[0], &rs, &rsp);
+      if (parts.size() > 1) parse_token(parts[1], &re, &rsp);
     }
+    cs->grid_row_start = rs; cs->grid_row_end = re;
+    cs->grid_col_start = cst; cs->grid_col_end = ce;
+    cs->grid_row_span = rsp; cs->grid_col_span = csp;
     return true;
   }
   if (prop == "overflow" || prop == "overflow-x" || prop == "overflow-y") {

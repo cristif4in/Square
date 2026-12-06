@@ -368,6 +368,7 @@ struct ComputedStyle {
   FlexWrap flex_wrap = FW_NOWRAP;
   Justify justify = J_START;
   Align align = A_STRETCH;
+  Align justify_items = A_STRETCH; /* grid inline-axis item alignment */
   Align align_self = A_STRETCH; bool align_self_auto = true;
   uint8_t align_content = 0;             /* 0 stretch, 1 start, 2 center, 3 end, 4 between */
   Length gap_row, gap_col;
@@ -379,6 +380,9 @@ struct ComputedStyle {
   std::vector<Track> grid_auto_template;         /* repeat(auto-fit|fill, T) */
   uint8_t grid_auto_mode = 0;                    /* 0 off, 1 auto-fit, 2 auto-fill */
   int grid_col_span = 1, grid_row_span = 1;
+  /* explicit grid lines (1-based; 0 = auto, negative counts from the end) */
+  int grid_col_start = 0, grid_col_end = 0;
+  int grid_row_start = 0, grid_row_end = 0;
   /* misc */
   Overflow overflow_x = O_VISIBLE, overflow_y = O_VISIBLE;
   float opacity = 1;

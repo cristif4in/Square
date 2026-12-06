@@ -12,6 +12,7 @@
 
 #include <square.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -30,17 +31,44 @@
 #define TAB_W 220
 #define TAB_GAP 4
 #define TAB_PAD_L 8
-#define ADDR_X 58
+#define ADDR_X 88
 #define ADDR_Y (TAB_STRIP_H + 3)
 #define ADDR_H 28
 #define ADDR_PAD_R 12
+#define NAV_BTN_W 24
+#define NAV_GAP 2
+#define NAV_Y (ADDR_Y + 2)
+#define NAV_H 24
 #define TIMER_PAINT 1
+#define CMD_ADDR_CUT 101
+#define CMD_ADDR_COPY 102
+#define CMD_ADDR_PASTE 103
+#define CMD_ADDR_DELETE 104
+#define CMD_ADDR_PASTE_GO 105
+#define CMD_ADDR_SELECT_ALL 106
 
 struct Tab {
   square_instance* inst = nullptr;
   std::string title = "New Tab";
   std::string url;
   int last_state = -1;
+  /* per-tab navigation history (Back / Forward) */
+  std::vector<std::string> history;
+  size_t hpos = 0;
+  bool pending_replace = false; /* next READY replaces history[hpos] (redirect) */
+
+  void push_history(const std::string& u) {
+    if (!history.empty() && history[hpos] == u) return;
+    if (hpos + 1 < history.size()) history.resize(hpos + 1);
+    history.push_back(u);
+    hpos = history.size() - 1;
+    if (history.size() > 128) {
+      history.erase(history.begin());
+      hpos = history.size() - 1;
+    }
+  }
+  bool can_back() const { return hpos > 0; }
+  bool can_forward() const { return hpos + 1 < history.size(); }
 };
 
 struct BrowserUI {
@@ -63,12 +91,18 @@ struct BrowserUI {
   bool addr_focused = true;
   size_t caret = 0;
   size_t sel_a = 0, sel_b = 0; /* byte offsets; selection active when a != b */
+  bool addr_dragging = false;
+  size_t addr_anchor = 0;
+  std::string last_closed_url; /* for Ctrl+Shift+T */
 };
 
 static BrowserUI g_ui;
 
 static Tab& cur_tab() { return g_ui.tabs[g_ui.active]; }
 static square_instance* cur_inst() { return g_ui.tabs.empty() ? nullptr : g_ui.tabs[g_ui.active].inst; }
+
+static RECT addr_rect(HWND hwnd); /* defined below */
+static void tab_new();          /* defined below */
 
 static void addr_clear_sel() { g_ui.sel_a = g_ui.sel_b = 0; }
 static void addr_caret_end() {
@@ -87,11 +121,96 @@ static void addr_delete_sel() {
 static void addr_insert(const std::string& t) {
   if (addr_has_sel()) {
     addr_delete_sel();
-  } else {
-    g_ui.address.erase(g_ui.caret);
   }
   g_ui.address.insert(g_ui.caret, t);
   g_ui.caret += t.size();
+}
+
+/* UTF-8 aware caret movement / selection */
+static size_t addr_prev_pos(size_t p) {
+  if (p == 0) return 0;
+  p--;
+  while (p > 0 && ((unsigned char)g_ui.address[p] & 0xC0) == 0x80) p--;
+  return p;
+}
+static size_t addr_next_pos(size_t p) {
+  size_t n = g_ui.address.size();
+  if (p >= n) return n;
+  p++;
+  while (p < n && ((unsigned char)g_ui.address[p] & 0xC0) == 0x80) p++;
+  return p;
+}
+static size_t addr_prev_word(size_t p) {
+  while (p > 0 && isspace((unsigned char)g_ui.address[p - 1])) p = addr_prev_pos(p);
+  while (p > 0 && !isspace((unsigned char)g_ui.address[p - 1])) p = addr_prev_pos(p);
+  return p;
+}
+static size_t addr_next_word(size_t p) {
+  size_t n = g_ui.address.size();
+  while (p < n && isspace((unsigned char)g_ui.address[p])) p = addr_next_pos(p);
+  while (p < n && !isspace((unsigned char)g_ui.address[p])) p = addr_next_pos(p);
+  return p;
+}
+static void addr_set_caret(size_t p, bool extend) {
+  if (p > g_ui.address.size()) p = g_ui.address.size();
+  if (extend) {
+    if (!addr_has_sel()) g_ui.sel_a = g_ui.caret;
+    g_ui.caret = p;
+    g_ui.sel_b = p;
+  } else {
+    g_ui.caret = p;
+    addr_clear_sel();
+  }
+}
+static void addr_delete_forward() {
+  if (addr_has_sel()) {
+    addr_delete_sel();
+  } else if (g_ui.caret < g_ui.address.size()) {
+    g_ui.address.erase(g_ui.caret, addr_next_pos(g_ui.caret) - g_ui.caret);
+  }
+}
+static void addr_delete_word_back() {
+  if (addr_has_sel()) {
+    addr_delete_sel();
+  } else if (g_ui.caret > 0) {
+    size_t a = addr_prev_word(g_ui.caret);
+    g_ui.address.erase(a, g_ui.caret - a);
+    g_ui.caret = a;
+  }
+}
+static std::wstring utf8_to_wide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+  if (n <= 0) return std::wstring();
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+  return w;
+}
+/* map a viewport x coordinate to a UTF-8 byte offset in the address text */
+static size_t addr_index_from_x(HWND hwnd, int px) {
+  HDC dc = GetDC(hwnd);
+  HGDIOBJ oldf = SelectObject(dc, g_ui.font);
+  RECT field = addr_rect(hwnd);
+  int tx = field.left + 34;
+  std::wstring wt = utf8_to_wide(g_ui.address);
+  int len = (int)wt.size();
+  SIZE full;
+  GetTextExtentPoint32W(dc, wt.c_str(), len, &full);
+  int avail = field.right - 10 - tx;
+  int x = tx;
+  if (full.cx > avail) x = field.right - 10 - full.cx;
+  int best = 0, bestd = 0x7fffffff;
+  for (int i = 0; i <= len; i++) {
+    SIZE s;
+    GetTextExtentPoint32W(dc, wt.c_str(), i, &s);
+    int d = x + s.cx - px;
+    if (d < 0) d = -d;
+    if (d < bestd) { bestd = d; best = i; }
+  }
+  SelectObject(dc, oldf);
+  ReleaseDC(hwnd, dc);
+  if (best <= 0) return 0;
+  return (size_t)WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), best, nullptr, 0, nullptr, nullptr);
 }
 
 static void ui_ensure_dib(int w, int h) {
@@ -112,27 +231,109 @@ static void ui_ensure_dib(int w, int h) {
   g_ui.dib_h = h;
 }
 
-static void ui_navigate(const std::string& url_in) {
-  std::string url = url_in;
-  if (url.find("://") == std::string::npos) {
-    FILE* f = fopen(url.c_str(), "rb");
-    if (f) {
-      fclose(f);
-      char full[_MAX_PATH];
-      _fullpath(full, url.c_str(), _MAX_PATH);
-      url = std::string("file:///") + full;
-    } else {
-      /* localhost / 127.x dev servers speak plain http */
-      if (url.rfind("localhost", 0) == 0 || url.rfind("127.", 0) == 0 || url.rfind("::1", 0) == 0)
-        url = "http://" + url;
-      else
-        url = "https://" + url;
-    }
+static std::string trim_ws(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && isspace((unsigned char)s[a])) a++;
+  while (b > a && isspace((unsigned char)s[b - 1])) b--;
+  return s.substr(a, b - a);
+}
+static bool has_scheme(const std::string& s) {
+  if (s.find("://") != std::string::npos) return true;
+  static const char* known[] = {"about:", "data:", "file:", "mailto:", "javascript:", "blob:"};
+  for (const char* k : known)
+    if (s.rfind(k, 0) == 0) return true;
+  return false;
+}
+static bool looks_like_host(const std::string& s) {
+  if (s.empty() || s.find(' ') != std::string::npos) return false;
+  if (s.rfind("localhost", 0) == 0 || s.rfind("127.", 0) == 0 || s.rfind("::1", 0) == 0) return true;
+  return s.find('.') != std::string::npos;
+}
+static std::string url_encode(const std::string& s) {
+  static const char* hex = "0123456789ABCDEF";
+  std::string o;
+  for (unsigned char c : s) {
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') o += (char)c;
+    else if (c == ' ') o += '+';
+    else { o += '%'; o += hex[c >> 4]; o += hex[c & 15]; }
   }
-  square_load_url(cur_inst(), url.c_str());
+  return o;
+}
+/* file path / host / search query -> loadable URL */
+static std::string normalize_url(const std::string& in) {
+  std::string url = trim_ws(in);
+  if (url.empty() || has_scheme(url)) return url;
+  FILE* f = fopen(url.c_str(), "rb");
+  if (f) {
+    fclose(f);
+    char full[_MAX_PATH];
+    _fullpath(full, url.c_str(), _MAX_PATH);
+    return std::string("file:///") + full;
+  }
+  if (looks_like_host(url)) {
+    /* localhost / 127.x dev servers speak plain http */
+    if (url.rfind("localhost", 0) == 0 || url.rfind("127.", 0) == 0 || url.rfind("::1", 0) == 0)
+      return "http://" + url;
+    return "https://" + url;
+  }
+  /* not a URL: hand it to a search engine */
+  return "https://duckduckgo.com/?q=" + url_encode(url);
+}
+
+static void ui_navigate(const std::string& url_in) {
+  if (!cur_inst()) return;
+  std::string url = normalize_url(url_in);
+  if (url.empty()) return;
+  Tab& t = cur_tab();
+  t.url = url;
+  t.push_history(url);
+  t.pending_replace = true; /* a redirect on this load updates this entry */
+  square_load_url(t.inst, url.c_str());
 }
 
 static void ui_navigate_current() { ui_navigate(g_ui.address); }
+
+static void tab_go(int delta) {
+  if (g_ui.tabs.empty()) return;
+  Tab& t = cur_tab();
+  size_t np = t.hpos;
+  if (delta < 0) {
+    if (!t.can_back()) return;
+    np = t.hpos - 1;
+  } else {
+    if (!t.can_forward()) return;
+    np = t.hpos + 1;
+  }
+  t.hpos = np;
+  t.url = t.history[np];
+  t.pending_replace = false;
+  g_ui.address = t.url;
+  addr_caret_end();
+  g_ui.addr_focused = false;
+  square_load_url(t.inst, t.url.c_str());
+  RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+  InvalidateRect(g_ui.hwnd, &tb, FALSE);
+}
+
+static void tab_reload() {
+  if (g_ui.tabs.empty()) return;
+  Tab& t = cur_tab();
+  std::string u = t.url.empty() ? normalize_url(g_ui.address) : t.url;
+  if (u.empty()) return;
+  if (t.url.empty()) {
+    t.url = u;
+    t.push_history(u);
+    t.pending_replace = true;
+  }
+  square_load_url(t.inst, u.c_str());
+}
+
+static void tab_reopen() {
+  if (g_ui.last_closed_url.empty()) return;
+  std::string u = g_ui.last_closed_url;
+  tab_new();
+  ui_navigate(u);
+}
 
 static void tab_activate(size_t i) {
   if (i >= g_ui.tabs.size()) return;
@@ -160,6 +361,7 @@ static void tab_new() {
 static void tab_close(size_t i) {
   if (i >= g_ui.tabs.size()) return;
   square_instance* dead = g_ui.tabs[i].inst;
+  if (!g_ui.tabs[i].url.empty()) g_ui.last_closed_url = g_ui.tabs[i].url;
   /* tear the engine down off the UI thread so the window stays responsive */
   std::thread([dead]() { square_destroy(dead); }).detach();
   g_ui.tabs.erase(g_ui.tabs.begin() + (long)i);
@@ -170,6 +372,12 @@ static void tab_close(size_t i) {
   if (g_ui.active >= g_ui.tabs.size()) g_ui.active = g_ui.tabs.size() - 1;
   else if (g_ui.active > i) g_ui.active--;
   tab_activate(g_ui.active);
+}
+
+static RECT nav_rect(int i) {
+  int x = 8 + i * (NAV_BTN_W + NAV_GAP);
+  RECT r = {x, NAV_Y, x + NAV_BTN_W, NAV_Y + NAV_H};
+  return r;
 }
 
 static RECT addr_rect(HWND hwnd) {
@@ -186,6 +394,8 @@ static RECT tab_rect(size_t i) {
 }
 
 static bool ctrl_down() { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
+static bool shift_down() { return (GetKeyState(VK_SHIFT) & 0x8000) != 0; }
+static bool alt_down() { return (GetKeyState(VK_MENU) & 0x8000) != 0; }
 
 /* clipboard read/write for the address field */
 static bool ui_copy_to_clipboard(HWND hwnd, const std::string& utf8) {
@@ -232,6 +442,84 @@ static void addr_paste(HWND hwnd) {
   addr_insert(text);
   RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
   InvalidateRect(hwnd, &tb, FALSE);
+}
+
+/* right-click menu for the address field */
+static void addr_context_menu(HWND hwnd, POINT screen) {
+  RECT field = addr_rect(hwnd);
+  POINT pt = screen;
+  ScreenToClient(hwnd, &pt);
+  if (!PtInRect(&field, pt)) return;
+  g_ui.addr_focused = true;
+  bool sel = addr_has_sel();
+  HMENU m = CreatePopupMenu();
+  AppendMenuW(m, MF_STRING | (sel ? MF_ENABLED : MF_GRAYED), CMD_ADDR_CUT, L"Cut");
+  AppendMenuW(m, MF_STRING | (sel ? MF_ENABLED : MF_GRAYED), CMD_ADDR_COPY, L"Copy");
+  AppendMenuW(m, MF_STRING, CMD_ADDR_PASTE, L"Paste");
+  AppendMenuW(m, MF_STRING | (sel ? MF_ENABLED : MF_GRAYED), CMD_ADDR_DELETE, L"Delete");
+  AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(m, MF_STRING, CMD_ADDR_PASTE_GO, L"Paste and Go");
+  AppendMenuW(m, MF_STRING, CMD_ADDR_SELECT_ALL, L"Select All");
+  int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, screen.x, screen.y, 0, hwnd, nullptr);
+  DestroyMenu(m);
+  switch (cmd) {
+    case CMD_ADDR_CUT:
+      ui_copy_to_clipboard(hwnd, addr_selected_text());
+      addr_delete_sel();
+      break;
+    case CMD_ADDR_COPY:
+      ui_copy_to_clipboard(hwnd, addr_selected_text());
+      break;
+    case CMD_ADDR_PASTE:
+      addr_paste(hwnd);
+      break;
+    case CMD_ADDR_DELETE:
+      addr_delete_sel();
+      break;
+    case CMD_ADDR_PASTE_GO:
+      addr_paste(hwnd);
+      ui_navigate_current();
+      break;
+    case CMD_ADDR_SELECT_ALL:
+      addr_select_all();
+      break;
+    default:
+      break;
+  }
+  RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+  InvalidateRect(hwnd, &tb, FALSE);
+}
+
+/* Back / Forward / Reload buttons left of the address field */
+static void ui_draw_nav(HDC dc) {
+  bool back = !g_ui.tabs.empty() && cur_tab().can_back();
+  bool fwd = !g_ui.tabs.empty() && cur_tab().can_forward();
+  for (int i = 0; i < 3; i++) {
+    RECT r = nav_rect(i);
+    bool en = i == 0 ? back : (i == 1 ? fwd : true);
+    COLORREF col = en ? RGB(0xe6, 0xed, 0xf3) : RGB(0x4a, 0x5a, 0x68);
+    HPEN pen = CreatePen(PS_SOLID, 2, col);
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    if (i < 2) {
+      int d = i == 0 ? -1 : 1;
+      MoveToEx(dc, cx + 4 * d, cy, nullptr);
+      LineTo(dc, cx - 4 * d, cy);
+      MoveToEx(dc, cx - 1 * d, cy - 5, nullptr);
+      LineTo(dc, cx - 5 * d, cy);
+      MoveToEx(dc, cx - 1 * d, cy + 5, nullptr);
+      LineTo(dc, cx - 5 * d, cy);
+    } else {
+      Ellipse(dc, cx - 6, cy - 6, cx + 6, cy + 6);
+      MoveToEx(dc, cx + 1, cy - 7, nullptr);
+      LineTo(dc, cx + 7, cy - 7);
+      LineTo(dc, cx + 7, cy - 1);
+    }
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+  }
 }
 
 /* rounded pill-shaped address field with magnifier glyph, placeholder,
@@ -377,6 +665,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
       FillRect(dc, &tb, g_ui.bg_brush);
       ui_draw_tabs(dc);
+      ui_draw_nav(dc);
       ui_draw_address(dc);
       /* engine frame: render straight into the DIB, then blit once */
       if (g_ui.vw > 0 && g_ui.vh > 0 && cur_inst()) {
@@ -403,7 +692,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           const char* title = square_get_title(t.inst);
           if (title && *title) t.title = title;
           const char* cur = square_get_url(t.inst);
-          if (cur && *cur) t.url = cur;
+          std::string cu = (cur && *cur) ? cur : t.url;
+          if (t.pending_replace && !t.history.empty()) {
+            t.history[t.hpos] = cu; /* redirect: canonicalize this entry */
+            t.pending_replace = false;
+          } else if (!cu.empty() && (t.history.empty() || t.history[t.hpos] != cu)) {
+            t.push_history(cu);    /* link click / JS navigation */
+          }
+          if (!cu.empty()) t.url = cu;
           if (i == g_ui.active && !g_ui.addr_focused) {
             g_ui.address = t.url;
             addr_caret_end();
@@ -427,8 +723,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
       POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
       ScreenToClient(hwnd, &pt);
-      if (pt.y < TOOLBAR_H) return 0; /* over the toolbar: nothing to scroll */
       int delta = (int)GET_WHEEL_DELTA_WPARAM(wp);
+      if (pt.y < TAB_STRIP_H) {
+        if (!g_ui.tabs.empty()) {
+          size_t n = g_ui.tabs.size();
+          size_t next = delta > 0 ? (g_ui.active + n - 1) % n : (g_ui.active + 1) % n;
+          tab_activate(next);
+        }
+        return 0;
+      }
+      if (pt.y < TOOLBAR_H) return 0; /* over the toolbar: nothing to scroll */
       int pw = 0, ph = 0;
       square_get_page_size(cur_inst(), &pw, &ph);
       int scroll_max = ph - g_ui.vh;
@@ -443,6 +747,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
+      if (g_ui.addr_dragging) {
+        size_t idx = addr_index_from_x(hwnd, (int)x);
+        g_ui.sel_a = g_ui.addr_anchor;
+        g_ui.sel_b = idx;
+        g_ui.caret = idx;
+        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+        InvalidateRect(hwnd, &tb, FALSE);
+        return 0;
+      }
       if (g_ui.drag_sb) {
         square_scrollbar_drag(cur_inst(), (int)(y - TOOLBAR_H));
         RECT rc = {0, TOOLBAR_H, g_ui.vw, TOOLBAR_H + g_ui.vh};
@@ -493,10 +806,29 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           }
           g_ui.addr_focused = false;
         } else {
-          RECT field = addr_rect(hwnd);
           POINT pt = {(int)x, (int)y};
-          g_ui.addr_focused = PtInRect(&field, pt) != 0;
-          if (g_ui.addr_focused) addr_caret_end();
+          bool nav = false;
+          for (int i = 0; i < 3; i++) {
+            RECT nr = nav_rect(i);
+            if (PtInRect(&nr, pt)) {
+              if (i == 0) tab_go(-1);
+              else if (i == 1) tab_go(1);
+              else tab_reload();
+              nav = true;
+              break;
+            }
+          }
+          if (!nav) {
+            RECT field = addr_rect(hwnd);
+            g_ui.addr_focused = PtInRect(&field, pt) != 0;
+            if (g_ui.addr_focused) {
+              size_t idx = addr_index_from_x(hwnd, (int)x);
+              addr_set_caret(idx, false);
+              g_ui.addr_anchor = idx;
+              g_ui.addr_dragging = true;
+              SetCapture(hwnd);
+            }
+          }
         }
         InvalidateRect(hwnd, &tb, FALSE);
       }
@@ -504,6 +836,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONUP: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
+      if (g_ui.addr_dragging) {
+        g_ui.addr_dragging = false;
+        ReleaseCapture();
+        if (g_ui.sel_a == g_ui.sel_b) addr_clear_sel();
+        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+        InvalidateRect(hwnd, &tb, FALSE);
+        return 0;
+      }
       if (g_ui.drag_sb) {
         g_ui.drag_sb = false;
         ReleaseCapture();
@@ -515,62 +855,157 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
+    case WM_LBUTTONDBLCLK: {
+      float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
+      if (y >= TAB_STRIP_H && y < TOOLBAR_H) {
+        RECT field = addr_rect(hwnd);
+        POINT pt = {(int)x, (int)y};
+        if (PtInRect(&field, pt)) {
+          g_ui.addr_focused = true;
+          addr_select_all();
+          RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+          InvalidateRect(hwnd, &tb, FALSE);
+          return 0;
+        }
+      }
+      break;
+    }
+    case WM_MBUTTONDOWN: {
+      int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+      if (y < TAB_STRIP_H) {
+        for (size_t i = 0; i < g_ui.tabs.size(); i++) {
+          RECT r = tab_rect(i);
+          if (x >= r.left && x <= r.right) {
+            tab_close(i);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+          }
+        }
+      }
+      break;
+    }
+    case WM_CONTEXTMENU: {
+      POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+      if ((int)pt.x == -1 && (int)pt.y == -1) { /* keyboard menu key */
+        RECT field = addr_rect(hwnd);
+        pt.x = field.left + 20;
+        pt.y = field.bottom;
+        ClientToScreen(hwnd, &pt);
+      }
+      addr_context_menu(hwnd, pt);
+      return 0;
+    }
     case WM_KEYDOWN: {
-      if (ctrl_down() && wp == 'T') { tab_new(); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
-      if (ctrl_down() && wp == 'W') { tab_close(g_ui.active); return 0; }
-      if (ctrl_down() && wp == VK_TAB) {
-        if (!g_ui.tabs.empty()) tab_activate((g_ui.active + 1) % g_ui.tabs.size());
+      bool ctrl = ctrl_down(), shift = shift_down(), alt = alt_down();
+      RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+      /* tab / navigation shortcuts work wherever focus is */
+      if (ctrl && wp == 'T') {
+        if (shift) tab_reopen(); else tab_new();
+        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
       }
-      if (ctrl_down() && wp == 'L') {
+      if (ctrl && wp == 'W') { tab_close(g_ui.active); return 0; }
+      if (ctrl && wp == VK_TAB) {
+        if (!g_ui.tabs.empty()) {
+          size_t n = g_ui.tabs.size();
+          tab_activate(shift ? (g_ui.active + n - 1) % n : (g_ui.active + 1) % n);
+        }
+        return 0;
+      }
+      if (ctrl && wp >= '1' && wp <= '9') {
+        if (!g_ui.tabs.empty()) {
+          size_t idx = wp == '9' ? g_ui.tabs.size() - 1 : (size_t)(wp - '1');
+          if (idx < g_ui.tabs.size()) tab_activate(idx);
+        }
+        return 0;
+      }
+      if ((ctrl && wp == 'R') || wp == VK_F5) { tab_reload(); return 0; }
+      if (alt && wp == VK_LEFT) { tab_go(-1); return 0; }
+      if (alt && wp == VK_RIGHT) { tab_go(1); return 0; }
+      if ((ctrl && wp == 'L') || (alt && wp == 'D') || wp == VK_F6) {
         g_ui.addr_focused = true;
         addr_select_all();
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
         InvalidateRect(hwnd, &tb, FALSE);
+        return 0;
+      }
+      /* Ctrl+V with the page focused: paste a link into the address bar */
+      if (ctrl && wp == 'V' && !g_ui.addr_focused) {
+        g_ui.addr_focused = true;
+        addr_select_all();
+        addr_paste(hwnd);
         return 0;
       }
       if (!g_ui.addr_focused) break;
-      if (wp == VK_RETURN) ui_navigate_current();
-      else if (ctrl_down() && wp == 'C') {
+
+      bool handled = true;
+      if (wp == VK_RETURN) {
+        ui_navigate_current();
+      } else if (ctrl && wp == 'C') {
         if (!addr_has_sel()) addr_select_all();
         ui_copy_to_clipboard(hwnd, addr_selected_text());
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-        InvalidateRect(hwnd, &tb, FALSE);
-      } else if (ctrl_down() && wp == 'X') {
+      } else if (ctrl && wp == 'X') {
         if (!addr_has_sel()) addr_select_all();
         ui_copy_to_clipboard(hwnd, addr_selected_text());
         addr_delete_sel();
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-        InvalidateRect(hwnd, &tb, FALSE);
-      } else if (ctrl_down() && wp == 'V') {
+      } else if (ctrl && wp == 'V') {
         addr_paste(hwnd);
-      }
-      else if (wp == VK_ESCAPE) {
-        g_ui.address.clear();
-        addr_caret_end();
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-        InvalidateRect(hwnd, &tb, FALSE);
-      } else if (ctrl_down() && wp == 'A') {
+        if (shift) ui_navigate_current(); /* paste and go */
+      } else if (shift && wp == VK_INSERT) {
+        addr_paste(hwnd);
+      } else if (ctrl && wp == VK_INSERT) {
+        if (!addr_has_sel()) addr_select_all();
+        ui_copy_to_clipboard(hwnd, addr_selected_text());
+      } else if (wp == VK_ESCAPE) {
+        if (!g_ui.tabs.empty() && g_ui.address != cur_tab().url) {
+          g_ui.address = cur_tab().url; /* restore the real URL first */
+          addr_caret_end();
+        } else {
+          g_ui.addr_focused = false;
+        }
+      } else if (ctrl && wp == 'A') {
         addr_select_all();
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-        InvalidateRect(hwnd, &tb, FALSE);
-      } else if (wp == VK_DELETE && addr_has_sel()) {
-        addr_delete_sel();
-        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-        InvalidateRect(hwnd, &tb, FALSE);
+      } else if (wp == VK_LEFT || wp == VK_RIGHT) {
+        int dir = wp == VK_LEFT ? -1 : 1;
+        if (!shift && addr_has_sel()) {
+          size_t a = std::min(g_ui.sel_a, g_ui.sel_b), b = std::max(g_ui.sel_a, g_ui.sel_b);
+          addr_set_caret(dir < 0 ? a : b, false);
+        } else {
+          size_t p = g_ui.caret;
+          if (ctrl) p = dir < 0 ? addr_prev_word(p) : addr_next_word(p);
+          else p = dir < 0 ? addr_prev_pos(p) : addr_next_pos(p);
+          addr_set_caret(p, shift);
+        }
+      } else if (wp == VK_HOME || wp == VK_END) {
+        addr_set_caret(wp == VK_HOME ? 0 : g_ui.address.size(), shift);
+      } else if (wp == VK_DELETE) {
+        if (ctrl) {
+          if (addr_has_sel()) addr_delete_sel();
+          else if (g_ui.caret < g_ui.address.size()) {
+            size_t b = addr_next_word(g_ui.caret);
+            g_ui.address.erase(g_ui.caret, b - g_ui.caret);
+          }
+        } else {
+          addr_delete_forward();
+        }
+      } else {
+        handled = false;
       }
+      if (handled) InvalidateRect(hwnd, &tb, FALSE);
       return 0;
     }
     case WM_CHAR: {
       if (!g_ui.addr_focused) break;
       wchar_t ch = (wchar_t)wp;
-      if (ch == L'\b') {
-        if (addr_has_sel()) addr_delete_sel();
-        else if (g_ui.caret > 0) {
-          /* strip the last UTF-8 code point before the caret */
-          while (g_ui.caret > 0 && (g_ui.address[g_ui.caret - 1] & 0xC0) == 0x80) g_ui.caret--;
-          if (g_ui.caret > 0) g_ui.caret--;
-          g_ui.address.erase(g_ui.caret);
+      if (ch == L'\b' || ch == 0x7f) {
+        if (ctrl_down()) {
+          addr_delete_word_back();
+        } else if (ch == L'\b') {
+          if (addr_has_sel()) addr_delete_sel();
+          else if (g_ui.caret > 0) {
+            size_t a = addr_prev_pos(g_ui.caret);
+            g_ui.address.erase(a, g_ui.caret - a);
+            g_ui.caret = a;
+          }
         }
       } else if (ch >= 32 && ch != 0x7f && g_ui.address.size() < 2000) {
         char enc[4];
@@ -616,6 +1051,7 @@ int run_win32(square_instance* inst, const std::string& url, int vw, int vh) {
   wc.lpfnWndProc = wnd_proc;
   wc.hInstance = GetModuleHandleW(nullptr);
   wc.lpszClassName = L"SquareBrowserWnd";
+  wc.style = CS_DBLCLKS; /* address bar double-click select-all */
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
   wc.hbrBackground = g_ui.bg_brush;
   wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
