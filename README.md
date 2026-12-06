@@ -5,8 +5,9 @@
 Square is a from-scratch browser engine written in C++17. It ships as a shared
 library (`libsquare.so` on Linux, `square.dll` on Windows).
 
-## Example.com in our browser.
-<img width="1919" height="998" alt="1" src="https://github.com/user-attachments/assets/d678c1a1-85c8-4639-a990-1ef0a566ad19" />
+## google.com in our browser - 06/12/2026
+<img width="1298" height="560" alt="image" src="https://github.com/user-attachments/assets/a08b0775-ee43-41e9-813a-6ad81adcfb7a" />
+
 
 ## Youtube.com in our browser (doesn't load because of many missing standard browser stuff).
 <img width="1919" height="1010" alt="2" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" />
