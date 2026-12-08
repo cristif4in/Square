@@ -30,9 +30,23 @@ void settings_set(const std::string& key, const std::string& value) {
   if (value.empty()) g_settings.erase(key);
   else g_settings[key] = value;
 }
+/* Defense in depth: even if a binding ever leaks into another document,
+ * only the built-in browser:settings page may touch host settings. */
+bool ctx_is_settings_page(JSContext* ctx) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  if (!inst) return false;
+  static const char k[] = "browser:settings";
+  const size_t n = sizeof(k) - 1;
+  const std::string& u = inst->final_url;
+  if (u.size() < n || u.compare(0, n, k) != 0) return false;
+  if (u.size() == n) return true;
+  return u[n] == '/' || u[n] == '?' || u[n] == '#';
+}
 } /* namespace */
 
 JSValue js_get_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  if (!ctx_is_settings_page(ctx))
+    return JS_ThrowTypeError(ctx, "settings are only available on browser:settings");
   const char* key = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   std::string value = key ? settings_get(key) : std::string();
   if (key) JS_FreeCString(ctx, key);
@@ -40,6 +54,8 @@ JSValue js_get_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 }
 
 JSValue js_set_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  if (!ctx_is_settings_page(ctx))
+    return JS_ThrowTypeError(ctx, "settings are only available on browser:settings");
   const char* key = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   const char* value = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
   if (key) settings_set(key, value ? value : "");

@@ -782,8 +782,9 @@ void page_main(Instance* inst, std::string url) {
   }
   /* --- fetch document --- */
   set_state(inst, SQ_STATE_CONNECTING, 0.05f, url.c_str());
+  const bool settings_page = is_settings_url(url);
   HttpResult res;
-  if (is_settings_url(url)) {
+  if (settings_page) {
     const std::string html = kBrowserSettingsHtml;
     res.ok = true;
     res.status = 200;
@@ -1151,8 +1152,13 @@ void page_main(Instance* inst, std::string url) {
     setfn("__sq_ls_get", js_local_storage_get, 1);
     setfn("__sq_ls_set", js_local_storage_set, 2);
     setfn("__sq_ls_remove", js_local_storage_remove, 1);
-    setfn("__sq_get_setting", js_get_setting, 1);
-    setfn("__sq_set_setting", js_set_setting, 2);
+    /* Host settings are only reachable from the built-in settings page.
+       No web document ever gets these bindings, so a remote page cannot
+       read them or change browser UI state. */
+    if (settings_page) {
+      setfn("__sq_get_setting", js_get_setting, 1);
+      setfn("__sq_set_setting", js_set_setting, 2);
+    }
     setfn("__sq_fetch_start", js_fetch_start, 2);
     if (getenv("SQRL_NO_FETCH")) {
       JSValue stub = JS_Eval(inst->jctx, "globalThis.fetch = function(){ return Promise.reject(new Error('fetch disabled')); };", 90, "<nofetch>", JS_EVAL_TYPE_GLOBAL);
@@ -1180,7 +1186,7 @@ void page_main(Instance* inst, std::string url) {
       "removeAttr", "hasAttr", "attrs", "setText", "getText", "setHtml", "getHtml",
       "removeAll", "getElementById", "querySelectorAll", "matches", "markDirty",
       "documentElement", "bodyElement", "headElement", "title", "setTitle", "rect",
-      "__sq_get_setting", "__sq_set_setting", nullptr};
+      nullptr};
     for (int sn = 0; sq_names[sn]; sn++) {
       JSValue v = JS_GetPropertyStr(inst->jctx, glob, sq_names[sn]);
       JS_SetPropertyStr(inst->jctx, sqobj, sq_names[sn], v);
@@ -1208,46 +1214,20 @@ void page_main(Instance* inst, std::string url) {
     /* fetch(): JS promise wrapper over the C callback bridge */
     static const char* fetch_patch =
       "(function(){"
-      "function chunkify(str, n) {"
-      "  var out = [];"
-      "  for (var i = 0; i < str.length; i += n) out.push(str.substr(i, n));"
-      "  return out;"
-      "}"
       "globalThis.fetch=function(u,o){"
-      "  const url=typeof u==='string'?u:(u&&u.url)||'';"
+      "  o=(o&&typeof o==='object')?o:{};"
+      "  var req=(u&&typeof u==='object'&&'url' in u)?u:null;"
+      "  var url=req?String(req.url):((typeof u==='string')?u:'');"
+      "  var method=String((req&&req.method)||o.method||'GET').toUpperCase();"
+      "  var hdrs=(req&&req.headers)||o.headers||null;"
+      "  var body=('body' in o)?o.body:((req&&req.body)||null);"
       "  return new Promise(function(resolve,reject){"
-      "    try { globalThis.__sq_fetch_start(url, function(status, body, err){"
+      "    try { globalThis.__sq_fetch_start(url, function(status, text, err){"
       "      if (err) { reject(new TypeError('fetch failed: '+err)); return; }"
-      "      var text = body || '';"
-      "      var chunks = chunkify(text, 65536);"
-      "      var readerPos = 0;"
-      "      var bodyReader = {"
-      "        read: function(){"
-      "          return new Promise(function(res, rej){"
-      "            if (readerPos < chunks.length) res({ done: false, value: chunks[readerPos++] });"
-      "            else res({ done: true, value: undefined });"
-      "          });"
-      "        },"
-      "        cancel: function(){ chunks = []; readerPos = chunks.length; },"
-      "        releaseLock: function(){}"
-      "      };"
-      "      resolve({ ok: status>=200&&status<300, status: status, statusText: '',"
-      "        _body: text,"
-      "        body: {"
-      "          getReader: function(){ return bodyReader; },"
-      "          cancel: function(){ chunks = []; readerPos = chunks.length; },"
-      "          locked: false"
-      "        },"
-      "        text: function(){ return Promise.resolve(text); },"
-      "        arrayBuffer: function(){"
-      "          var ab = new Uint8Array(text.length);"
-      "          for (var i = 0; i < text.length; i++) ab[i] = text.charCodeAt(i) & 0xff;"
-      "          return Promise.resolve(ab.buffer);"
-      "        },"
-      "        blob: function(){ return Promise.resolve({ size: text.length, type: '' }); },"
-      "        json: function(){ try { return Promise.resolve(JSON.parse(text||'null')); } catch(e) { return Promise.reject(new SyntaxError('bad json')); } },"
-      "        headers: { get: function(){ return null; } }"
-      "      });"
+      "      var headers=new globalThis.Headers({'content-type':'text/plain'});"
+      "      var res=new globalThis.Response(text||'',{status:status,url:url,headers:headers});"
+      "      res._method=method; res._requestHeaders=hdrs; res._requestBody=body;"
+      "      resolve(res);"
       "    }); } catch(e) { reject(e); }"
       "  });"
       "};"
@@ -1286,6 +1266,7 @@ void page_main(Instance* inst, std::string url) {
     struct ScriptEntry {
       bool external;
       std::string payload;  /* url for external (with \x01type suffix), code for inline */
+      Node* node = nullptr; /* <script> element, for document.currentScript */
     };
     std::vector<ScriptEntry> script_queue;
     std::function<void(Node*)> scan_scripts = [&](Node* n) {
@@ -1308,11 +1289,11 @@ void page_main(Instance* inst, std::string url) {
               return;
             }
             std::string u = url_resolve(inst->final_url, *src);
-            script_queue.push_back({true, u + std::string("\x01") + (is_module ? "module" : "classic")});
+            script_queue.push_back({true, u + std::string("\x01") + (is_module ? "module" : "classic"), n});
           } else {
             for (Node* c : n->children)
               if (c->type == N_TEXT && !c->data.empty())
-                script_queue.push_back({false, c->data});
+                script_queue.push_back({false, c->data, n});
           }
         }
       }
@@ -1368,8 +1349,22 @@ void page_main(Instance* inst, std::string url) {
       }
       engine_log(1, "[script] eval %s (%d bytes, %s)", u.c_str(), (int)code.size(),
                  se.external ? (is_module ? "module" : "classic") : "inline");
+      /* document.currentScript: expose the real <script> element (a plain
+       * object would break code that touches parentNode/dataset/etc.) */
+      {
+        JSValue g = JS_GetGlobalObject(inst->jctx);
+        JSValue cs = wrap_node(inst->jctx, se.node);
+        if (JS_IsException(cs)) cs = JS_NULL;
+        JS_SetPropertyStr(inst->jctx, g, "__sq_current_script", cs);
+        JS_FreeValue(inst->jctx, g);
+      }
       JSValue jv = JS_Eval(inst->jctx, code.c_str(), code.size(), u.c_str(),
                            se.external && is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      {
+        JSValue g = JS_GetGlobalObject(inst->jctx);
+        JS_SetPropertyStr(inst->jctx, g, "__sq_current_script", JS_NULL);
+        JS_FreeValue(inst->jctx, g);
+      }
       if (JS_IsException(jv)) report_js_exception(inst);
       else engine_log(1, "[script] ok %s", u.c_str());
       JS_FreeValue(inst->jctx, jv);

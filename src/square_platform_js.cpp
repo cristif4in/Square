@@ -727,6 +727,49 @@ class SQDocument extends SQNode {
   get documentElement() { return wrap(C.documentElement()); }
   get body() { return wrap(C.bodyElement()); }
   get head() { return wrap(C.headElement()); }
+  /* standard Document properties apps expect; defaultView in particular is
+   * how Closure-style bundles reach window.devicePixelRatio */
+  get defaultView() { return globalThis.window; }
+  get currentScript() {
+    const raw = globalThis.__sq_current_script;
+    if (!raw) return null;
+    let el = null;
+    try { el = wrap(raw); } catch (e) { el = null; }
+    if (!el) return null;
+    /* Script elements are more useful than plain nodes: `.src` must be a
+     * string (not null) and `.type`/`.async`/`.defer` are read by loaders. */
+    try {
+      if (!el.__sq_script_props) {
+        Object.defineProperty(el, '__sq_script_props', { value: true });
+        Object.defineProperty(el, 'src', {
+          configurable: true,
+          get() { return C.attr(this._ptr, 'src') || ''; }
+        });
+        Object.defineProperty(el, 'type', {
+          configurable: true,
+          get() { return C.attr(this._ptr, 'type') || ''; }
+        });
+        Object.defineProperty(el, 'async', { configurable: true, value: false });
+        Object.defineProperty(el, 'defer', { configurable: true, value: false });
+      }
+    } catch (e) {}
+    return el;
+  }
+  get visibilityState() { return 'visible'; }
+  get hidden() { return false; }
+  get characterSet() { return 'UTF-8'; }
+  get charset() { return 'UTF-8'; }
+  get contentType() { return 'text/html'; }
+  get compatMode() { return 'CSS1Compat'; }
+  get readyState() { return globalThis.__sq_ready_state || 'loading'; }
+  hasFocus() { return true; }
+  get fonts() {
+    return this._fonts || (this._fonts = {
+      ready: Promise.resolve(), status: 'loaded',
+      add() {}, 'delete'() {}, clear() {}, has() { return false; }, forEach() {},
+      check() { return true; }, addEventListener() {}, removeEventListener() {},
+    });
+  }
   get title() { return C.title(); }
   set title(v) { C.setTitle(String(v)); }
   get location() { return globalThis.location; }
@@ -983,11 +1026,43 @@ const navigator = {
   languages: ['en-US', 'en'],
   platform: 'Win32',
   hardwareConcurrency: globalThis.__sq_threads,
+  deviceMemory: 8,
   maxTouchPoints: 0,
   vendor: 'Square',
   appVersion: '5.0',
+  appName: 'Netscape',
+  product: 'Gecko',
   onLine: true,
-  clipboard: { writeText() {}, readText() {} }
+  cookieEnabled: true,
+  webdriver: false,
+  plugins: [],
+  mimeTypes: [],
+  javaEnabled() { return false; },
+  sendBeacon(url) {
+    try { if (typeof fetch === 'function') fetch(String(url), { method: 'POST', keepalive: true }); } catch (e) {}
+    return true;
+  },
+  connection: {
+    effectiveType: '4g', rtt: 50, downlink: 10, saveData: false,
+    addEventListener() {}, removeEventListener() {}
+  },
+  userAgentData: {
+    brands: [
+      { brand: 'Chromium', version: '131' },
+      { brand: 'Not_A Brand', version: '24' },
+      { brand: 'Google Chrome', version: '131' }
+    ],
+    mobile: false, platform: 'Windows',
+    getHighEntropyValues() {
+      return Promise.resolve({
+        architecture: 'x86', bitness: '64', model: '', platform: 'Windows',
+        platformVersion: '10.0.0', uaFullVersion: '131.0.0.0',
+        fullVersionList: [{ brand: 'Chromium', version: '131.0.0.0' }]
+      });
+    },
+    toJSON() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; }
+  },
+  clipboard: { writeText() {}, readText() { return Promise.resolve(''); } }
 };
 
 // MessageChannel: ports deliver via setTimeout 0
@@ -1489,6 +1564,12 @@ globalThis.screenY = 0;
 globalThis.screenLeft = 0;
 globalThis.screenTop = 0;
 globalThis.devicePixelRatio = 1;
+globalThis.visualViewport = {
+  width: globalThis.__sq_vw, height: globalThis.__sq_vh,
+  offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
+  scale: 1, devicePixelRatio: 1,
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }
+};
 globalThis.scrollTo = () => {};
 globalThis.scrollBy = () => {};
 globalThis.scroll = () => {};
@@ -1774,6 +1855,115 @@ try {
     __elProto.animate = function () { return __sqAnimation(); };
   }
 } catch (e) {}
+
+/* ---- Fetch API primitives (Headers / Request / Response) ----
+ * Google's bootstrap and many analytics bundles construct a Request before
+ * calling fetch; without these they throw "Request is not defined". */
+class SQHeaders {
+  constructor(init) {
+    this._m = new Map();
+    if (init instanceof SQHeaders) init.forEach((v, k) => this.set(k, v));
+    else if (Array.isArray(init)) init.forEach(p => this.append(p[0], p[1]));
+    else if (init && typeof init === 'object') for (const k in init) this.set(k, init[k]);
+  }
+  get(n) { const v = this._m.get(String(n).toLowerCase()); return v === undefined ? null : v; }
+  set(n, v) { this._m.set(String(n).toLowerCase(), String(v)); }
+  append(n, v) {
+    n = String(n).toLowerCase();
+    const prev = this._m.get(n);
+    this._m.set(n, prev ? prev + ', ' + String(v) : String(v));
+  }
+  has(n) { return this._m.has(String(n).toLowerCase()); }
+  'delete'(n) { this._m.delete(String(n).toLowerCase()); }
+  forEach(cb, thisArg) { for (const [k, v] of this._m) cb.call(thisArg, v, k, this); }
+  entries() { return this._m.entries(); }
+  keys() { return this._m.keys(); }
+  values() { return this._m.values(); }
+  getSetCookie() { const v = this.get('set-cookie'); return v === null ? [] : [v]; }
+  [Symbol.iterator]() { return this._m.entries(); }
+}
+class SQRequest {
+  constructor(input, init) {
+    init = init || {};
+    const base = (input && typeof input === 'object' && 'url' in input) ? input : null;
+    let url = base ? String(base.url) : String(input == null ? '' : input);
+    if (url && !/^[a-z][a-z0-9+.-]*:/i.test(url) && globalThis.location) {
+      try { url = new URLShim(url, globalThis.location.href).href; } catch (e) {}
+    }
+    this.url = url;
+    this.method = String(init.method || (base && base.method) || 'GET').toUpperCase();
+    const h = init.headers || (base && base.headers);
+    this.headers = h instanceof SQHeaders ? h : new SQHeaders(h);
+    this.body = ('body' in init) ? init.body : ((base && base.body) || null);
+    this.mode = init.mode || (base && base.mode) || 'cors';
+    this.credentials = init.credentials || (base && base.credentials) || 'same-origin';
+    this.cache = init.cache || 'default';
+    this.redirect = init.redirect || 'follow';
+    this.referrer = init.referrer || 'about:client';
+    this.referrerPolicy = init.referrerPolicy || '';
+    this.integrity = init.integrity || '';
+    this.keepalive = !!init.keepalive;
+    this.signal = init.signal || (base && base.signal) || null;
+    this.destination = '';
+    this.isHistoryNavigation = false;
+  }
+  clone() { return new SQRequest(this); }
+}
+class SQResponse {
+  constructor(body, init) {
+    init = init || {};
+    this._body = body == null ? '' : String(body);
+    this.status = init.status === undefined ? 200 : init.status;
+    this.ok = this.status >= 200 && this.status < 300;
+    this.statusText = init.statusText || '';
+    this.headers = init.headers instanceof SQHeaders ? init.headers : new SQHeaders(init.headers);
+    this.url = init.url || '';
+    this.redirected = !!init.redirected;
+    this.type = init.type || 'default';
+    this.bodyUsed = false;
+  }
+  get body() {
+    const text = this._body;
+    const chunks = [];
+    for (let i = 0; i < text.length; i += 65536) chunks.push(text.substr(i, 65536));
+    let pos = 0;
+    return {
+      locked: false,
+      getReader() {
+        return {
+          read() {
+            return Promise.resolve(pos < chunks.length
+              ? { done: false, value: chunks[pos++] }
+              : { done: true, value: undefined });
+          },
+          cancel() { pos = chunks.length; },
+          releaseLock() {}
+        };
+      },
+      cancel() { pos = chunks.length; }
+    };
+  }
+  text() { this.bodyUsed = true; return Promise.resolve(this._body); }
+  json() {
+    this.bodyUsed = true;
+    try { return Promise.resolve(JSON.parse(this._body || 'null')); }
+    catch (e) { return Promise.reject(e); }
+  }
+  arrayBuffer() {
+    this.bodyUsed = true;
+    const u = new Uint8Array(this._body.length);
+    for (let i = 0; i < this._body.length; i++) u[i] = this._body.charCodeAt(i) & 255;
+    return Promise.resolve(u.buffer);
+  }
+  blob() {
+    this.bodyUsed = true;
+    return Promise.resolve({ size: this._body.length, type: this.headers.get('content-type') || '' });
+  }
+  clone() { return new SQResponse(this._body, this); }
+}
+globalThis.Headers = SQHeaders;
+globalThis.Request = SQRequest;
+globalThis.Response = SQResponse;
 
 /* XMLHttpRequest over fetch (async; enough for analytics/beacons/SPF) */
 globalThis.XMLHttpRequest = function () {
