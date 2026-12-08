@@ -26,16 +26,15 @@
 
 typedef void (*square_log_fn_t)(void*, int, const char*);
 
-/* ===================== CMD -> logs.txt tee =====================
- * Redirect stdout/stderr through a pipe, mirror every line back to the
- * real console and append it (timestamped) to logs.txt next to the exe.
- * logs.txt is truncated on each launch. */
 namespace {
 
 FILE* g_log_file = nullptr;
 std::mutex g_log_mtx;
 std::thread g_log_thread;
 bool g_log_started = false;
+size_t g_log_bytes = 0;
+bool g_log_full = false;
+static const size_t kLogMaxBytes = 10u * 1024u * 1024u;
 
 #ifdef _WIN32
 HANDLE g_con_out = INVALID_HANDLE_VALUE;
@@ -74,7 +73,6 @@ static std::string exe_dir() {
 #endif
 }
 
-/* One complete line (without newline): timestamp it for the file, mirror raw to console. */
 static void log_emit(const char* line, size_t len) {
   std::time_t t = std::time(nullptr);
   std::tm tmv{};
@@ -88,15 +86,27 @@ static void log_emit(const char* line, size_t len) {
                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
 
   std::lock_guard<std::mutex> lk(g_log_mtx);
-  if (g_log_file) {
-    fwrite(ts, 1, (size_t)tl, g_log_file);
-    fwrite(line, 1, len, g_log_file);
+  if (g_log_file && !g_log_full) {
 #ifdef _WIN32
-    fwrite("\r\n", 1, 2, g_log_file);
+    size_t nl = 2;
 #else
-    fputc('\n', g_log_file);
+    size_t nl = 1;
 #endif
-    fflush(g_log_file);
+    size_t need = (size_t)tl + len + nl;
+    if (g_log_bytes + need > kLogMaxBytes) {
+      g_log_full = true;
+    } else {
+      fwrite(ts, 1, (size_t)tl, g_log_file);
+      fwrite(line, 1, len, g_log_file);
+#ifdef _WIN32
+      fwrite("\r\n", 1, 2, g_log_file);
+      g_log_bytes += (size_t)tl + len + 2;
+#else
+      fputc('\n', g_log_file);
+      g_log_bytes += (size_t)tl + len + 1;
+#endif
+      fflush(g_log_file);
+    }
   }
 #ifdef _WIN32
   if (g_con_out != INVALID_HANDLE_VALUE) {
@@ -139,7 +149,6 @@ static void log_reader() {
   if (!line.empty()) log_emit(line.data(), line.size());
 }
 
-/* Clear logs.txt and start mirroring the console into it. */
 static void log_init() {
   if (g_log_started) return;
 
@@ -150,11 +159,25 @@ static void log_init() {
   std::string path = dir.empty() ? std::string("logs.txt") : dir + "/logs.txt";
 #endif
 
-  g_log_file = fopen(path.c_str(), "wb"); /* truncate on every launch */
-  if (!g_log_file && dir != "") g_log_file = fopen("logs.txt", "wb");
+  g_log_file = fopen(path.c_str(), "wb");
+  if (!g_log_file && dir != "") {
+    path = "logs.txt";
+    g_log_file = fopen(path.c_str(), "wb");
+  }
+  g_log_bytes = 0;
+  g_log_full = false;
 #ifdef _WIN32
-  g_con_out = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (g_con_out == nullptr) g_con_out = INVALID_HANDLE_VALUE;
+  HANDLE hcon = GetStdHandle(STD_OUTPUT_HANDLE);
+  g_con_out = INVALID_HANDLE_VALUE;
+  if (hcon && hcon != INVALID_HANDLE_VALUE) {
+    if (!DuplicateHandle(GetCurrentProcess(), hcon, GetCurrentProcess(), &g_con_out,
+                         0, FALSE, DUPLICATE_SAME_ACCESS))
+      g_con_out = INVALID_HANDLE_VALUE;
+  }
+  if (g_con_out == INVALID_HANDLE_VALUE)
+    g_con_out = CreateFileW(L"CONOUT$", GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, 0, nullptr);
 
   HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
   SECURITY_ATTRIBUTES sa;
@@ -178,7 +201,7 @@ static void log_init() {
   }
   _dup2(fd, _fileno(stdout));
   _dup2(fd, _fileno(stderr));
-  g_pipe_write_fd = fd; /* keep the write handle alive */
+  g_pipe_write_fd = fd;
   SetStdHandle(STD_OUTPUT_HANDLE, wr);
   SetStdHandle(STD_ERROR_HANDLE, wr);
 #else
@@ -196,15 +219,15 @@ static void log_init() {
 #endif
 
   g_log_started = true;
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  setvbuf(stderr, nullptr, _IONBF, 0);
   g_log_thread = std::thread(log_reader);
 }
 
-/* Flush pending output, close the pipe, and let the reader drain it. */
 static void log_shutdown() {
   if (!g_log_started) return;
   fflush(stdout);
   fflush(stderr);
-  /* Close the CRT streams first so process exit does not touch the pipe fds. */
   fclose(stdout);
   fclose(stderr);
 #ifdef _WIN32
@@ -215,6 +238,12 @@ static void log_shutdown() {
 #endif
   if (g_log_thread.joinable()) g_log_thread.join();
   if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+#ifdef _WIN32
+  if (g_con_out != INVALID_HANDLE_VALUE) {
+    CloseHandle(g_con_out);
+    g_con_out = INVALID_HANDLE_VALUE;
+  }
+#endif
   g_log_started = false;
 }
 
@@ -256,7 +285,8 @@ static void state_cb(void* win, int state, float progress, const char* info) {
 }
 
 static bool is_url(const std::string& s) {
-  return s.find("://") != std::string::npos || s.rfind("data:", 0) == 0;
+  return s.find("://") != std::string::npos || s.rfind("data:", 0) == 0 ||
+         s.rfind("about:", 0) == 0 || s.rfind("browser:", 0) == 0;
 }
 
 /* ============================ headless ============================ */

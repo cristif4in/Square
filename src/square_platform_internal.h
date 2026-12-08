@@ -260,6 +260,8 @@ JSValue js_cancel_animation_frame(JSContext* ctx, JSValueConst, int argc, JSValu
 JSValue js_local_storage_get(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue js_local_storage_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue js_local_storage_remove(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
+JSValue js_get_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
+JSValue js_set_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 
 extern const char* k_js_prelude;
 extern const char* ctx_doc_key;

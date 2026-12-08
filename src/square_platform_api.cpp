@@ -15,6 +15,39 @@ void set_state_public(Instance* inst, int st, float progress, const char* info) 
   if (inst->state_fn) inst->state_fn(inst->state_ud, st, progress, info ? info : "");
 }
 
+namespace {
+std::mutex g_settings_mtx;
+std::unordered_map<std::string, std::string> g_settings{{"ui.scale", "1.0"}};
+
+std::string settings_get(const std::string& key) {
+  std::lock_guard<std::mutex> lk(g_settings_mtx);
+  auto it = g_settings.find(key);
+  return it == g_settings.end() ? std::string() : it->second;
+}
+
+void settings_set(const std::string& key, const std::string& value) {
+  std::lock_guard<std::mutex> lk(g_settings_mtx);
+  if (value.empty()) g_settings.erase(key);
+  else g_settings[key] = value;
+}
+} /* namespace */
+
+JSValue js_get_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  const char* key = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
+  std::string value = key ? settings_get(key) : std::string();
+  if (key) JS_FreeCString(ctx, key);
+  return JS_NewStringLen(ctx, value.c_str(), value.size());
+}
+
+JSValue js_set_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  const char* key = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
+  const char* value = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
+  if (key) settings_set(key, value ? value : "");
+  if (key) JS_FreeCString(ctx, key);
+  if (value) JS_FreeCString(ctx, value);
+  return JS_UNDEFINED;
+}
+
 JSValue js_attr_names(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Node* n = argc > 0 ? unwrap_node_ctx(ctx, argv[0]) : nullptr;
   JSValue arr = JS_NewArray(ctx);
@@ -388,6 +421,19 @@ void square_set_state_callback(square_instance* p, square_state_fn fn, void* ud)
   inst->state_ud = ud;
 }
 
+void square_set_setting(square_instance* p, const char* key, const char* value) {
+  (void)p;
+  if (!key) return;
+  settings_set(key, value ? value : "");
+}
+
+const char* square_get_setting(square_instance* p, const char* key) {
+  (void)p;
+  static thread_local std::string out;
+  out = key ? settings_get(key) : std::string();
+  return out.c_str();
+}
+
 int square_get_thread_count(square_instance* p) {
   Instance* inst = as_inst(p);
   return inst ? inst->pool.thread_count() : 0;
@@ -431,7 +477,7 @@ static void run_with_big_stack(std::function<void()> fn, std::thread& out) {
 }
 #endif
 
-static void show_loading_placeholder(Instance* inst); /* defined below */
+static void show_loading_placeholder(Instance* inst);
 
 static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   g_focus_node = nullptr; /* new document: drop :focus */
@@ -577,9 +623,6 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   }
 }
 
-/* Chromium-style placeholder: as soon as a navigation starts, drop the old
- * document and fill the frame with flat grey. The page then paints over it as
- * soon as its first layout is ready (and keeps updating as assets arrive). */
 static void show_loading_placeholder(Instance* inst) {
   int vw = inst->vw, vh = inst->vh;
   {
@@ -599,7 +642,7 @@ static void show_loading_placeholder(Instance* inst) {
     s.alloc(vw, vh);
   }
   if (!s.pix) return;
-  const uint32_t bg = 0xFF202124u; /* BGRA: neutral dark grey */
+  const uint32_t bg = 0xFF202124u;
   for (int y = 0; y < s.h; y++) {
     uint32_t* row = s.row32(y);
     for (int x = 0; x < s.w; x++) row[x] = bg;
@@ -633,7 +676,7 @@ static std::string normalize_input_url(const std::string& raw) {
   if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0 ||
       lower.rfind("file://", 0) == 0 || lower.rfind("data:", 0) == 0 ||
       lower.rfind("about:", 0) == 0 || lower.rfind("blob:", 0) == 0 ||
-      lower.rfind("javascript:", 0) == 0)
+      lower.rfind("browser:", 0) == 0 || lower.rfind("javascript:", 0) == 0)
     return u;
   size_t host_end = lower.find_first_of(":/?#");
   std::string host_lower = lower.substr(0, host_end == std::string::npos ? lower.size() : host_end);

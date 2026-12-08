@@ -14,6 +14,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <string>
@@ -25,21 +26,23 @@
 #  define GET_WHEEL_DELTA_WPARAM(w) ((short)HIWORD(w))
 #endif
 
-#define TOOLBAR_H 68
-#define TAB_STRIP_H 30
-#define TAB_Y 4
-#define TAB_H 26
-#define TAB_W 220
-#define TAB_GAP 4
-#define TAB_PAD_L 8
-#define ADDR_X 88
-#define ADDR_Y (TAB_STRIP_H + 3)
-#define ADDR_H 28
-#define ADDR_PAD_R 12
-#define NAV_BTN_W 24
-#define NAV_GAP 2
-#define NAV_Y (ADDR_Y + 2)
-#define NAV_H 24
+#define TOOLBAR_H ui_px(68)
+#define TAB_STRIP_H ui_px(30)
+#define TAB_Y ui_px(4)
+#define TAB_H ui_px(26)
+#define TAB_W ui_tab_width()
+#define TAB_GAP ui_px(4)
+#define TAB_PAD_L ui_px(8)
+#define ADDR_X ui_px(88)
+#define ADDR_Y ui_px(33)
+#define ADDR_H ui_px(28)
+#define ADDR_PAD_R ui_px(12)
+#define GEAR_W ui_px(28)
+#define GEAR_GAP ui_px(6)
+#define NAV_BTN_W ui_px(24)
+#define NAV_GAP ui_px(2)
+#define NAV_Y ui_px(35)
+#define NAV_H ui_px(24)
 #define TIMER_PAINT 1
 #define CMD_ADDR_CUT 101
 #define CMD_ADDR_COPY 102
@@ -80,6 +83,7 @@ struct BrowserUI {
   uint8_t* dib_bits = nullptr;
   int dib_w = 0, dib_h = 0;
   int vw = 0, vh = 0;
+  double ui_scale = 1.0;
   int last_state = -1;
   int last_repaint_tick = 0;
   int scroll_y = 0;
@@ -98,6 +102,19 @@ struct BrowserUI {
 };
 
 static BrowserUI g_ui;
+
+static int ui_px(int v) { return (int)std::lround((double)v * g_ui.ui_scale); }
+
+static int ui_tab_width() {
+  int base = ui_px(220);
+  if (g_ui.vw <= 0) return base;
+  int n = (int)g_ui.tabs.size() + 1;
+  int avail = g_ui.vw - ui_px(8) - ui_px(26);
+  int fit = (avail - (n - 1) * ui_px(4)) / n;
+  int minw = ui_px(34);
+  if (fit < minw) fit = minw;
+  return fit < base ? fit : base;
+}
 
 static Tab& cur_tab() { return g_ui.tabs[g_ui.active]; }
 static square_instance* cur_inst() { return g_ui.tabs.empty() ? nullptr : g_ui.tabs[g_ui.active].inst; }
@@ -187,31 +204,31 @@ static std::wstring utf8_to_wide(const std::string& s) {
   MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
   return w;
 }
-/* map a viewport x coordinate to a UTF-8 byte offset in the address text.
- * Uses GetTextExtentExPointW so the character boundaries match exactly what
- * ExtTextOutW renders (including kerning / complex-script clusters). */
+/* map a viewport x coordinate to a UTF-8 byte offset in the address text */
 static size_t addr_index_from_x(HWND hwnd, int px) {
   if (g_ui.address.empty()) return 0;
   HDC dc = GetDC(hwnd);
   HGDIOBJ oldf = SelectObject(dc, g_ui.font);
   RECT field = addr_rect(hwnd);
-  int tx = field.left + 34;
+  int tx = field.left + ui_px(34);
   std::wstring wt = utf8_to_wide(g_ui.address);
   int len = (int)wt.size();
-  std::vector<int> dx((size_t)len + 1, 0);
+  std::vector<int> cum((size_t)len + 1, 0);
   SIZE full;
   full.cx = full.cy = 0;
   if (len > 0) {
-    GetTextExtentExPointW(dc, wt.c_str(), len, 0x7fffffff, nullptr, dx.data(), &full);
-    dx[len] = full.cx;
+    std::vector<int> raw((size_t)len, 0);
+    GetTextExtentExPointW(dc, wt.c_str(), len, 0x7fffffff, nullptr, raw.data(), &full);
+    for (int i = 0; i < len; i++) cum[(size_t)i + 1] = raw[(size_t)i];
+    cum[(size_t)len] = full.cx;
   }
-  int avail = field.right - 10 - tx;
+  int avail = field.right - ui_px(10) - tx;
   int x = tx;
-  if (full.cx > avail) x = field.right - 10 - full.cx;
+  if (full.cx > avail) x = field.right - ui_px(10) - full.cx;
   int rel = px - x;
   int best = 0, bestd = 0x7fffffff;
   for (int i = 0; i <= len; i++) {
-    int d = rel - dx[i];
+    int d = rel - cum[(size_t)i];
     if (d < 0) d = -d;
     if (d < bestd) { bestd = d; best = i; }
   }
@@ -239,6 +256,29 @@ static void ui_ensure_dib(int w, int h) {
   g_ui.dib_h = h;
 }
 
+static void ui_apply_font() {
+  if (g_ui.font) DeleteObject(g_ui.font);
+  g_ui.font = CreateFontW(ui_px(16), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                          DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                          CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+}
+
+static void ui_apply_scale(HWND hwnd) {
+  const char* v = square_get_setting(nullptr, "ui.scale");
+  double s = v ? std::atof(v) : 1.0;
+  if (!(s >= 1.0)) s = 1.0;
+  if (s > 5.0) s = 5.0;
+  if (std::fabs(s - g_ui.ui_scale) < 0.001) return;
+  g_ui.ui_scale = s;
+  ui_apply_font();
+  RECT rc;
+  GetClientRect(hwnd, &rc);
+  g_ui.vw = rc.right;
+  g_ui.vh = std::max(50, (int)rc.bottom - TOOLBAR_H);
+  for (auto& t : g_ui.tabs) square_set_viewport(t.inst, g_ui.vw, g_ui.vh);
+  InvalidateRect(hwnd, nullptr, FALSE);
+}
+
 static std::string trim_ws(const std::string& s) {
   size_t a = 0, b = s.size();
   while (a < b && isspace((unsigned char)s[a])) a++;
@@ -247,7 +287,7 @@ static std::string trim_ws(const std::string& s) {
 }
 static bool has_scheme(const std::string& s) {
   if (s.find("://") != std::string::npos) return true;
-  static const char* known[] = {"about:", "data:", "file:", "mailto:", "javascript:", "blob:"};
+  static const char* known[] = {"about:", "browser:", "data:", "file:", "mailto:", "javascript:", "blob:"};
   for (const char* k : known)
     if (s.rfind(k, 0) == 0) return true;
   return false;
@@ -383,7 +423,7 @@ static void tab_close(size_t i) {
 }
 
 static RECT nav_rect(int i) {
-  int x = 8 + i * (NAV_BTN_W + NAV_GAP);
+  int x = ui_px(8) + i * (NAV_BTN_W + NAV_GAP);
   RECT r = {x, NAV_Y, x + NAV_BTN_W, NAV_Y + NAV_H};
   return r;
 }
@@ -391,7 +431,15 @@ static RECT nav_rect(int i) {
 static RECT addr_rect(HWND hwnd) {
   RECT rc;
   GetClientRect(hwnd, &rc);
-  RECT r = {ADDR_X, ADDR_Y, rc.right - ADDR_PAD_R, ADDR_Y + ADDR_H};
+  RECT r = {ADDR_X, ADDR_Y, rc.right - ADDR_PAD_R - GEAR_W - GEAR_GAP, ADDR_Y + ADDR_H};
+  return r;
+}
+
+static RECT gear_rect(HWND hwnd) {
+  RECT rc;
+  GetClientRect(hwnd, &rc);
+  RECT r = {rc.right - ADDR_PAD_R - GEAR_W, ADDR_Y, rc.right - ADDR_PAD_R,
+            ADDR_Y + ADDR_H};
   return r;
 }
 
@@ -506,28 +554,54 @@ static void ui_draw_nav(HDC dc) {
     RECT r = nav_rect(i);
     bool en = i == 0 ? back : (i == 1 ? fwd : true);
     COLORREF col = en ? RGB(0xe6, 0xed, 0xf3) : RGB(0x4a, 0x5a, 0x68);
-    HPEN pen = CreatePen(PS_SOLID, 2, col);
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, ui_px(2)), col);
     HGDIOBJ op = SelectObject(dc, pen);
     HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     if (i < 2) {
       int d = i == 0 ? -1 : 1;
-      MoveToEx(dc, cx + 4 * d, cy, nullptr);
-      LineTo(dc, cx - 4 * d, cy);
-      MoveToEx(dc, cx - 1 * d, cy - 5, nullptr);
-      LineTo(dc, cx - 5 * d, cy);
-      MoveToEx(dc, cx - 1 * d, cy + 5, nullptr);
-      LineTo(dc, cx - 5 * d, cy);
+      int a = ui_px(4), b = ui_px(5), c = ui_px(1);
+      MoveToEx(dc, cx + a * d, cy, nullptr);
+      LineTo(dc, cx - a * d, cy);
+      MoveToEx(dc, cx - c * d, cy - b, nullptr);
+      LineTo(dc, cx - b * d, cy);
+      MoveToEx(dc, cx - c * d, cy + b, nullptr);
+      LineTo(dc, cx - b * d, cy);
     } else {
-      Ellipse(dc, cx - 6, cy - 6, cx + 6, cy + 6);
-      MoveToEx(dc, cx + 1, cy - 7, nullptr);
-      LineTo(dc, cx + 7, cy - 7);
-      LineTo(dc, cx + 7, cy - 1);
+      int a = ui_px(6), b = ui_px(7), c = ui_px(1);
+      Ellipse(dc, cx - a, cy - a, cx + a, cy + a);
+      MoveToEx(dc, cx + c, cy - b, nullptr);
+      LineTo(dc, cx + b, cy - b);
+      LineTo(dc, cx + b, cy - c);
     }
     SelectObject(dc, op);
     SelectObject(dc, ob);
     DeleteObject(pen);
   }
+}
+
+static void ui_draw_gear(HDC dc) {
+  RECT r = gear_rect(g_ui.hwnd);
+  int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  int outer = ui_px(8), inner = std::max(1, ui_px(3)), tooth = ui_px(2);
+  HPEN pen = CreatePen(PS_SOLID, std::max(1, ui_px(2)), RGB(0x9a, 0xa8, 0xb4));
+  HGDIOBJ op = SelectObject(dc, pen);
+  HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+  Ellipse(dc, cx - outer, cy - outer, cx + outer, cy + outer);
+  Ellipse(dc, cx - inner, cy - inner, cx + inner, cy + inner);
+  const double kPi = 3.14159265358979323846;
+  for (int i = 0; i < 8; i++) {
+    double a = (double)i * kPi / 4.0;
+    int x0 = cx + (int)(std::cos(a) * (outer - ui_px(1)));
+    int y0 = cy + (int)(std::sin(a) * (outer - ui_px(1)));
+    int x1 = cx + (int)(std::cos(a) * (outer + tooth));
+    int y1 = cy + (int)(std::sin(a) * (outer + tooth));
+    MoveToEx(dc, x0, y0, nullptr);
+    LineTo(dc, x1, y1);
+  }
+  SelectObject(dc, op);
+  SelectObject(dc, ob);
+  DeleteObject(pen);
 }
 
 /* rounded pill-shaped address field with magnifier glyph, placeholder,
@@ -543,7 +617,7 @@ static void ui_draw_address(HDC dc) {
                                 ADDR_H, ADDR_H);
   FillRgn(dc, rgn, CreateSolidBrush(fill));
   DeleteObject(rgn);
-  HPEN pen = CreatePen(PS_SOLID, 1, edge);
+  HPEN pen = CreatePen(PS_SOLID, std::max(1, ui_px(1)), edge);
   HGDIOBJ old_pen = SelectObject(dc, pen);
   HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
   RoundRect(dc, field.left, field.top, field.right, field.bottom, ADDR_H, ADDR_H);
@@ -552,20 +626,21 @@ static void ui_draw_address(HDC dc) {
   DeleteObject(pen);
 
   /* magnifier glyph */
-  int icx = field.left + 18, icy = (field.top + field.bottom) / 2 - 1;
-  HPEN ipen = CreatePen(PS_SOLID, 2, RGB(0x8a, 0x96, 0xa2));
+  int icx = field.left + ui_px(18), icy = (field.top + field.bottom) / 2 - ui_px(1);
+  HPEN ipen = CreatePen(PS_SOLID, std::max(1, ui_px(2)), RGB(0x8a, 0x96, 0xa2));
   HGDIOBJ oldi = SelectObject(dc, ipen);
   HGDIOBJ oldb2 = SelectObject(dc, GetStockObject(NULL_BRUSH));
-  Ellipse(dc, icx - 5, icy - 5, icx + 4, icy + 4);
-  MoveToEx(dc, icx + 6, icy + 6, nullptr);
-  LineTo(dc, icx + 10, icy + 10);
+  Ellipse(dc, icx - ui_px(5), icy - ui_px(5), icx + ui_px(4), icy + ui_px(4));
+  MoveToEx(dc, icx + ui_px(6), icy + ui_px(6), nullptr);
+  LineTo(dc, icx + ui_px(10), icy + ui_px(10));
   SelectObject(dc, oldi);
   SelectObject(dc, oldb2);
   DeleteObject(ipen);
 
-  int tx = field.left + 34;
-  int ty = field.top + (ADDR_H - 16) / 2; /* 16px font vertical centering */
-  RECT inner = {tx + 2, field.top + 2, field.right - 10, field.bottom - 2};
+  int tx = field.left + ui_px(34);
+  int ty = field.top + (ADDR_H - ui_px(16)) / 2;
+  RECT inner = {tx + ui_px(2), field.top + ui_px(2), field.right - ui_px(10),
+                field.bottom - ui_px(2)};
 
   SetBkMode(dc, TRANSPARENT);
   if (g_ui.address.empty()) {
@@ -582,10 +657,12 @@ static void ui_draw_address(HDC dc) {
   SetTextColor(dc, RGB(0xe6, 0xed, 0xf3));
   SIZE sz;
   sz.cx = sz.cy = 0;
-  std::vector<int> dx((size_t)len + 1, 0);
+  std::vector<int> cum((size_t)len + 1, 0);
   if (len > 0) {
-    GetTextExtentExPointW(dc, wtext, len, 0x7fffffff, nullptr, dx.data(), &sz);
-    dx[len] = sz.cx;
+    std::vector<int> raw((size_t)len, 0);
+    GetTextExtentExPointW(dc, wtext, len, 0x7fffffff, nullptr, raw.data(), &sz);
+    for (int i = 0; i < len; i++) cum[(size_t)i + 1] = raw[(size_t)i];
+    cum[(size_t)len] = sz.cx;
   }
   int avail = inner.right - tx;
   int x = tx;
@@ -602,25 +679,25 @@ static void ui_draw_address(HDC dc) {
     if (w1 < 0) w1 = 0;
     if (w0 > len) w0 = len;
     if (w1 > len) w1 = len;
-    sx0 = x + dx[w0];
-    sx1 = x + dx[w1];
-    RECT selr = {std::max(sx0, tx), field.top + 4, std::min(sx1, (int)inner.right),
-                 field.bottom - 4};
+    sx0 = x + cum[(size_t)w0];
+    sx1 = x + cum[(size_t)w1];
+    RECT selr = {std::max(sx0, tx), field.top + ui_px(4), std::min(sx1, (int)inner.right),
+                 field.bottom - ui_px(4)};
     if (selr.right > selr.left) FillRect(dc, &selr, CreateSolidBrush(RGB(0x2b, 0x5c, 0xa8)));
   }
 
-  RECT clip = {tx, field.top + 2, field.right - 8, field.bottom - 2};
+  RECT clip = {tx, field.top + ui_px(2), field.right - ui_px(8), field.bottom - ui_px(2)};
   std::vector<int> adv((size_t)len, 0);
-  for (int i = 0; i < len; i++) adv[(size_t)i] = dx[i + 1] - dx[i];
+  for (int i = 0; i < len; i++) adv[(size_t)i] = cum[(size_t)i + 1] - cum[(size_t)i];
   ExtTextOutW(dc, x, ty, ETO_CLIPPED, &clip, wtext, len, adv.empty() ? nullptr : adv.data());
 
   if (focused && !has_sel && (GetTickCount() / 530) % 2 == 0) {
     int widx = MultiByteToWideChar(CP_UTF8, 0, g_ui.address.c_str(), (int)g_ui.caret, nullptr, 0);
     if (widx < 0) widx = 0;
     if (widx > len) widx = len;
-    int cx = x + dx[widx] + 1;
+    int cx = x + cum[(size_t)widx] + 1;
     if (cx > inner.right) cx = inner.right;
-    RECT caret = {cx, field.top + 7, cx + 2, field.bottom - 7};
+    RECT caret = {cx, field.top + ui_px(7), cx + std::max(1, ui_px(2)), field.bottom - ui_px(7)};
     FillRect(dc, &caret, CreateSolidBrush(RGB(0xe6, 0xed, 0xf3)));
   }
 }
@@ -630,7 +707,6 @@ static bool tab_is_loading(square_instance* inst) {
   return st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR;
 }
 
-/* rotating dotted spinner shown in front of a tab title while it loads */
 static void draw_tab_spinner(HDC dc, int cx, int cy, int r, unsigned phase) {
   const double kPi = 3.14159265358979323846;
   const int segs = 8;
@@ -642,7 +718,7 @@ static void draw_tab_spinner(HDC dc, int cx, int cy, int r, unsigned phase) {
     int y1 = cy + (int)(std::sin(a) * r);
     int shade = 0x45 + ((i + (int)(phase / 45)) % segs) * 0x14;
     if (shade > 0xe6) shade = 0xe6;
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(shade, shade, shade));
+    HPEN pen = CreatePen(PS_SOLID, std::max(1, ui_px(2)), RGB(shade, shade, shade));
     HGDIOBJ op = SelectObject(dc, pen);
     MoveToEx(dc, x0, y0, nullptr);
     LineTo(dc, x1, y1);
@@ -658,31 +734,32 @@ static void ui_draw_tabs(HDC dc) {
     RECT r = tab_rect(i);
     bool act = i == g_ui.active;
     if (act) {
-      HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, 8, 8);
+      HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1,
+                                    ui_px(8), ui_px(8));
       FillRgn(dc, rgn, CreateSolidBrush(RGB(0x1e, 0x2a, 0x38)));
       DeleteObject(rgn);
     }
     bool loading = tab_is_loading(g_ui.tabs[i].inst);
-    int title_left = r.left + 10;
+    int title_left = r.left + ui_px(10);
     if (loading) {
-      draw_tab_spinner(dc, r.left + 17, (r.top + r.bottom) / 2, 7,
+      draw_tab_spinner(dc, r.left + ui_px(17), (r.top + r.bottom) / 2, ui_px(7),
                        (unsigned)((GetTickCount() / 40) % 360));
-      title_left = r.left + 28;
+      title_left = r.left + ui_px(28);
     }
     SetTextColor(dc, act ? RGB(0xe6, 0xed, 0xf3) : RGB(0x9a, 0xa8, 0xb4));
-    RECT tr = {title_left, r.top, r.right - 24, r.bottom};
+    RECT tr = {title_left, r.top, r.right - ui_px(24), r.bottom};
     static wchar_t wt[512];
     MultiByteToWideChar(CP_UTF8, 0, g_ui.tabs[i].title.c_str(), -1, wt, 512);
     DrawTextW(dc, wt, -1, &tr, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
     /* close mark */
-    RECT cr = {r.right - 22, r.top, r.right - 6, r.bottom};
+    RECT cr = {r.right - ui_px(22), r.top, r.right - ui_px(6), r.bottom};
     SetTextColor(dc, RGB(0x8a, 0x96, 0xa2));
     DrawTextW(dc, L"\u00D7", -1, &cr, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
   }
   /* new-tab mark */
   int px = TAB_PAD_L + (int)g_ui.tabs.size() * (TAB_W + TAB_GAP);
   SetTextColor(dc, RGB(0xe6, 0xed, 0xf3));
-  RECT pr = {px, TAB_Y, px + 26, TAB_Y + TAB_H};
+  RECT pr = {px, TAB_Y, px + ui_px(26), TAB_Y + TAB_H};
   DrawTextW(dc, L"+", -1, &pr, DT_SINGLELINE | DT_CENTER | DT_VCENTER);
   SelectObject(dc, oldf);
 }
@@ -692,9 +769,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
       g_ui.hwnd = hwnd;
       SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)cur_inst());
-      g_ui.font = CreateFontW(16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                              DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+      ui_apply_font();
       SetTimer(hwnd, TIMER_PAINT, 90, nullptr);
       SetFocus(hwnd);
       return 0;
@@ -716,6 +791,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       ui_draw_tabs(dc);
       ui_draw_nav(dc);
       ui_draw_address(dc);
+      ui_draw_gear(dc);
       /* engine frame: render straight into the DIB, then blit once */
       if (g_ui.vw > 0 && g_ui.vh > 0 && cur_inst()) {
         ui_ensure_dib(g_ui.vw, g_ui.vh);
@@ -763,6 +839,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         MultiByteToWideChar(CP_UTF8, 0, buf, -1, wtitle, 600);
         SetWindowTextW(hwnd, wtitle);
       }
+      ui_apply_scale(hwnd);
       RECT rc = {0, TOOLBAR_H, g_ui.vw, TOOLBAR_H + g_ui.vh};
       InvalidateRect(hwnd, &rc, FALSE);
       RECT tb = {0, 0, g_ui.vw, TOOLBAR_H}; /* caret blink + field state */
@@ -835,14 +912,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (y < TAB_STRIP_H) {
           /* tab strip: switch, close, or open */
           int px = TAB_PAD_L + (int)g_ui.tabs.size() * (TAB_W + TAB_GAP);
-          if (x >= px && x <= px + 26) {
+          if (x >= px && x <= px + ui_px(26)) {
             tab_new();
             InvalidateRect(hwnd, &tb, FALSE);
             return 0;
           }
           for (size_t i = 0; i < g_ui.tabs.size(); i++) {
             RECT r = tab_rect(i);
-            if (x >= r.right - 22 && x <= r.right - 6) {
+            if (x >= r.right - ui_px(22) && x <= r.right - ui_px(6)) {
               tab_close(i);
               InvalidateRect(hwnd, &tb, FALSE);
               return 0;
@@ -856,6 +933,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           g_ui.addr_focused = false;
         } else {
           POINT pt = {(int)x, (int)y};
+          RECT gr = gear_rect(hwnd);
+          if (PtInRect(&gr, pt)) {
+            g_ui.addr_focused = false;
+            ui_navigate("browser:settings");
+            InvalidateRect(hwnd, &tb, FALSE);
+            return 0;
+          }
           bool nav = false;
           for (int i = 0; i < 3; i++) {
             RECT nr = nav_rect(i);

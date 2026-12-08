@@ -74,6 +74,10 @@ SQRL_API void square_set_user_agent(square_instance* inst, const char* ua);
 SQRL_API void square_set_log_callback(square_instance* inst, square_log_fn fn, void* ud);
 SQRL_API void square_set_state_callback(square_instance* inst, square_state_fn fn, void* ud);
 
+/* host settings shared by built-in pages; values are stored as strings */
+SQRL_API void        square_set_setting(square_instance* inst, const char* key, const char* value);
+SQRL_API const char* square_get_setting(square_instance* inst, const char* key);
+
 /* number of worker threads in the engine pool (>= 2, scales with cores) */
 SQRL_API int  square_get_thread_count(square_instance* inst);
 

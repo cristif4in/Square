@@ -19,16 +19,18 @@
 #include <algorithm>
 #include <thread>
 
-#define TOOLBAR_H 68
-#define TAB_STRIP_H 30
-#define TAB_Y 4
-#define TAB_H 26
-#define TAB_W 220
-#define TAB_GAP 4
-#define TAB_PAD_L 8
-#define ADDR_X 58
-#define ADDR_Y (TAB_STRIP_H + 3)
-#define ADDR_H 28
+#define TOOLBAR_H sp(ui, 68)
+#define TAB_STRIP_H sp(ui, 30)
+#define TAB_Y sp(ui, 4)
+#define TAB_H sp(ui, 26)
+#define TAB_W tab_w(ui)
+#define TAB_GAP sp(ui, 4)
+#define TAB_PAD_L sp(ui, 8)
+#define ADDR_X sp(ui, 58)
+#define ADDR_Y sp(ui, 33)
+#define ADDR_H sp(ui, 28)
+#define GEAR_W sp(ui, 28)
+#define GEAR_GAP sp(ui, 6)
 
 int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
                    const std::string& out, int full_page);
@@ -68,6 +70,7 @@ struct BrowserUI {
   XImage* img = nullptr;
   std::vector<uint8_t> buffer;
   int vw = 0, vh = 0;
+  double ui_scale = 1.0;
   int win_w = 0, win_h = 0;
   std::string address;
   bool addr_focused = true;
@@ -88,6 +91,42 @@ struct BrowserUI {
   Tab& cur() { return tabs[active]; }
   square_instance* cur_inst() { return tabs[active].inst; }
 };
+
+static int sp(BrowserUI& ui, int v) { return (int)std::lround((double)v * ui.ui_scale); }
+
+static int tab_w(BrowserUI& ui) {
+  int base = sp(ui, 220);
+  if (ui.win_w <= 0) return base;
+  int n = (int)ui.tabs.size() + 1;
+  int avail = ui.win_w - sp(ui, 8) - sp(ui, 26);
+  int fit = (avail - (n - 1) * sp(ui, 4)) / n;
+  int minw = sp(ui, 34);
+  if (fit < minw) fit = minw;
+  return fit < base ? fit : base;
+}
+
+static void ui_reload_font(BrowserUI& ui) {
+  if (ui.font) {
+    XUnloadFont(ui.dpy, ui.font);
+    ui.font = 0;
+    ui.font_struct = nullptr;
+  }
+  int idx = ui.ui_scale >= 3.0 ? 3 : ui.ui_scale >= 2.0 ? 2 : ui.ui_scale >= 1.4 ? 1 : 0;
+  static const char* const cands[4][5] = {
+      {"6x13", "7x13", "8x13", "fixed", nullptr},
+      {"9x15", "10x20", "12x24", "fixed", nullptr},
+      {"10x20", "12x24", "9x15", "fixed", nullptr},
+      {"12x24", "10x20", "9x15", "fixed", nullptr},
+  };
+  for (int i = 0; cands[idx][i]; i++) {
+    XFontStruct* fs = XLoadQueryFont(ui.dpy, cands[idx][i]);
+    if (fs) {
+      ui.font = fs->fid;
+      ui.font_struct = fs;
+      break;
+    }
+  }
+}
 
 static void addr_clear_sel(BrowserUI& ui) { ui.sel_a = ui.sel_b = 0; }
 static void addr_caret_end(BrowserUI& ui) {
@@ -130,13 +169,11 @@ static void ui_render_frame(BrowserUI& ui) {
   }
 }
 
-/* X position (client coords) -> byte offset in the address text. Mirrors the
- * layout used by ui_draw_toolbar so click/drag hit-testing is pixel-accurate. */
 static size_t addr_index_from_x(BrowserUI& ui, int px) {
   if (ui.address.empty()) return 0;
-  int ax = ADDR_X, aw = ui.win_w - ax - 12;
-  int tx = ax + 34;
-  int tclip_w = ax + aw - tx - 8;
+  int ax = ADDR_X, aw = ui.win_w - ax - sp(ui, 12) - GEAR_W - GEAR_GAP;
+  int tx = ax + sp(ui, 34);
+  int tclip_w = ax + aw - tx - sp(ui, 8);
   int tw = ui.font_struct
                ? XTextWidth(ui.font_struct, ui.address.c_str(), (int)ui.address.size())
                : (int)ui.address.size() * 6;
@@ -171,6 +208,8 @@ static void draw_tab_spinner(BrowserUI& ui, int cx, int cy, int r, unsigned phas
   }
 }
 
+static void ui_draw_gear(BrowserUI& ui);
+
 static void ui_draw_tabs(BrowserUI& ui) {
   Display* dpy = ui.dpy;
   Window w = ui.win;
@@ -179,40 +218,43 @@ static void ui_draw_tabs(BrowserUI& ui) {
     bool act = i == ui.active;
     if (act) {
       XSetForeground(dpy, ui.gc, 0x1e2a38);
-      XFillRectangle(dpy, w, ui.gc, x + 4, TAB_Y, TAB_W - 8, TAB_H);
+      XFillRectangle(dpy, w, ui.gc, x + sp(ui, 4), TAB_Y, TAB_W - sp(ui, 8), TAB_H);
       XFillArc(dpy, w, ui.gc, x, TAB_Y, TAB_H, TAB_H, 0, 360 * 64);
       XFillArc(dpy, w, ui.gc, x + TAB_W - TAB_H, TAB_Y, TAB_H, TAB_H, 0, 360 * 64);
     }
     int st = square_get_state(ui.tabs[i].inst);
     bool loading = st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR;
-    int title_x = x + 10;
+    int title_x = x + sp(ui, 10);
     if (loading) {
-      draw_tab_spinner(ui, x + 17, TAB_Y + TAB_H / 2, 7,
+      draw_tab_spinner(ui, x + sp(ui, 17), TAB_Y + TAB_H / 2, sp(ui, 7),
                        (unsigned)((clock() / (CLOCKS_PER_SEC / 25)) % 360));
-      title_x = x + 28;
+      title_x = x + sp(ui, 28);
     }
     XSetForeground(dpy, ui.gc, act ? 0xe6edf3 : 0x9aa8b4);
     if (ui.font) XSetFont(dpy, ui.gc, ui.font);
     const std::string& ti = ui.tabs[i].title;
-    int maxw = x + TAB_W - 24 - title_x;
+    int maxw = x + TAB_W - sp(ui, 24) - title_x;
     if (maxw < 0) maxw = 0;
     XRectangle clip = {(short)title_x, (short)TAB_Y, (unsigned short)maxw,
                        (unsigned short)TAB_H};
     XSetClipRectangles(dpy, ui.gc, 0, 0, &clip, 1, Unsorted);
-    XDrawString(dpy, w, ui.gc, title_x, TAB_Y + TAB_H / 2 + 5, ti.c_str(), (int)ti.size());
+    XDrawString(dpy, w, ui.gc, title_x, TAB_Y + TAB_H / 2 + sp(ui, 5), ti.c_str(),
+                (int)ti.size());
     XSetClipMask(dpy, ui.gc, None);
     /* close mark */
-    int cx = x + TAB_W - 14, cy = TAB_Y + TAB_H / 2;
+    int cx = x + TAB_W - sp(ui, 14), cy = TAB_Y + TAB_H / 2;
     XSetForeground(dpy, ui.gc, 0x8a96a2);
-    XDrawLine(dpy, w, ui.gc, cx - 4, cy - 4, cx + 4, cy + 4);
-    XDrawLine(dpy, w, ui.gc, cx - 4, cy + 4, cx + 4, cy - 4);
+    XDrawLine(dpy, w, ui.gc, cx - sp(ui, 4), cy - sp(ui, 4), cx + sp(ui, 4),
+              cy + sp(ui, 4));
+    XDrawLine(dpy, w, ui.gc, cx - sp(ui, 4), cy + sp(ui, 4), cx + sp(ui, 4),
+              cy - sp(ui, 4));
   }
   /* new-tab mark */
-  int px = TAB_PAD_L + (int)ui.tabs.size() * (TAB_W + TAB_GAP) + 13;
+  int px = TAB_PAD_L + (int)ui.tabs.size() * (TAB_W + TAB_GAP) + sp(ui, 13);
   int py = TAB_Y + TAB_H / 2;
   XSetForeground(dpy, ui.gc, 0xe6edf3);
-  XDrawLine(dpy, w, ui.gc, px - 6, py, px + 6, py);
-  XDrawLine(dpy, w, ui.gc, px, py - 6, px, py + 6);
+  XDrawLine(dpy, w, ui.gc, px - sp(ui, 6), py, px + sp(ui, 6), py);
+  XDrawLine(dpy, w, ui.gc, px, py - sp(ui, 6), px, py + sp(ui, 6));
 }
 
 static void ui_draw_toolbar(BrowserUI& ui) {
@@ -221,33 +263,24 @@ static void ui_draw_toolbar(BrowserUI& ui) {
   XSetForeground(dpy, ui.gc, 0x101820);
   XFillRectangle(dpy, w, ui.gc, 0, 0, ui.win_w, TOOLBAR_H);
   XSetForeground(dpy, ui.gc, 0x233240);
-  XDrawLine(dpy, w, ui.gc, 0, TOOLBAR_H - 1, ui.win_w, TOOLBAR_H - 1);
-  if (!ui.font) {
-    const char* cands[] = {"fixed", "6x13", "8x13", "7x13", "cursor", nullptr};
-    for (int i = 0; cands[i]; i++) {
-      XFontStruct* fs = XLoadQueryFont(dpy, cands[i]);
-      if (fs) {
-        ui.font = fs->fid;
-        ui.font_struct = fs;
-        break;
-      }
-    }
-  }
+  XDrawLine(dpy, w, ui.gc, 0, TOOLBAR_H - sp(ui, 1), ui.win_w, TOOLBAR_H - sp(ui, 1));
+  if (!ui.font) ui_reload_font(ui);
   if (ui.font) XSetFont(dpy, ui.gc, ui.font);
   ui_draw_tabs(ui);
 
   /* back / reload buttons sit left of the address field */
   bool can_back = !ui.tabs.empty() && ui.cur().can_back();
   XSetForeground(dpy, ui.gc, can_back ? 0xe6edf3 : 0x4a5a68);
-  XDrawString(dpy, w, ui.gc, 14, ADDR_Y + ADDR_H / 2 + 5, "<", 1);
+  XDrawString(dpy, w, ui.gc, sp(ui, 14), ADDR_Y + ADDR_H / 2 + sp(ui, 5), "<", 1);
   XSetForeground(dpy, ui.gc, 0xe6edf3);
-  XDrawString(dpy, w, ui.gc, 40, ADDR_Y + ADDR_H / 2 + 5, "r", 1);
+  XDrawString(dpy, w, ui.gc, sp(ui, 40), ADDR_Y + ADDR_H / 2 + sp(ui, 5), "r", 1);
 
   /* address field: pill-shaped, magnifier glyph, placeholder, blinking caret */
-  int ax = ADDR_X, ay = ADDR_Y, aw = ui.win_w - ax - 12, ah = ADDR_H;
+  int ax = ADDR_X, ay = ADDR_Y;
+  int aw = ui.win_w - ax - sp(ui, 12) - GEAR_W - GEAR_GAP, ah = ADDR_H;
   unsigned long fill = ui.addr_focused ? 0x0c141e : 0x1e2a38;
   XSetForeground(dpy, ui.gc, fill);
-  XFillRectangle(dpy, w, ui.gc, ax + 4, ay, aw - 8, ah);
+  XFillRectangle(dpy, w, ui.gc, ax + sp(ui, 4), ay, aw - sp(ui, 8), ah);
   XFillArc(dpy, w, ui.gc, ax, ay, ah, ah, 0, 360 * 64);
   XFillArc(dpy, w, ui.gc, ax + aw - ah, ay, ah, ah, 0, 360 * 64);
   if (ui.addr_focused) {
@@ -255,16 +288,19 @@ static void ui_draw_toolbar(BrowserUI& ui) {
     XDrawArc(dpy, w, ui.gc, ax, ay, ah, ah, 0, 360 * 64);
     XDrawArc(dpy, w, ui.gc, ax + aw - ah, ay, ah, ah, 0, 360 * 64);
     XDrawLine(dpy, w, ui.gc, ax + ah / 2, ay, ax + aw - ah / 2, ay);
-    XDrawLine(dpy, w, ui.gc, ax + ah / 2, ay + ah - 1, ax + aw - ah / 2, ay + ah - 1);
+    XDrawLine(dpy, w, ui.gc, ax + ah / 2, ay + ah - sp(ui, 1), ax + aw - ah / 2,
+              ay + ah - sp(ui, 1));
   }
   /* magnifier glyph */
-  int icx = ax + 20, icy = ay + ah / 2;
+  int icx = ax + sp(ui, 20), icy = ay + ah / 2;
   XSetForeground(dpy, ui.gc, 0x8a96a2);
-  XDrawArc(dpy, w, ui.gc, icx - 6, icy - 6, 9, 9, 0, 360 * 64);
-  XDrawLine(dpy, w, ui.gc, icx + 4, icy + 4, icx + 8, icy + 8);
+  XDrawArc(dpy, w, ui.gc, icx - sp(ui, 6), icy - sp(ui, 6), sp(ui, 9), sp(ui, 9), 0,
+           360 * 64);
+  XDrawLine(dpy, w, ui.gc, icx + sp(ui, 4), icy + sp(ui, 4), icx + sp(ui, 8),
+            icy + sp(ui, 8));
 
-  int tx = ax + 34;
-  int tclip_w = ax + aw - tx - 8;
+  int tx = ax + sp(ui, 34);
+  int tclip_w = ax + aw - tx - sp(ui, 8);
   if (!ui.address.empty()) {
     XSetForeground(dpy, ui.gc, 0xe6edf3);
     int tw = ui.font_struct
@@ -284,24 +320,28 @@ static void ui_draw_toolbar(BrowserUI& ui) {
       if (sx1 > sx0) {
         XSetForeground(dpy, ui.gc, 0x2b5ca8);
         int rx0 = std::max(sx0, tx), rx1 = std::min(sx1, tx + avail);
-        if (rx1 > rx0) XFillRectangle(dpy, w, ui.gc, rx0, ay + 4, rx1 - rx0, ah - 8);
+        if (rx1 > rx0)
+          XFillRectangle(dpy, w, ui.gc, rx0, ay + sp(ui, 4), rx1 - rx0,
+                         ah - sp(ui, 8));
       }
     }
 
     XRectangle clip = {(short)tx, (short)ay, (unsigned short)tclip_w, (unsigned short)ah};
     XSetClipRectangles(dpy, ui.gc, 0, 0, &clip, 1, Unsorted);
     XSetForeground(dpy, ui.gc, 0xe6edf3);
-    XDrawString(dpy, w, ui.gc, x, ay + ah / 2 + 5, ui.address.c_str(), (int)ui.address.size());
+    XDrawString(dpy, w, ui.gc, x, ay + ah / 2 + sp(ui, 5), ui.address.c_str(),
+                (int)ui.address.size());
     if (ui.addr_focused && !has_sel) {
       long nowl = (long)clock();
       if ((nowl / (CLOCKS_PER_SEC / 2)) % 2 == 0) {
         int cw = ui.font_struct
                      ? XTextWidth(ui.font_struct, ui.address.c_str(), (int)ui.caret)
                      : (int)ui.caret * 6;
-        int cx = x + cw + 1;
+        int cx = x + cw + sp(ui, 1);
         if (cx > tx + avail) cx = tx + avail;
         XSetForeground(dpy, ui.gc, 0xe6edf3);
-        XFillRectangle(dpy, w, ui.gc, cx, ay + 7, 2, ah - 14);
+        XFillRectangle(dpy, w, ui.gc, cx, ay + sp(ui, 7), std::max(1, sp(ui, 2)),
+                       ah - sp(ui, 14));
       }
     }
     XSetClipMask(dpy, ui.gc, None);
@@ -310,13 +350,57 @@ static void ui_draw_toolbar(BrowserUI& ui) {
     const char* ph = "Search or type a URL";
     XRectangle clip = {(short)tx, (short)ay, (unsigned short)tclip_w, (unsigned short)ah};
     XSetClipRectangles(dpy, ui.gc, 0, 0, &clip, 1, Unsorted);
-    XDrawString(dpy, w, ui.gc, tx, ay + ah / 2 + 5, ph, (int)strlen(ph));
+    XDrawString(dpy, w, ui.gc, tx, ay + ah / 2 + sp(ui, 5), ph, (int)strlen(ph));
     XSetClipMask(dpy, ui.gc, None);
+  }
+  ui_draw_gear(ui);
+}
+
+static void ui_draw_gear(BrowserUI& ui) {
+  int gx = ui.win_w - sp(ui, 12) - GEAR_W;
+  int gw = GEAR_W, gh = ADDR_H;
+  int cx = gx + gw / 2, cy = ADDR_Y + gh / 2;
+  int outer = sp(ui, 8), inner = std::max(1, sp(ui, 3)), tooth = sp(ui, 2);
+  XSetForeground(ui.dpy, ui.gc, 0x9aa8b4);
+  XDrawArc(ui.dpy, ui.win, ui.gc, cx - outer, cy - outer, outer * 2, outer * 2, 0,
+           360 * 64);
+  XDrawArc(ui.dpy, ui.win, ui.gc, cx - inner, cy - inner, inner * 2, inner * 2, 0,
+           360 * 64);
+  const double kPi = 3.14159265358979323846;
+  for (int i = 0; i < 8; i++) {
+    double a = (double)i * kPi / 4.0;
+    int x0 = cx + (int)(std::cos(a) * (outer - sp(ui, 1)));
+    int y0 = cy + (int)(std::sin(a) * (outer - sp(ui, 1)));
+    int x1 = cx + (int)(std::cos(a) * (outer + tooth));
+    int y1 = cy + (int)(std::sin(a) * (outer + tooth));
+    XDrawLine(ui.dpy, ui.win, ui.gc, x0, y0, x1, y1);
   }
 }
 
+static void ui_apply_scale(BrowserUI& ui) {
+  const char* v = square_get_setting(nullptr, "ui.scale");
+  double s = v ? std::atof(v) : 1.0;
+  if (!(s >= 1.0)) s = 1.0;
+  if (s > 5.0) s = 5.0;
+  if (std::fabs(s - ui.ui_scale) < 0.001) return;
+  ui.ui_scale = s;
+  ui_reload_font(ui);
+  ui_render_frame(ui);
+  ui_draw_toolbar(ui);
+  XFlush(ui.dpy);
+}
+
+static bool has_url_scheme(const std::string& s) {
+  if (s.find("://") != std::string::npos) return true;
+  static const char* known[] = {"about:", "browser:", "data:", "file:",
+                                "mailto:", "javascript:", "blob:"};
+  for (const char* k : known)
+    if (s.rfind(k, 0) == 0) return true;
+  return false;
+}
+
 static void ui_navigate(BrowserUI& ui, std::string url) {
-  if (url.find("://") == std::string::npos) {
+  if (!has_url_scheme(url)) {
     FILE* f = fopen(url.c_str(), "rb");
     if (f) {
       fclose(f);
@@ -496,24 +580,28 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
                                  (float)(ev.xmotion.y - TOOLBAR_H));
         }
       } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
+        bool was_sb = ui.drag_sb;
         ui.drag_sb = false;
         if (ui.addr_dragging) {
           ui.addr_dragging = false;
           if (ui.sel_a == ui.sel_b) addr_clear_sel(ui);
+        } else if (!was_sb && ev.xbutton.y >= TOOLBAR_H) {
+          square_send_click(ui.cur_inst(), (float)ev.xbutton.x,
+                            (float)(ev.xbutton.y - TOOLBAR_H), 0);
         }
       } else if (ev.type == ButtonPress) {
         if (ev.xbutton.y < TOOLBAR_H) {
           int mx = ev.xbutton.x, my = ev.xbutton.y;
           if (my < TAB_STRIP_H) {
             /* tab strip: switch, close, or open */
-            int px = TAB_PAD_L + (int)ui.tabs.size() * (TAB_W + TAB_GAP) + 13;
-            if (mx >= px - 13 && mx <= px + 13) {
+            int px = TAB_PAD_L + (int)ui.tabs.size() * (TAB_W + TAB_GAP) + sp(ui, 13);
+            if (mx >= px - sp(ui, 13) && mx <= px + sp(ui, 13)) {
               tab_new(ui);
             } else {
               for (size_t i = 0; i < ui.tabs.size(); i++) {
                 int x = TAB_PAD_L + (int)i * (TAB_W + TAB_GAP);
-                int cx = x + TAB_W - 14;
-                if (mx >= cx - 6 && mx <= cx + 6) {
+                int cx = x + TAB_W - sp(ui, 14);
+                if (mx >= cx - sp(ui, 6) && mx <= cx + sp(ui, 6)) {
                   tab_close(ui, i);
                   break;
                 }
@@ -524,17 +612,23 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
               }
             }
           } else {
+            int gx = ui.win_w - sp(ui, 12) - GEAR_W;
+            int field_r = ui.win_w - sp(ui, 12) - GEAR_W - GEAR_GAP;
             /* back / reload buttons */
-            if (mx >= 8 && mx <= 26) {
+            if (mx >= gx && mx < ui.win_w - sp(ui, 12) &&
+                my >= ADDR_Y && my < ADDR_Y + ADDR_H) {
+              ui.addr_focused = false;
+              ui_navigate(ui, "browser:settings");
+            } else if (mx >= sp(ui, 8) && mx <= sp(ui, 26)) {
               if (ui.cur().can_back()) {
                 ui.cur().go_back(ui.cur_inst());
                 ui.address = ui.cur().url;
                 addr_caret_end(ui);
               }
-            } else if (mx >= 34 && mx <= 52) {
+            } else if (mx >= sp(ui, 34) && mx <= sp(ui, 52)) {
               square_load_url(ui.cur_inst(), ui.cur().url.c_str());
             } else {
-              bool in_field = mx >= ADDR_X && mx < ui.win_w - 12 &&
+              bool in_field = mx >= ADDR_X && mx < field_r &&
                               my >= ADDR_Y && my < ADDR_Y + ADDR_H;
               ui.addr_focused = in_field;
               if (in_field) {
@@ -605,6 +699,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         if ((Atom)ev.xclient.data.l[0] == wm_delete) quit = true;
       }
     }
+    ui_apply_scale(ui);
     /* periodic repaint while loading / on state change; also drives caret blink */
     double now = (double)clock() / CLOCKS_PER_SEC;
     bool changed = false;

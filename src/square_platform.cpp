@@ -1,6 +1,7 @@
 /* Engine instance, load pipeline, threading, QuickJS + DOM/Web API, event loop, painting orchestration */
 #include "square_platform_internal.h"
 #include "square_layout_internal.h"
+#include "assets/browser_settings_html.h"
 
 #include <algorithm>
 #include <atomic>
@@ -752,6 +753,16 @@ static void set_state(Instance* inst, int st, float progress, const char* info) 
 }
 
 void fire_queued_clicks(Instance* inst); /* defined in square_platform_api.cpp (input) */
+static bool is_settings_url(const std::string& url) {
+  std::string u = plat_lc(url);
+  static const char kPrefix[] = "browser:settings";
+  size_t n = sizeof(kPrefix) - 1;
+  if (u.rfind(kPrefix, 0) != 0) return false;
+  if (u.size() == n) return true;
+  char c = u[n];
+  return c == '/' || c == '?' || c == '#';
+}
+
 void page_main(Instance* inst, std::string url) {
   transitions_reset();
   js_module_cache_clear();
@@ -771,7 +782,16 @@ void page_main(Instance* inst, std::string url) {
   }
   /* --- fetch document --- */
   set_state(inst, SQ_STATE_CONNECTING, 0.05f, url.c_str());
-  HttpResult res = fetch_sync(inst, url);
+  HttpResult res;
+  if (is_settings_url(url)) {
+    const std::string html = kBrowserSettingsHtml;
+    res.ok = true;
+    res.status = 200;
+    res.final_url = "browser:settings";
+    res.body.assign(html.begin(), html.end());
+  } else {
+    res = fetch_sync(inst, url);
+  }
   if (!res.ok) {
     engine_log(3, "load failed: %s", res.err.c_str());
     set_state(inst, SQ_STATE_ERROR, 0, res.err.c_str());
@@ -1131,6 +1151,8 @@ void page_main(Instance* inst, std::string url) {
     setfn("__sq_ls_get", js_local_storage_get, 1);
     setfn("__sq_ls_set", js_local_storage_set, 2);
     setfn("__sq_ls_remove", js_local_storage_remove, 1);
+    setfn("__sq_get_setting", js_get_setting, 1);
+    setfn("__sq_set_setting", js_set_setting, 2);
     setfn("__sq_fetch_start", js_fetch_start, 2);
     if (getenv("SQRL_NO_FETCH")) {
       JSValue stub = JS_Eval(inst->jctx, "globalThis.fetch = function(){ return Promise.reject(new Error('fetch disabled')); };", 90, "<nofetch>", JS_EVAL_TYPE_GLOBAL);
@@ -1158,7 +1180,7 @@ void page_main(Instance* inst, std::string url) {
       "removeAttr", "hasAttr", "attrs", "setText", "getText", "setHtml", "getHtml",
       "removeAll", "getElementById", "querySelectorAll", "matches", "markDirty",
       "documentElement", "bodyElement", "headElement", "title", "setTitle", "rect",
-      nullptr};
+      "__sq_get_setting", "__sq_set_setting", nullptr};
     for (int sn = 0; sq_names[sn]; sn++) {
       JSValue v = JS_GetPropertyStr(inst->jctx, glob, sq_names[sn]);
       JS_SetPropertyStr(inst->jctx, sqobj, sq_names[sn], v);
