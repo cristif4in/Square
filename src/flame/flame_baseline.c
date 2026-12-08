@@ -106,6 +106,15 @@ static void h_logic(FlameJitState *st)
         st->sp--;
 }
 
+static void h_shr(FlameJitState *st)
+{
+    h_set_pc(st);
+    if (js_shr_slow(st->ctx, st->sp))
+        st->exception = 1;
+    if (!st->exception)
+        st->sp--;
+}
+
 static void h_relational(FlameJitState *st)
 {
     h_set_pc(st);
@@ -1470,8 +1479,11 @@ static void emit_one(FlameCmp *c, const uint8_t *pc, uint8_t op,
         fc_emit_eq(c, bc_off, op);
         break;
     case OP_and: case OP_xor: case OP_or: case OP_shl: case OP_sar:
-    case OP_shr:
         fc_emit_logic(c, bc_off, op);
+        break;
+    case OP_shr:
+        fc_set_param(c, 0, bc_off);
+        fc_call(c, (void *)h_shr);
         break;
 
     case OP_not:

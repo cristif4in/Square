@@ -1,0 +1,1570 @@
+SQUARE - WORKED EXAMPLE: DEBUGGING A NATIVE CRASH
+=================================================
+
+This file explains, step by step, how the "why crash" investigation was done
+for the Google-page abort. It is written as a reusable tutorial, not just as a
+report. The example is real: every address, symbol, byte sequence and command
+below came from the actual crash.
+
+The short version is at the top. The detailed walkthrough follows. The exact
+PowerShell parsers used are in Appendix A, so the whole method can be repeated
+without a debugger, without a PDB, and without installing anything.
+
+
+
+0. TL;DR - WHAT THE CRASH ACTUALLY WAS
+--------------------------------------
+
+Symptom:
+  square_browser.exe aborted while loading a heavy public page.
+
+Crash:
+  An abort() from js_binary_logic_slow()'s BigInt fast path.
+
+Root cause:
+  Flame's baseline compiler routed the bytecode OP_shr (JavaScript ">>>")
+  into h_logic(), which calls js_binary_logic_slow(). That function only
+  handles OP_and, OP_or, OP_xor, OP_sar and OP_shl when both operands are
+  short BigInts. Every other opcode falls into:
+
+      default:
+          abort();
+
+  The interpreter does not do that: it sends OP_shr to js_shr_slow().
+  Flame sent it to the wrong helper, so a ">>>" whose operands were both
+  short BigInts reached the default case and killed the process.
+
+Why it looked random:
+  It only happens when the operands of ">>>" are both JS_TAG_SHORT_BIG_INT.
+  Ordinary number right-shifts use the integer fast path and never enter
+  js_binary_logic_slow().
+
+Pre-existing:
+  The older build from the day before also crashed on the same page, so this
+  was not caused by the settings page, the gear button, or the UI scaling.
+
+Fix direction:
+  Give Flame a dedicated OP_shr helper that calls js_shr_slow(), and stop
+  routing OP_shr through h_logic(). Details in section 11.
+
+
+
+1. THE SYMPTOM
+--------------
+
+The reported file was logs.txt. It ended in the middle of page loading,
+during image decoding and script evaluation. There was no JavaScript error
+line such as:
+
+    [js error] ...
+
+That absence matters. If a page throws, the engine catches it and logs it.
+If the process dies with no JS error, the failure happened below the
+JavaScript layer: in native code. That is what "native crash" means here.
+
+The log told us where the process was busy, not why it died:
+
+    [square] [img-decode] ok 500x200 first px ffffffff
+    [square] [script] eval https://... (a very large script)
+    (file ends)
+
+So the investigation had to answer:
+
+  Which native instruction failed?
+  Which function contains it?
+  Which source line or invariant does that function represent?
+  What input reached that state?
+
+
+
+2. THE MENTAL MODEL
+-------------------
+
+A native crash is not "the page is bad". It is a broken invariant inside the
+engine. The job is to build a chain:
+
+    user action
+      -> page script / engine state
+      -> wrong value or wrong dispatch
+      -> failing check
+      -> abort() / access violation / stack overflow
+      -> Windows terminates the process
+
+Debugging is the process of filling in the chain from the bottom up:
+
+  1. Can it be reproduced?
+  2. Is it JavaScript or native?
+  3. Is it UI code or engine code?
+  4. Is it caused by the latest change, or pre-existing?
+  5. Which instruction and function crashed?
+  6. Which line of source is that function?
+  7. Which input or state led there?
+  8. What is the smallest correct fix?
+  9. How do we prove the fix works?
+
+Everything below is just machinery for answering those questions.
+
+Useful rule:
+
+  The crash site is often the messenger, not the culprit.
+
+In this case the process died in abort(). That does not mean "abort is
+broken". abort() was called because an engine function decided the state was
+impossible. The real bug is one level up: the caller passed an opcode that
+the callee did not support.
+
+
+
+3. STEP 1 - REPRODUCE IT DETERMINISTICALLY
+------------------------------------------
+
+First rule: never debug a one-off. Reproduce it.
+
+The shipped binary was launched with the same page:
+
+    $exe = 'C:\Users\cristi\Downloads\square-windows-x64\square_browser.exe'
+
+    $p = Start-Process -FilePath $exe `
+         -ArgumentList 'https://www.google.com' `
+         -PassThru
+
+    $exited = $p.WaitForExit(45000)
+    if ($exited) {
+        "EXITED code=$($p.ExitCode)"
+    } else {
+        "ALIVE pid=$($p.Id)"
+        Stop-Process -Id $p.Id -Force
+    }
+
+Result:
+
+    EXITED code=3
+
+An exit code of 3 is the classic Windows C-runtime abort() exit code. That
+already hinted at abort(), not an access violation.
+
+Next, separate the UI from the engine. The browser has a headless mode:
+
+    square_browser.exe --headless out.png https://www.google.com
+
+Headless mode creates an instance, loads the page, waits briefly, saves a
+PNG, and exits. It does not create the Win32 window, the tab strip, the
+toolbar, or any of the custom UI code.
+
+It crashed in exactly the same place. Therefore:
+
+    the crash is not in the browser chrome, not in the gear icon,
+    not in the settings page, and not in the UI scaling code.
+
+Next, rule out the recent change. The repository had an older build in
+build\square_browser.exe (and build\square.dll) from the previous day. It was
+launched with the same headless command. It also crashed on the same page.
+
+Two conclusions:
+
+    the bug pre-dates the recent UI work;
+    the bug is in the engine's page/script path.
+
+That saved a lot of time. Without the old-build comparison, it is very easy
+to spend hours staring at the last diff.
+
+Practical note:
+  When Start-Process uses -NoNewWindow and/or -RedirectStandardOutput,
+  $p.ExitCode can come back empty even after the process has exited. Call
+  $p.Refresh() first, or rely on the Windows event log and the WER report,
+  which are described next.
+
+
+
+4. STEP 2 - ASK WINDOWS WHAT HAPPENED
+-------------------------------------
+
+Windows records native crashes in the Application event log. This is the
+cheapest source of truth and it requires no debugger.
+
+    Get-WinEvent -FilterHashtable @{
+        LogName    = 'Application'
+        ProviderName = 'Application Error'
+        StartTime  = (Get-Date).AddMinutes(-10)
+    } | Select-Object TimeCreated, Message | Format-List
+
+A typical record looks like this (trimmed):
+
+    Faulting application name: square_browser.exe, version: 0.0.0.0
+    Faulting module name: square.dll, version: 0.0.0.0
+    Exception code: 0x40000015
+    Fault offset: 0x00000000002391b3
+    Faulting process id: 0x33D8
+
+Windows Error Reporting also writes event 1001. That one contains a fault
+bucket and, more importantly, the same signature fields. The full report is
+kept under:
+
+    C:\ProgramData\Microsoft\Windows\WER\ReportArchive\
+        AppCrash_square_browser...\Report.wer
+
+Inside Report.wer the interesting lines are:
+
+    Sig[3].Name=Fault Module Name
+    Sig[3].Value=square.dll
+    Sig[6].Name=Exception Code
+    Sig[6].Value=40000015
+    Sig[7].Name=Exception Offset
+    Sig[7].Value=00000000002391b3
+
+What the numbers mean:
+
+  "Fault module" is the DLL that was executing when the exception was
+  raised.
+
+  "Exception code" is a Windows NTSTATUS. It is not the same thing as the
+  process exit code.
+
+  "Fault offset" is an RVA (relative virtual address) inside that module.
+  It is not a file offset. More on RVAs in section 7.
+
+Common exception codes:
+
+  0xC0000005  STATUS_ACCESS_VIOLATION       bad read/write, often nullptr
+  0xC00000FD  STATUS_STACK_OVERFLOW         runaway recursion
+  0xC0000409  STATUS_STACK_BUFFER_OVERRUN   /GS cookie or __fastfail
+  0x40000015  STATUS_FATAL_APP_EXIT         abort() on many toolchains
+  0xE06D7363  C++ exception                  uncaught throw / terminate
+  0x80000003  STATUS_BREAKPOINT             int 3 / debug break
+
+Important nuance:
+
+  abort() does not always produce the same exception code. It depends on the
+  C runtime:
+
+    - UCRT often implements abort() with __fastfail(FAST_FAIL_FATAL_APP_EXIT),
+      which appears as 0xC0000409 with ExceptionInformation[0] == 7.
+    - Other MinGW/UCRT combinations surface STATUS_FATAL_APP_EXIT,
+      0x40000015.
+
+  In this investigation both appeared:
+    the shipped zig/mingw build : 0x40000015 in square.dll
+    the older MSVC/UCRT build  : 0xC0000409 in ucrtbase.dll, param 7
+
+  Both mean the same thing: abort().
+
+This is why the exception code matters more than the faulting module name.
+The faulting module tells you who raised the exception; the code tells you
+what kind of event it was.
+
+
+
+5. STEP 3 - CAPTURE A MINIDUMP
+------------------------------
+
+A minidump is a small snapshot of the process at crash time: loaded modules,
+threads, register contexts, and stack memory. It is enough to reconstruct a
+call chain without a live debugger.
+
+Windows Error Reporting can write dumps automatically. The setting lives in
+the registry, per executable:
+
+    $key = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\square_browser.exe'
+
+    New-Item -Path $key -Force | Out-Null
+    New-ItemProperty -Path $key -Name DumpFolder `
+        -Value 'C:\Users\cristi\AppData\Local\Temp\opencode\sqdump' `
+        -PropertyType ExpandString -Force | Out-Null
+    New-ItemProperty -Path $key -Name DumpType `
+        -Value 2 -PropertyType DWord -Force | Out-Null
+
+DumpType:
+    1 = mini dump (small)
+    2 = full dump (large)
+
+In practice the dump may land in the default location instead of DumpFolder:
+
+    %LOCALAPPDATA%\CrashDumps
+
+So after reproducing, check both:
+
+    Get-ChildItem "$env:LOCALAPPDATA\CrashDumps" |
+        Sort-Object LastWriteTime
+
+    Get-ChildItem 'C:\Users\cristi\AppData\Local\Temp\opencode\sqdump' -Force
+
+The file name contains the process id, for example:
+
+    square_browser.exe.13272.dmp
+
+Match that PID to the faulting process id in the Application Error event.
+
+You do not need WinDbg, cdb, Visual Studio, or a PDB for the next steps.
+The dump is a documented file format, and PowerShell can read it directly.
+
+
+
+6. STEP 4 - READ THE MINIDUMP
+-----------------------------
+
+6.1 The container
+
+A minidump starts with a header:
+
+    offset 0  ULONG32 Signature      = 0x504D444D ("MDMP")
+    offset 4  ULONG32 Version
+    offset 8  ULONG32 NumberOfStreams
+    offset 12 RVA     StreamDirectoryRva
+    ...
+
+The stream directory is an array of 12-byte entries:
+
+    ULONG32 StreamType
+    ULONG32 DataSize
+    RVA     Rva
+
+The stream types used in this investigation:
+
+    3  ThreadListStream
+    4  ModuleListStream
+    6  ExceptionStream
+
+Other useful types exist (5 = MemoryList, 7 = SystemInfo, 9 = Memory64List),
+but these three are enough for a stack of a crashing thread.
+
+6.2 Modules
+
+ModuleListStream:
+
+    ULONG32 NumberOfModules
+    MINIDUMP_MODULE[NumberOfModules]
+
+Each module is 108 bytes on 64-bit:
+
+    ULONG64 BaseOfImage          offset 0
+    ULONG32 SizeOfImage          offset 8
+    ULONG32 CheckSum             offset 12
+    ULONG32 TimeDateStamp        offset 16
+    RVA     ModuleNameRva        offset 20
+    VS_FIXEDFILEINFO VersionInfo offset 24   (52 bytes)
+    LOCATION_DESCRIPTOR CvRecord offset 76
+    LOCATION_DESCRIPTOR MiscRecord offset 84
+    ULONG64 Reserved0            offset 92
+    ULONG64 Reserved1            offset 100
+
+The module name is at ModuleNameRva:
+
+    ULONG32 byteLength
+    WCHAR   name[byteLength / 2]
+
+That gives you the module list shown in the tutorial output, for example:
+
+    00007ffa74270000  8495104  ...\build\square.dll
+    00007ffadab...   1355776  C:\Windows\System32\ucrtbase.dll
+
+The pair (BaseOfImage, SizeOfImage) is all you need to decide whether an
+address belongs to a module.
+
+6.3 Threads and registers
+
+ThreadListStream:
+
+    ULONG32 NumberOfThreads
+    MINIDUMP_THREAD[NumberOfThreads]
+
+Each thread is 48 bytes:
+
+    ULONG32 ThreadId             offset 0
+    ULONG32 SuspendCount         offset 4
+    ULONG32 PriorityClass        offset 8
+    ULONG32 Priority             offset 12
+    ULONG64 Teb                  offset 16
+    MEMORY_DESCRIPTOR Stack      offset 24  (16 bytes)
+    LOCATION_DESCRIPTOR Context  offset 40  (8 bytes)
+
+The Stack descriptor tells you where the thread's stack bytes live in the
+dump:
+
+    ULONG64 StartOfMemoryRange
+    ULONG32 DataSize
+    RVA     Rva
+
+The Context descriptor points at a CONTEXT structure. On x86-64, the offsets
+inside CONTEXT that matter most are:
+
+    Rsp  0x98
+    Rbp  0xA0
+    Rip  0xF8
+
+(Windows x64 CONTEXT layout. Do not confuse it with Linux's ucontext or with
+the x86-32 CONTEXT layout.)
+
+6.4 Exception
+
+ExceptionStream:
+
+    ULONG32 ThreadId
+    ULONG32 alignment
+    MINIDUMP_EXCEPTION ExceptionRecord
+    LOCATION_DESCRIPTOR ThreadContext
+
+MINIDUMP_EXCEPTION is 152 bytes:
+
+    ULONG32 ExceptionCode
+    ULONG32 ExceptionFlags
+    ULONG64 ExceptionRecord
+    ULONG64 ExceptionAddress
+    ULONG32 NumberParameters
+    ULONG32 __unusedAlignment
+    ULONG64 ExceptionInformation[15]
+
+ExceptionInformation[0] is the reason code for __fastfail. A value of 7 is
+FAST_FAIL_FATAL_APP_EXIT, which is what abort() uses on UCRT.
+
+Note that ExceptionAddress is not always the same as the saved Rip. In the
+shipped build the exception record pointed at square.dll+0x2391b3, while the
+thread context Rip was inside msvcrt.dll. Both are useful:
+
+    ExceptionAddress tells you what the runtime reported.
+    Rip tells you where the CPU actually was when the dump was written.
+    The stack tells you how it got there.
+
+6.5 Stack scanning
+
+Release builds often omit frame pointers. You cannot reliably walk RBP/RSP
+the way a debug build expects. The practical alternative is to scan the
+stack for values that look like code addresses:
+
+    for each 8-byte little-endian word W in [Rsp, stack end):
+        if W falls inside [module.Base, module.Base + module.SizeOfImage):
+            print module name + (W - module.Base)
+
+This is a heuristic, not a real unwind. It produces noise and stale values,
+but the first group of related hits is usually the real call chain. The order
+is meaningful:
+
+    lower stack addresses  = deeper / more recent frames
+    higher stack addresses = outer / older frames
+
+For the shipped build, the scan gave (nearest first, trimmed):
+
+    +0x040  square.dll+0x2391b3
+    +0x0d8  square.dll+0x4ec5c
+    +0x138  square.dll+0x1c160
+    +0x1c8  msvcrt.dll+0x33072
+    +0x3c8  square.dll+0x545b0
+    +0x538  ntdll.dll+0x1cd24
+    +0x558  square.dll+0xfcab
+    +0x648  square.dll+0x54743
+    +0x6c8  square.dll+0x50331
+    ...
+
+That already shows a tight cluster of square.dll addresses around the
+exception. The next step turns those RVAs into names.
+
+
+
+7. STEP 5 - TURN RVAs INTO FUNCTION NAMES
+-----------------------------------------
+
+7.1 PE sections and the RVA/file-offset distinction
+
+A PE file has a section table. Each entry is 40 bytes:
+
+    char   Name[8]
+    ULONG32 VirtualSize
+    ULONG32 VirtualAddress
+    ULONG32 SizeOfRawData
+    ULONG32 PointerToRawData
+    ...
+
+To find the section table:
+
+    e_lfanew            at file offset 0x3C
+    PE signature        at e_lfanew
+    COFF header         at e_lfanew + 4
+    section headers     at e_lfanew + 24 + SizeOfOptionalHeader
+
+COFF header fields used here:
+
+    offset 2   NumberOfSections
+    offset 12  PointerToSymbolTable
+    offset 16  NumberOfSymbols
+    offset 20  SizeOfOptionalHeader
+
+The difference between the three address spaces:
+
+    VA  (virtual address) = module base + RVA
+    RVA (relative)        = what Windows reports as "fault offset"
+    file offset           = PointerToRawData + (RVA - VirtualAddress)
+
+For the shipped DLL:
+
+    .text  VirtualAddress=0x1000  PointerToRawData=0x400
+
+so:
+
+    file offset = RVA - 0xC00
+
+Example:
+
+    RVA 0x2391B3 -> file 0x2385B3
+
+That conversion is what makes it possible to read the actual bytes that the
+process executed.
+
+7.2 COFF symbols inside the DLL
+
+MinGW/GNU ld keeps a COFF symbol table in the DLL unless the binary is
+stripped. Both the old and the shipped square.dll had one (about 20,000
+symbols each). That is why no PDB was needed.
+
+COFF symbol entries are 18 bytes:
+
+    char    Name[8]              // or zero + 4-byte string-table offset
+    ULONG32 Value
+    SHORT   SectionNumber
+    USHORT  Type
+    BYTE    StorageClass
+    BYTE    NumberOfAuxSymbols
+
+The string table immediately follows the symbol table:
+
+    ULONG32 size
+    char    strings[]
+
+Rules:
+
+    If the first 4 bytes of Name are zero, the next 4 bytes are a byte
+    offset into the string table. Real symbol names that do not fit in 8
+    bytes are stored there.
+
+    Skip NumberOfAuxSymbols following entries. Auxiliary records are also
+    18 bytes each and are not real symbols.
+
+    Only SectionNumber >= 1 refers to a real section. Section 0 is undefined,
+    negative values are absolute/debug symbols.
+
+For a symbol in section S:
+
+    symbol RVA = S.VirtualAddress + Value
+
+Sort symbols by RVA. For any crash RVA, the nearest preceding symbol is the
+containing function (or an inner label, if the compiler emitted local
+labels). The offset after the "+" is the distance into that function:
+
+    crash RVA - symbol RVA
+
+This is exactly how a debugger's "function+offset" display works.
+
+For the shipped build, the interesting mappings were:
+
+    RVA 0x2391B3 = js_binary_logic_slow.cold+0x5
+    RVA 0x4EC5C  = js_unary_arith_slow+0x3c
+    RVA 0x1C160  = flame_ic_record_array_el+0x40
+    RVA 0x545B0  = js_number_toString+0x0
+    RVA 0x50331  = h_logic+0x31
+    RVA 0x7B152  = js_call_c_function+0x102
+    RVA 0xA09FA  = flame_baseline_call+0x2da
+    RVA 0x20E5E  = JS_CallInternal+0x53e
+
+The two most important names:
+
+    js_binary_logic_slow.cold+0x5
+        The crash address is 5 bytes into the cold fragment of
+        js_binary_logic_slow. A cold fragment is code the compiler moved
+        out of the hot path because it is unlikely to run (error handling,
+        abort paths, rare cases). The ".cold" suffix means exactly that.
+
+    h_logic+0x31
+        The return address inside the Flame helper that called
+        js_binary_logic_slow. This is the caller we needed.
+
+7.3 Why the symbols were different in the two builds
+
+The same source compiled by different toolchains produces different
+addresses. Never apply an RVA from one DLL to another DLL. Always symbolize
+with the DLL that produced the dump.
+
+The old build gave 0xC0000409 in ucrtbase.dll, with the stack resolving to
+h_logic+0x31 and friends. The shipped build gave 0x40000015 in square.dll,
+but the same h_logic+0x31 caller was present. That consistency is what makes
+the conclusion trustworthy.
+
+
+
+8. STEP 6 - DECODE THE BYTES AND THE IMPORT
+-------------------------------------------
+
+8.1 Read the bytes at the crash site
+
+Using the section mapping from section 7.1:
+
+    RVA 0x2391AE = start of js_binary_logic_slow.cold
+    file offset  = 0x2385AE
+
+The bytes there were:
+
+    E8 AD 0A FD FF 90
+
+Decode x86-64:
+
+    E8 rel32   call rel32     ; 5 bytes, target = next_instruction + rel32
+    90         nop            ; 1 byte, padding/alignment
+
+So the cold fragment is:
+
+    call <target>
+    nop
+
+The return address after the call is the byte after E8 AD 0A FD FF, which is
+exactly the crash RVA:
+
+    0x2391AE + 5 = 0x2391B3
+
+This is the "+0x5" in js_binary_logic_slow.cold+0x5. The recorded fault
+address was the return address of a call, not the call instruction itself.
+
+Compute the target:
+
+    rel32 = 0xFFFD0AAD = -0x2F553
+    target = 0x2391B3 - 0x2F553 = 0x209C60
+
+8.2 Read the target
+
+At RVA 0x209C60 the bytes were:
+
+    FF 25 DA DD 29 00 90 90
+
+Decode:
+
+    FF 25 disp32   jmp qword ptr [rip + disp32]   ; 6 bytes
+    90 90          nop nop
+
+This is a linker-generated import thunk. The target slot is:
+
+    next_instruction = 0x209C60 + 6 = 0x209C66
+    slot             = 0x209C66 + 0x29DDDA = 0x4A7A40
+
+The slot at RVA 0x4A7A40 is an entry in the Import Address Table (IAT).
+
+8.3 Resolve the IAT entry
+
+PE import directory, data directory entry 1:
+
+    IMAGE_IMPORT_DESCRIPTOR[]:
+        ULONG32 OriginalFirstThunk   // ILT: names
+        ULONG32 TimeDateStamp
+        ULONG32 ForwarderChain
+        ULONG32 Name                 // DLL name RVA
+        ULONG32 FirstThunk           // IAT: slots
+
+    The list ends with a zeroed descriptor.
+
+For entry i in a descriptor:
+
+    IAT slot RVA = FirstThunk + i * 8
+
+    The matching ILT entry (OriginalFirstThunk + i * 8) points at:
+
+        IMAGE_IMPORT_BY_NAME:
+            WORD Hint
+            char Name[]             // NUL-terminated ASCII
+
+    The high bit of an ILT entry marks an ordinal import instead of a name.
+
+Resolving slot 0x4A7A40 gave:
+
+    msvcrt.dll!abort
+
+So the full bottom-of-stack chain was:
+
+    Flame baseline native code
+      -> h_logic()
+      -> js_binary_logic_slow(ctx, sp, op)
+      -> js_binary_logic_slow.cold  (the default: abort() case)
+      -> call msvcrt!abort
+      -> Windows terminates with STATUS_FATAL_APP_EXIT / abort
+
+That is the exact moment of death. Now the question becomes: which opcode
+reached the default case, and why?
+
+
+
+9. STEP 7 - READ THE SOURCE WITH THE SYMBOL IN HAND
+---------------------------------------------------
+
+9.1 The aborting function
+
+thirdparty/quickjs/quickjs.c, around line 13938:
+
+    static no_inline __exception int js_binary_logic_slow(
+        JSContext *ctx, JSValue *sp, OPCodeEnum op)
+    {
+        ...
+        tag1 = JS_VALUE_GET_NORM_TAG(op1);
+        tag2 = JS_VALUE_GET_NORM_TAG(op2);
+
+        if (tag1 == JS_TAG_SHORT_BIG_INT &&
+            tag2 == JS_TAG_SHORT_BIG_INT) {
+            ...
+            switch (op) {
+            case OP_and: ...
+            case OP_or:  ...
+            case OP_xor: ...
+            case OP_sar: ...
+            case OP_shl: ...
+            default:
+                abort();        // <-- the cold fragment
+            }
+            ...
+        }
+        ...
+    }
+
+The cold fragment we disassembled is this default branch.
+
+9.2 How the interpreter calls it
+
+The interpreter's bytecode dispatch calls js_binary_logic_slow only for:
+
+    OP_shl
+    OP_sar
+    OP_and
+    OP_or
+    OP_xor
+
+and sends OP_shr to a different helper:
+
+    CASE(OP_shr):
+        ...
+        if (js_shr_slow(ctx, sp))
+            goto exception;
+        ...
+
+So in the interpreter, the default case is unreachable by construction:
+every opcode that reaches js_binary_logic_slow is one of the five handled
+cases.
+
+9.3 How Flame calls it
+
+src/flame/flame_baseline.c contains the baseline JIT dispatch. Around the
+binary opcode cases:
+
+    case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_mod:
+        fc_emit_binop(c, bc_off, op);
+        break;
+
+    ...
+
+    case OP_and: case OP_xor: case OP_or: case OP_shl: case OP_sar:
+    case OP_shr:
+        fc_emit_logic(c, bc_off, op);       // <-- OP_shr included
+        break;
+
+And:
+
+    static void h_logic(FlameJitState *st)
+    {
+        h_set_pc(st);
+        if (js_binary_logic_slow(st->ctx, st->sp, (int)st->param))
+            st->exception = 1;
+        if (!st->exception)
+            st->sp--;
+    }
+
+The emitted code stores the opcode into the state's param field before
+calling the helper:
+
+    fc_set_param(c, (uint32_t)op, bc_off);
+    fc_call(c, (void *)h_logic);
+
+    // fc_call stores pending_param into FL_OFF_PARAM and pending_param2
+    // into FL_OFF_PARAM2, then calls the helper with the state pointer.
+
+So h_logic passes whatever opcode the emitted site was compiled for,
+including OP_shr.
+
+9.4 The mismatch
+
+    OP_shr is not in js_binary_logic_slow's short-BigInt switch.
+    The interpreter never sends OP_shr there.
+    Flame does.
+
+When both operands are short BigInts, the switch falls to default and calls
+abort(). That is the entire crash.
+
+The return address h_logic+0x31 seen in both dumps is the instruction after
+the call to js_binary_logic_slow inside h_logic. It matches this source path
+exactly.
+
+
+
+10. ROOT CAUSE
+--------------
+
+The baseline JIT used the wrong slow-path helper for OP_shr.
+
+  Correct:
+      OP_shr  -> js_shr_slow(ctx, sp)
+
+  Actual in Flame:
+      OP_shr  -> h_logic -> js_binary_logic_slow(ctx, sp, OP_shr)
+
+js_binary_logic_slow's BigInt fast path does not implement OP_shr. Its
+default case is abort().
+
+Why it was not caught earlier:
+
+  Most JavaScript right shifts operate on ordinary numbers. The interpreter
+  and Flame both have integer fast paths for those, so the slow function is
+  never entered. The abort only fires when both operands are actually short
+  BigInts, which is rare but absolutely possible in real page code.
+
+Why a page can trigger it:
+
+  Page code is free to write "a >>> b" with BigInt operands. The correct
+  behavior is a TypeError (unsigned shift is not defined for BigInt), not a
+  process abort. The engine should raise, not die.
+
+Why the older build crashed too:
+
+  The wrong dispatch is older than the recent UI work. The recent settings
+  page and gear icon were innocent. The same script path existed before.
+
+
+
+11. THE FIX
+-----------
+
+Do not add OP_shr to js_binary_logic_slow and call it a day. That function's
+job is bitwise logic on the slow path, and js_shr_slow already implements
+the correct ">>>" semantics (including the BigInt TypeError). Reuse it.
+
+11.1 Add a helper next to h_logic
+
+    static void h_shr(FlameJitState *st)
+    {
+        h_set_pc(st);
+        if (js_shr_slow(st->ctx, st->sp))
+            st->exception = 1;
+        if (!st->exception)
+            st->sp--;
+    }
+
+js_shr_slow is defined in quickjs.c around line 14453. Flame is included
+near the end of quickjs.c (around line 54922), so the static function is
+visible at that point.
+
+11.2 Stop routing OP_shr through the logic helper
+
+    case OP_and: case OP_xor: case OP_or: case OP_shl: case OP_sar:
+        fc_emit_logic(c, bc_off, op);
+        break;
+
+    case OP_shr:
+        fc_set_param(c, 0, bc_off);
+        fc_call(c, (void *)h_shr);
+        break;
+
+11.3 Regression tests
+
+Two tiny pages are enough:
+
+    (1n >>> 1n)
+
+    should throw a TypeError and keep the process alive.
+
+    (8n >>> 2n)
+
+    same: throw, do not abort.
+
+Also keep a working case:
+
+    (8 >>> 2) === 2
+
+    must still evaluate normally.
+
+11.4 Verification after rebuilding
+
+  1. Run the headless reproduction:
+
+         square_browser.exe --headless out.png https://www.google.com
+
+     It should finish and write a PNG, or at worst log a JS error.
+
+  2. Run the BigInt regression pages.
+
+  3. Check the Application event log for new Application Error entries:
+
+         Get-WinEvent -FilterHashtable @{
+             LogName='Application'; ProviderName='Application Error';
+             StartTime=(Get-Date).AddMinutes(-5)
+         }
+
+     There should be no new square_browser.exe crash.
+
+  4. Optionally run the built-in debug assertion path in a debug build to
+     catch similar opcode/helper mismatches earlier.
+
+
+
+12. REUSABLE CHECKLIST
+----------------------
+
+For any native crash in this tree:
+
+  1. Reproduce with the exact shipped binary.
+  2. Run the headless mode to separate engine from UI.
+  3. Run an older build to separate new regressions from old bugs.
+  4. Read the Application event log for faulting module, exception code,
+     and fault offset.
+  5. Enable WER LocalDumps and reproduce again.
+  6. Read the minidump: modules, exception stream, crashing thread context,
+     stack memory.
+  7. Scan the stack for module-relative pointers.
+  8. Parse the DLL's COFF symbol table and map RVAs to function names.
+  9. Convert the crash RVA to a file offset and read the actual instruction
+     bytes.
+ 10. If the instruction is a call/jump into a thunk or IAT, resolve the
+     imported function name.
+ 11. Open the named source function and look for the invariant that failed.
+ 12. Compare against all call sites of that function and find the one that
+     passes an invalid state.
+ 13. Fix the caller, not the assert.
+ 14. Rebuild and repeat the original reproduction plus a minimal regression.
+
+
+
+13. PITFALLS AND NOTES
+----------------------
+
+Exit code vs exception code
+  "EXITED code=3" is a process exit status. "Exception code 0x40000015" is
+  a Windows NTSTATUS recorded by WER. They are related but not identical.
+  Do not search for "exit code 0x40000015".
+
+The fault offset is an RVA
+  Windows reports a module-relative address. To read the bytes in the file
+  you must go through the section table. Forgetting this puts you in the
+  middle of a completely different section.
+
+The nearest symbol may be a label
+  COFF symbol tables contain local labels as well as function starts. A hit
+  like "SomeFunction+0x1F3" is usually correct, but always confirm by
+  checking that the bytes at that RVA look like the expected code (prologue,
+  call, ret, or a known cold fragment).
+
+Cold fragments
+  With GCC's block reordering, an unlikely branch (error path, abort path)
+  can be moved to a separate fragment named "function.cold". A crash inside
+  ".cold" is often a deliberate abort/assertion path, not the main logic.
+  Read the cold fragment's first instruction: if it is "call abort", the
+  real bug is the condition that reached it.
+
+MinGW DLLs often keep symbols
+  A release DLL built by MinGW/GNU ld is not automatically stripped. Check
+  the COFF header's PointerToSymbolTable / NumberOfSymbols before assuming
+  you need a PDB. If the DLL is stripped, build with a linker map
+  (-Wl,-Map=...) or keep a debug build for future crash analysis.
+
+Different toolchains, different addresses
+  A symbol resolution is only valid for the exact DLL that produced the
+  dump. Compare time stamps or hashes. The same source built by g++ and by
+  zig cc will produce different RVAs and different cold-section layouts.
+
+Stack scanning is not unwinding
+  Without frame pointers, the scan will include stale pointers, saved
+  arguments, and data that merely looks like code. Trust clusters and
+  cross-check with the exception record and source. Do not treat the first
+  address as gospel without confirming it.
+
+Start-Process and ExitCode
+  With -NoNewWindow or redirection, $p.ExitCode may be empty because the
+  process object was not refreshed. Use $p.Refresh() or read the event log.
+  The GUI Start-Process path usually reports the numeric exit code fine.
+
+PowerShell execution policy
+  If a .ps1 file refuses to run:
+
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\script.ps1
+
+  This is a per-invocation bypass; it does not change machine policy.
+
+WER dump location
+  LocalDumps is convenient, but the dump may land in
+  %LOCALAPPDATA%\CrashDumps even when DumpFolder is set. Check the default
+  folder and the configured folder.
+
+abort() is a symptom
+  The crash report will point at abort(), msvcrt, ucrtbase, or a cold
+  fragment. None of those are the bug. Always walk one level up to the
+  function that decided to call abort and to the caller that gave it bad
+  input.
+
+Do not skip the old-build test
+  It is the fastest way to avoid fixing the wrong thing. In this case it
+  proved the new settings/UI code was not involved before any source review.
+
+
+
+14. QUICK REFERENCE
+-------------------
+
+14.1 Common exception codes
+
+  0xC0000005  access violation
+  0xC00000FD  stack overflow
+  0xC0000409  stack buffer overrun / __fastfail
+               ExceptionInformation[0] == 7 -> FAST_FAIL_FATAL_APP_EXIT
+  0x40000015  STATUS_FATAL_APP_EXIT (abort on many runtimes)
+  0xE06D7363  C++ exception not caught
+  0x80000003  breakpoint / int 3
+
+14.2 Minidump stream IDs used here
+
+  3  ThreadListStream
+  4  ModuleListStream
+  6  ExceptionStream
+
+14.3 Structure sizes (64-bit)
+
+  MINIDUMP_MODULE          108 bytes
+  MINIDUMP_THREAD           48 bytes
+  MINIDUMP_EXCEPTION       152 bytes
+  MINIDUMP_MEMORY_DESCRIPTOR 16 bytes
+  MINIDUMP_LOCATION_DESCRIPTOR 8 bytes
+  COFF symbol entry         18 bytes
+  COFF section header       40 bytes
+
+14.4 x64 CONTEXT offsets
+
+  Rsp  0x98
+  Rbp  0xA0
+  Rip  0xF8
+
+14.5 x64 instruction encodings used in this investigation
+
+  E8 rel32       call rel32; target = next + rel32
+  FF 25 disp32   jmp qword ptr [rip + disp32]; slot = next + disp32
+  90             nop
+  C3             ret
+
+14.6 Import table structures
+
+  IMAGE_IMPORT_DESCRIPTOR:
+      ULONG32 OriginalFirstThunk   (ILT: array of name RVAs)
+      ULONG32 TimeDateStamp
+      ULONG32 ForwarderChain
+      ULONG32 Name                 (DLL name RVA)
+      ULONG32 FirstThunk           (IAT: array of slots)
+
+  IMAGE_IMPORT_BY_NAME:
+      WORD Hint
+      char Name[]
+
+14.7 The concrete result of this investigation
+
+  Shipped DLL:  C:\Users\cristi\Downloads\square-windows-x64\square.dll
+  Exception:    0x40000015
+  Fault offset: 0x2391B3
+  Symbol:       js_binary_logic_slow.cold+0x5
+  Caller:       h_logic+0x31 (Flame baseline helper)
+  Cold bytes:   E8 AD 0A FD FF 90   (call 0x209C60; nop)
+  Thunk bytes:  FF 25 DA DD 29 00   (jmp [0x4A7A40])
+  Import:       msvcrt.dll!abort
+  Wrong route:  OP_shr -> h_logic -> js_binary_logic_slow
+  Correct route: OP_shr -> js_shr_slow
+
+
+
+APPENDIX A - THE POWERSHELL PARSERS
+-----------------------------------
+
+The scripts below are dependency-free. They use only .NET's BinaryReader and
+plain PowerShell. Save each as a .ps1 file and run it with:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\name.ps1 ...
+
+They are deliberately small. They are not a general-purpose debugger; they
+are a minimal toolset for the questions in this tutorial.
+
+
+A.1 dumpscan.ps1 - exception, modules, thread context, stack scan
+------------------------------------------------------------------
+
+param([string]$Path)
+
+$fs = [System.IO.File]::OpenRead($Path)
+$br = New-Object System.IO.BinaryReader($fs)
+function U32 { $br.ReadUInt32() }
+function U64 { $br.ReadUInt64() }
+function Seek([long]$o) { $fs.Position = $o }
+
+Seek 0
+$sig = U32
+if ($sig -ne 0x504D444D) { throw "not a minidump" }
+$null = U32
+$nstreams = U32
+$dirrva = U32
+
+$streams = @{}
+Seek $dirrva
+for ($i = 0; $i -lt $nstreams; $i++) {
+    $t = U32; $sz = U32; $rva = U32
+    $streams[[int]$t] = @{ size = $sz; rva = $rva }
+}
+
+# ---- modules (stream 4) ----
+$mods = @()
+if ($streams.ContainsKey(4)) {
+    Seek $streams[4].rva
+    $n = U32
+    for ($i = 0; $i -lt $n; $i++) {
+        $base = U64
+        $size = U32; $null = U32; $null = U32
+        $nameRva = U32
+        $fs.Position += 52 + 8 + 8 + 8 + 8
+        $name = '?'
+        if ($nameRva -ne 0) {
+            $p = $fs.Position
+            Seek $nameRva
+            $chars = U32
+            if ($chars -gt 0 -and $chars -lt 2048) {
+                $bytes = $br.ReadBytes([int]$chars)
+                $name = [System.Text.Encoding]::Unicode.GetString($bytes)
+            }
+            Seek $p
+        }
+        $mods += [pscustomobject]@{
+            Base = [uint64]$base; Size = [uint64]$size; Name = $name
+        }
+    }
+}
+
+function ModOf([uint64]$a) {
+    foreach ($m in $mods) {
+        if ($a -ge $m.Base -and $a -lt ($m.Base + $m.Size)) {
+            return ('{0}+0x{1:x}' -f (Split-Path $m.Name -Leaf), ($a - $m.Base))
+        }
+    }
+    return $null
+}
+
+# ---- exception (stream 6) ----
+$exc = $null
+$ctx = @{}
+if ($streams.ContainsKey(6)) {
+    Seek $streams[6].rva
+    $tid = U32
+    $null = U32
+    $code = U32; $flags = U32; $rec = U64; $addr = U64
+    $nparam = U32; $null = U32
+    $info = @()
+    for ($i = 0; $i -lt 15; $i++) { $info += U64 }
+    $ctxSize = U32; $ctxRva = U32
+    $exc = [pscustomobject]@{
+        ThreadId = $tid; Code = $code; Address = $addr; Params = $info
+    }
+    if ($ctxRva -ne 0) {
+        Seek $ctxRva
+        $raw = $br.ReadBytes([int]$ctxSize)
+        $ctx.Rsp = [BitConverter]::ToUInt64($raw, 0x98)
+        $ctx.Rbp = [BitConverter]::ToUInt64($raw, 0xA0)
+        $ctx.Rip = [BitConverter]::ToUInt64($raw, 0xF8)
+    }
+}
+
+# ---- find the crashing thread's stack (stream 3) ----
+$stackStart = 0; $stackSize = 0; $stackRva = 0
+if ($streams.ContainsKey(3)) {
+    Seek $streams[3].rva
+    $n = U32
+    for ($i = 0; $i -lt $n; $i++) {
+        $tid = U32; $null = U32; $null = U32; $null = U32
+        $teb = U64
+        $ss = U64; $ssz = U32; $srva = U32
+        $cs = U32; $crva = U32
+        if ($tid -eq $exc.ThreadId) {
+            $stackStart = $ss; $stackSize = $ssz; $stackRva = $srva
+        }
+    }
+}
+
+"FAULT  : code=0x{0:x} addr=0x{1:x} ({2})" -f `
+    $exc.Code, $exc.Address, (ModOf $exc.Address)
+"PARAMS : " + (($exc.Params | ForEach-Object { '0x{0:x}' -f $_ }) -join ' ')
+"THREAD : {0} rip=0x{1:x} rsp=0x{2:x} rbp=0x{3:x}" -f `
+    $exc.ThreadId, $ctx.Rip, $ctx.Rsp, $ctx.Rbp
+"MODULES:"
+$mods | ForEach-Object { "  0x{0:x16} {1,10} {2}" -f $_.Base, $_.Size, $_.Name }
+"STACK:"
+$seen = @{}
+$off = [uint64]($ctx.Rsp - $stackStart)
+if ($off -lt $stackSize -and $stackRva -ne 0) {
+    Seek $stackRva
+    $buf = $br.ReadBytes([int]$stackSize)
+    $start = [int]$off
+    if ($start % 8 -ne 0) { $start += 8 - ($start % 8) }
+    $limit = [Math]::Min($buf.Length - 8, $start + 4096)
+    for ($p = $start; $p -le $limit; $p += 8) {
+        $v = [BitConverter]::ToUInt64($buf, $p)
+        $m = ModOf $v
+        if ($m -and -not $seen.ContainsKey($v)) {
+            $seen[$v] = $true
+            "  +0x{0:x3} 0x{1:x} {2}" -f ($p - $start), $v, $m
+            if ($seen.Count -ge 30) { break }
+        }
+    }
+}
+$br.Close(); $fs.Close()
+
+
+A.2 symfromrva.ps1 - COFF symbol lookup
+----------------------------------------
+
+param([string]$Path, [string]$Rvas, [string]$Match)
+
+$fs = [System.IO.File]::OpenRead($Path)
+$br = New-Object System.IO.BinaryReader($fs)
+function U16 { $br.ReadUInt16() }
+function U32 { $br.ReadUInt32() }
+
+$fs.Position = 0x3C
+$pe = U32
+$fs.Position = $pe + 4
+$null = U16
+$nsec = U16
+$null = U32
+$symptr = U32
+$nsyms = U32
+$optsize = U16
+$null = U16
+$sectOff = $pe + 24 + $optsize
+
+$secs = @()
+for ($i = 0; $i -lt $nsec; $i++) {
+    $fs.Position = $sectOff + $i * 40
+    $nameBytes = $br.ReadBytes(8)
+    $name = [System.Text.Encoding]::ASCII.GetString($nameBytes).TrimEnd([char]0)
+    $vsize = U32
+    $vaddr = U32
+    $rawsize = U32
+    $rawptr = U32
+    $secs += [pscustomobject]@{
+        Name = $name; VAddr = [uint64]$vaddr
+        VSize = [uint64]$vsize; RawSize = [uint64]$rawsize
+        RawPtr = [uint64]$rawptr
+    }
+}
+
+$symEnd = [uint64]$symptr + [uint64]$nsyms * 18
+$fs.Position = $symEnd
+$strSize = U32
+$fs.Position = $symEnd + 4
+$strTab = $br.ReadBytes([int]([Math]::Max(0, $strSize - 4)))
+
+function StrAt([uint32]$o) {
+    if ($o -lt 4 -or ($o - 4) -ge $strTab.Length) { return '?' }
+    $e = [Array]::IndexOf($strTab, [byte]0, [int]($o - 4))
+    if ($e -lt 0) { $e = $strTab.Length }
+    return [System.Text.Encoding]::ASCII.GetString(
+        $strTab, [int]($o - 4), $e - [int]($o - 4))
+}
+
+$syms = New-Object System.Collections.Generic.List[object]
+$i = 0
+while ($i -lt $nsyms) {
+    $fs.Position = $symptr + [uint64]$i * 18
+    $nb = $br.ReadBytes(8)
+    $value = U32
+    $secnum = $br.ReadInt16()
+    $type = U16
+    $sclass = $br.ReadByte()
+    $naux = $br.ReadByte()
+
+    $name = ''
+    if ([BitConverter]::ToUInt32($nb, 0) -eq 0) {
+        $name = StrAt ([BitConverter]::ToUInt32($nb, 4))
+    } else {
+        $name = [System.Text.Encoding]::ASCII.GetString($nb).TrimEnd([char]0)
+    }
+
+    if ($secnum -ge 1 -and $secnum -le $nsec) {
+        $s = $secs[$secnum - 1]
+        $syms.Add([pscustomobject]@{
+            Rva = [uint64]$s.VAddr + $value
+            Name = $name
+            Section = $s.Name
+            Type = $type
+        })
+    }
+    $i += 1 + $naux
+}
+
+$sorted = $syms | Sort-Object Rva
+
+if ($Match) {
+    $sorted | Where-Object { $_.Name -match $Match } |
+        ForEach-Object { "0x{0:x} {1}" -f $_.Rva, $_.Name }
+    $br.Close(); $fs.Close()
+    return
+}
+
+if ($Rvas) {
+    foreach ($rs in ($Rvas -split ',')) {
+        $rva = [uint64]('0x' + $rs.Trim())
+        $best = $null
+        foreach ($s in $sorted) {
+            if ($s.Rva -le $rva -and $s.Section -match '^\.text') {
+                $best = $s
+            } else {
+                if ($s.Rva -gt $rva) { break }
+            }
+        }
+        if ($best) {
+            "RVA 0x{0:x} = {1}+0x{2:x} (in {3})" -f `
+                $rva, $best.Name, ($rva - $best.Rva), $best.Section
+        } else {
+            "RVA 0x{0:x} -> no symbol" -f $rva
+        }
+    }
+}
+$br.Close(); $fs.Close()
+
+
+A.3 pebytes.ps1 - RVA to file offset and bytes
+----------------------------------------------
+
+param([string]$Path, [string]$Rvas)
+
+$fs = [System.IO.File]::OpenRead($Path)
+$br = New-Object System.IO.BinaryReader($fs)
+function U16 { $br.ReadUInt16() }
+function U32 { $br.ReadUInt32() }
+
+$fs.Position = 0x3C
+$pe = U32
+$fs.Position = $pe
+if ((U32) -ne 0x4550) { throw 'no pe' }
+$null = U16
+$nsec = U16
+$null = U32
+$null = U32
+$null = U32
+$optsize = U16
+$null = U16
+
+$sectOff = $pe + 24 + $optsize
+$secs = @()
+for ($i = 0; $i -lt $nsec; $i++) {
+    $fs.Position = $sectOff + $i * 40
+    $nameBytes = $br.ReadBytes(8)
+    $name = [System.Text.Encoding]::ASCII.GetString($nameBytes).TrimEnd([char]0)
+    $vsize = U32
+    $vaddr = U32
+    $rawsize = U32
+    $rawptr = U32
+    $secs += [pscustomobject]@{
+        Name = $name; VAddr = [uint64]$vaddr
+        VSize = [uint64]$vsize; RawSize = [uint64]$rawsize
+        RawPtr = [uint64]$rawptr
+    }
+}
+
+"sections:"
+$secs | ForEach-Object {
+    "  {0,-9} rva=0x{1:x8} vsize=0x{2:x8} raw=0x{3:x8}@0x{4:x8}" -f `
+        $_.Name, $_.VAddr, $_.VSize, $_.RawSize, $_.RawPtr
+}
+
+foreach ($rs in ($Rvas -split ',')) {
+    $rva = [uint64]('0x' + $rs.Trim())
+    $s = $secs | Where-Object {
+        $rva -ge $_.VAddr -and
+        $rva -lt ($_.VAddr + [Math]::Max($_.VSize, $_.RawSize))
+    } | Select-Object -First 1
+    if (-not $s) { "RVA 0x{0:x} not mapped" -f $rva; continue }
+
+    $off = $s.RawPtr + ($rva - $s.VAddr)
+    "RVA 0x{0:x} -> {1} file 0x{2:x}" -f $rva, $s.Name, $off
+
+    $start = [Math]::Max(0, [int64]$off - 40)
+    $fs.Position = $start
+    $bytes = $br.ReadBytes(96)
+    $hex = ($bytes | ForEach-Object { $_.ToString('x2') }) -join ' '
+    "  @0x{0:x} (-40): {1}" -f $off, $hex
+}
+$br.Close(); $fs.Close()
+
+
+A.4 iat.ps1 - resolve an IAT slot to an imported function
+----------------------------------------------------------
+
+param([string]$Path, [string]$Want)
+
+$fs = [System.IO.File]::OpenRead($Path)
+$br = New-Object System.IO.BinaryReader($fs)
+function U16 { $br.ReadUInt16() }
+function U32 { $br.ReadUInt32() }
+function U64 { $br.ReadUInt64() }
+
+$fs.Position = 0x3C
+$pe = U32
+$fs.Position = $pe + 4
+$null = U16
+$nsec = U16
+$null = U32
+$null = U32
+$null = U32
+$optsize = U16
+$null = U16
+
+$opt = $pe + 24
+$fs.Position = $opt
+$magic = U16
+$ddOff = if ($magic -eq 0x20b) { $opt + 112 } else { $opt + 96 }
+$fs.Position = $ddOff + 8          # data directory entry 1 = import
+$impRva = U32
+$impSize = U32
+
+$sectOff = $pe + 24 + $optsize
+$secs = @()
+for ($i = 0; $i -lt $nsec; $i++) {
+    $fs.Position = $sectOff + $i * 40
+    $nb = $br.ReadBytes(8)
+    $nm = [System.Text.Encoding]::ASCII.GetString($nb).TrimEnd([char]0)
+    $vs = U32; $va = U32; $rs = U32; $rp = U32
+    $secs += [pscustomobject]@{
+        Name = $nm; VAddr = [uint64]$va
+        VSize = [uint64]$vs; RawSize = [uint64]$rs; RawPtr = [uint64]$rp
+    }
+}
+
+function RvaToOff([uint64]$rva) {
+    foreach ($s in $secs) {
+        if ($rva -ge $s.VAddr -and
+            $rva -lt ($s.VAddr + [Math]::Max($s.VSize, $s.RawSize))) {
+            return $s.RawPtr + ($rva - $s.VAddr)
+        }
+    }
+    return -1
+}
+
+function ReadStr([uint64]$rva) {
+    $o = RvaToOff $rva
+    if ($o -lt 0) { return '?' }
+    $fs.Position = $o
+    $b = New-Object System.Collections.Generic.List[byte]
+    while ($true) {
+        $x = $br.ReadByte()
+        if ($x -eq 0) { break }
+        $b.Add($x)
+        if ($b.Count -gt 512) { break }
+    }
+    return [System.Text.Encoding]::ASCII.GetString($b.ToArray())
+}
+
+$fs.Position = RvaToOff $impRva
+$descs = @()
+for ($i = 0; $i -lt 4096; $i++) {
+    $oft = U32; $ts = U32; $fc = U32; $nameRva = U32; $ft = U32
+    if ($oft -eq 0 -and $nameRva -eq 0 -and $ft -eq 0) { break }
+    $descs += [pscustomobject]@{
+        OFT = [uint64]$oft; Name = [uint64]$nameRva; FT = [uint64]$ft
+    }
+}
+
+foreach ($d in $descs) {
+    $dll = ReadStr $d.Name
+    $thunkRva = if ($d.OFT -ne 0) { $d.OFT } else { $d.FT }
+    $n = 0
+    while ($true) {
+        $o = RvaToOff ($thunkRva + $n * 8)
+        if ($o -lt 0) { break }
+        $fs.Position = $o
+        $val = U64
+        if ($val -eq 0) { break }
+
+        $iatRva = $d.FT + $n * 8
+        $fn = ''
+        if (($val -shr 63) -eq 0) {
+            $hn = RvaToOff $val
+            if ($hn -ge 0) {
+                $fs.Position = $hn + 2
+                $b = New-Object System.Collections.Generic.List[byte]
+                while ($true) {
+                    $x = $br.ReadByte()
+                    if ($x -eq 0) { break }
+                    $b.Add($x)
+                    if ($b.Count -gt 512) { break }
+                }
+                $fn = [System.Text.Encoding]::ASCII.GetString($b.ToArray())
+            }
+        } else {
+            $fn = '#ordinal ' + ($val -band 0xffff)
+        }
+
+        if (-not $Want -or
+            ('0x{0:x}' -f $iatRva) -eq ('0x{0:x}' -f [uint64]('0x' + $Want))) {
+            "0x{0:x8} {1}!{2}" -f $iatRva, $dll, $fn
+        }
+        $n++
+    }
+}
+$br.Close(); $fs.Close()
+
+
+
+APPENDIX B - EXACT COMMANDS USED IN THIS INVESTIGATION
+------------------------------------------------------
+
+Reproduce the GUI crash:
+
+    $exe = 'C:\Users\cristi\Downloads\square-windows-x64\square_browser.exe'
+    $p = Start-Process -FilePath $exe -ArgumentList 'https://www.google.com' -PassThru
+    $p.WaitForExit(45000)
+    $p.ExitCode
+
+Reproduce in headless mode:
+
+    & $exe --headless `
+        'C:\Users\cristi\AppData\Local\Temp\opencode\out.png' `
+        'https://www.google.com'
+
+Read the crash report:
+
+    Get-WinEvent -FilterHashtable @{
+        LogName='Application'; ProviderName='Application Error'
+        StartTime=(Get-Date).AddMinutes(-10)
+    } | Select-Object TimeCreated, Message | Format-List
+
+Enable dumps:
+
+    $key = 'HKCU:\Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\square_browser.exe'
+    New-Item -Path $key -Force | Out-Null
+    New-ItemProperty -Path $key -Name DumpFolder -Value 'C:\dumps' -PropertyType ExpandString -Force | Out-Null
+    New-ItemProperty -Path $key -Name DumpType -Value 2 -PropertyType DWord -Force | Out-Null
+
+Scan a dump:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\dumpscan.ps1 `
+        "$env:LOCALAPPDATA\CrashDumps\square_browser.exe.13272.dmp"
+
+Symbolize RVAs:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\symfromrva.ps1 `
+        -Path 'C:\Users\cristi\Downloads\square-windows-x64\square.dll' `
+        -Rvas '2391b3,4ec5c,1c160,545b0,50331,7b152,a09fa,20e5e'
+
+Read bytes:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\pebytes.ps1 `
+        -Path 'C:\Users\cristi\Downloads\square-windows-x64\square.dll' `
+        -Rvas '2391ae,209c60'
+
+Resolve the IAT slot:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\iat.ps1 `
+        -Path 'C:\Users\cristi\Downloads\square-windows-x64\square.dll' `
+        -Want '4a7a40'
+
+
+
+END
+---
