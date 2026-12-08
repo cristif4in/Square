@@ -431,6 +431,8 @@ static void run_with_big_stack(std::function<void()> fn, std::thread& out) {
 }
 #endif
 
+static void show_loading_placeholder(Instance* inst); /* defined below */
+
 static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   g_focus_node = nullptr; /* new document: drop :focus */
   if (as_html) {
@@ -502,6 +504,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   /* page loop: navigate in-place when a link click requested a new URL */
   std::string cur = url;
   for (int hop = 0; hop < 64; hop++) {
+    show_loading_placeholder(inst);
     page_main(inst, cur);
     if (inst->cancel) break;
     std::string next;
@@ -574,6 +577,35 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   }
 }
 
+/* Chromium-style placeholder: as soon as a navigation starts, drop the old
+ * document and fill the frame with flat grey. The page then paints over it as
+ * soon as its first layout is ready (and keeps updating as assets arrive). */
+static void show_loading_placeholder(Instance* inst) {
+  int vw = inst->vw, vh = inst->vh;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    if (inst->root_box) {
+      free_box_tree(inst->root_box);
+      inst->root_box = nullptr;
+    }
+    inst->page_h = vh;
+    inst->scroll_y = 0;
+  }
+  if (vw <= 0 || vh <= 0) return;
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  Surface& s = inst->latest;
+  if (!s.pix || s.w != vw || s.h != vh) {
+    s.free_pix();
+    s.alloc(vw, vh);
+  }
+  if (!s.pix) return;
+  const uint32_t bg = 0xFF202124u; /* BGRA: neutral dark grey */
+  for (int y = 0; y < s.h; y++) {
+    uint32_t* row = s.row32(y);
+    for (int x = 0; x < s.w; x++) row[x] = bg;
+  }
+}
+
 static void navigate_begin(Instance* inst, const std::function<void()>& start) {
   /* Runs on a throwaway thread: signal the old page to exit, join it, then
    * start the new page thread. The CALLING (UI) thread never blocks, joining
@@ -585,6 +617,7 @@ static void navigate_begin(Instance* inst, const std::function<void()>& start) {
     inst->cancel = false;
     inst->dirty = false;
     inst->loading = 0;
+    show_loading_placeholder(inst);
     start();
     inst->nav_busy = false;
   }).detach();

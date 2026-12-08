@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cmath>
 #include <cstring>
 #include <unistd.h>
 #include <string>
@@ -72,6 +73,8 @@ struct BrowserUI {
   bool addr_focused = true;
   size_t caret = 0;
   size_t sel_a = 0, sel_b = 0; /* byte offsets; selection active when a != b */
+  bool addr_dragging = false;
+  size_t addr_anchor = 0;
   std::string clip;            /* text we own on the CLIPBOARD selection */
   bool paste_pending = false;
   square_instance* inst = nullptr;
@@ -127,6 +130,47 @@ static void ui_render_frame(BrowserUI& ui) {
   }
 }
 
+/* X position (client coords) -> byte offset in the address text. Mirrors the
+ * layout used by ui_draw_toolbar so click/drag hit-testing is pixel-accurate. */
+static size_t addr_index_from_x(BrowserUI& ui, int px) {
+  if (ui.address.empty()) return 0;
+  int ax = ADDR_X, aw = ui.win_w - ax - 12;
+  int tx = ax + 34;
+  int tclip_w = ax + aw - tx - 8;
+  int tw = ui.font_struct
+               ? XTextWidth(ui.font_struct, ui.address.c_str(), (int)ui.address.size())
+               : (int)ui.address.size() * 6;
+  int x = tx;
+  if (tw > tclip_w) x = tx + tclip_w - tw; /* long URLs scroll to show the tail */
+  int best = 0, bestd = 0x7fffffff;
+  for (size_t i = 0; i <= ui.address.size(); i++) {
+    int w = ui.font_struct
+                ? XTextWidth(ui.font_struct, ui.address.c_str(), (int)i)
+                : (int)i * 6;
+    int d = x + w - px;
+    if (d < 0) d = -d;
+    if (d < bestd) { bestd = d; best = (int)i; }
+  }
+  return (size_t)best;
+}
+
+static void draw_tab_spinner(BrowserUI& ui, int cx, int cy, int r, unsigned phase) {
+  const double kPi = 3.14159265358979323846;
+  const int segs = 8;
+  for (int i = 0; i < segs; i++) {
+    double a = ((double)(phase + i * (360 / segs))) * kPi / 180.0;
+    int x0 = cx + (int)(std::cos(a) * (r * 0.40));
+    int y0 = cy + (int)(std::sin(a) * (r * 0.40));
+    int x1 = cx + (int)(std::cos(a) * r);
+    int y1 = cy + (int)(std::sin(a) * r);
+    int shade = 0x45 + ((i + (int)(phase / 45)) % segs) * 0x14;
+    if (shade > 0xe6) shade = 0xe6;
+    XSetForeground(ui.dpy, ui.gc, ((unsigned long)shade << 16) |
+                                      ((unsigned long)shade << 8) | (unsigned long)shade);
+    XDrawLine(ui.dpy, ui.win, ui.gc, x0, y0, x1, y1);
+  }
+}
+
 static void ui_draw_tabs(BrowserUI& ui) {
   Display* dpy = ui.dpy;
   Window w = ui.win;
@@ -139,19 +183,24 @@ static void ui_draw_tabs(BrowserUI& ui) {
       XFillArc(dpy, w, ui.gc, x, TAB_Y, TAB_H, TAB_H, 0, 360 * 64);
       XFillArc(dpy, w, ui.gc, x + TAB_W - TAB_H, TAB_Y, TAB_H, TAB_H, 0, 360 * 64);
     }
+    int st = square_get_state(ui.tabs[i].inst);
+    bool loading = st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR;
+    int title_x = x + 10;
+    if (loading) {
+      draw_tab_spinner(ui, x + 17, TAB_Y + TAB_H / 2, 7,
+                       (unsigned)((clock() / (CLOCKS_PER_SEC / 25)) % 360));
+      title_x = x + 28;
+    }
     XSetForeground(dpy, ui.gc, act ? 0xe6edf3 : 0x9aa8b4);
     if (ui.font) XSetFont(dpy, ui.gc, ui.font);
     const std::string& ti = ui.tabs[i].title;
-    int tw = ui.font_struct
-                 ? XTextWidth(ui.font_struct, ti.c_str(), (int)ti.size())
-                 : (int)ti.size() * 6;
-    int maxw = TAB_W - 40;
-    XRectangle clip = {(short)(x + 10), (short)TAB_Y, (unsigned short)maxw,
+    int maxw = x + TAB_W - 24 - title_x;
+    if (maxw < 0) maxw = 0;
+    XRectangle clip = {(short)title_x, (short)TAB_Y, (unsigned short)maxw,
                        (unsigned short)TAB_H};
     XSetClipRectangles(dpy, ui.gc, 0, 0, &clip, 1, Unsorted);
-    XDrawString(dpy, w, ui.gc, x + 10, TAB_Y + TAB_H / 2 + 5, ti.c_str(), (int)ti.size());
+    XDrawString(dpy, w, ui.gc, title_x, TAB_Y + TAB_H / 2 + 5, ti.c_str(), (int)ti.size());
     XSetClipMask(dpy, ui.gc, None);
-    (void)tw;
     /* close mark */
     int cx = x + TAB_W - 14, cy = TAB_Y + TAB_H / 2;
     XSetForeground(dpy, ui.gc, 0x8a96a2);
@@ -434,7 +483,12 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
           }
         }
       } else if (ev.type == MotionNotify) {
-        if (ui.drag_sb) {
+        if (ui.addr_dragging) {
+          size_t idx = addr_index_from_x(ui, ev.xmotion.x);
+          ui.sel_a = ui.addr_anchor;
+          ui.sel_b = idx;
+          ui.caret = idx;
+        } else if (ui.drag_sb) {
           square_scrollbar_drag(ui.cur_inst(), ev.xmotion.y - TOOLBAR_H);
         } else if (ev.xmotion.y >= TOOLBAR_H) {
           /* hover styles + JS mousemove tracking (page coords below toolbar) */
@@ -443,6 +497,10 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         }
       } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
         ui.drag_sb = false;
+        if (ui.addr_dragging) {
+          ui.addr_dragging = false;
+          if (ui.sel_a == ui.sel_b) addr_clear_sel(ui);
+        }
       } else if (ev.type == ButtonPress) {
         if (ev.xbutton.y < TOOLBAR_H) {
           int mx = ev.xbutton.x, my = ev.xbutton.y;
@@ -476,9 +534,16 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
             } else if (mx >= 34 && mx <= 52) {
               square_load_url(ui.cur_inst(), ui.cur().url.c_str());
             } else {
-              bool in_field = mx >= ADDR_X && mx < ui.win_w - 12;
+              bool in_field = mx >= ADDR_X && mx < ui.win_w - 12 &&
+                              my >= ADDR_Y && my < ADDR_Y + ADDR_H;
               ui.addr_focused = in_field;
-              if (in_field) addr_caret_end(ui);
+              if (in_field) {
+                size_t idx = addr_index_from_x(ui, mx);
+                ui.caret = idx;
+                addr_clear_sel(ui);
+                ui.addr_anchor = idx;
+                ui.addr_dragging = true;
+              }
             }
             }
         } else if (ev.xbutton.button == Button1 &&
@@ -543,9 +608,11 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
     /* periodic repaint while loading / on state change; also drives caret blink */
     double now = (double)clock() / CLOCKS_PER_SEC;
     bool changed = false;
+    bool any_loading = false;
     for (size_t i = 0; i < ui.tabs.size(); i++) {
       Tab& t = ui.tabs[i];
       int st = square_get_state(t.inst);
+      if (st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR) any_loading = true;
       if (st == t.last_state) continue;
       t.last_state = st;
       changed = true;
@@ -565,7 +632,8 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         }
       }
     }
-    if (changed || now - ui.last_repaint > 0.15 || square_get_state(ui.cur_inst()) == SQ_STATE_READY) {
+    if (changed || (now - ui.last_repaint > (any_loading ? 0.05 : 0.15)) ||
+        square_get_state(ui.cur_inst()) == SQ_STATE_READY) {
       ui_render_frame(ui);
       ui_draw_toolbar(ui);
       XFlush(dpy);

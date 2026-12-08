@@ -14,8 +14,212 @@
 #include <string>
 #include <thread>
 #include <chrono>
+#include <ctime>
+#include <mutex>
+
+#ifdef _WIN32
+#  include <io.h>
+#  include <fcntl.h>
+#else
+#  include <unistd.h>
+#endif
 
 typedef void (*square_log_fn_t)(void*, int, const char*);
+
+/* ===================== CMD -> logs.txt tee =====================
+ * Redirect stdout/stderr through a pipe, mirror every line back to the
+ * real console and append it (timestamped) to logs.txt next to the exe.
+ * logs.txt is truncated on each launch. */
+namespace {
+
+FILE* g_log_file = nullptr;
+std::mutex g_log_mtx;
+std::thread g_log_thread;
+bool g_log_started = false;
+
+#ifdef _WIN32
+HANDLE g_con_out = INVALID_HANDLE_VALUE;
+HANDLE g_pipe_read = INVALID_HANDLE_VALUE;
+int g_pipe_write_fd = -1;
+#else
+int g_con_out = -1;
+int g_pipe_read = -1;
+#endif
+
+static std::string exe_dir() {
+#ifdef _WIN32
+  wchar_t buf[MAX_PATH];
+  DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return std::string();
+  std::wstring w(buf, n);
+  size_t slash = w.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return std::string();
+  w.resize(slash);
+  int len = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(),
+                                nullptr, 0, nullptr, nullptr);
+  if (len <= 0) return std::string();
+  std::string out((size_t)len, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(),
+                      &out[0], len, nullptr, nullptr);
+  return out;
+#else
+  char buf[4096];
+  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return std::string();
+  buf[n] = '\0';
+  std::string p(buf);
+  size_t slash = p.find_last_of('/');
+  if (slash == std::string::npos) return std::string();
+  return p.substr(0, slash);
+#endif
+}
+
+/* One complete line (without newline): timestamp it for the file, mirror raw to console. */
+static void log_emit(const char* line, size_t len) {
+  std::time_t t = std::time(nullptr);
+  std::tm tmv{};
+  if (std::tm* tp = std::localtime(&t)) tmv = *tp;
+  long ms = (long)(std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::system_clock::now().time_since_epoch())
+                       .count() % 1000);
+  char ts[64];
+  int tl = snprintf(ts, sizeof(ts), "[%04d-%02d-%02d %02d:%02d:%02d.%03ld] ",
+                    tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                    tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
+
+  std::lock_guard<std::mutex> lk(g_log_mtx);
+  if (g_log_file) {
+    fwrite(ts, 1, (size_t)tl, g_log_file);
+    fwrite(line, 1, len, g_log_file);
+#ifdef _WIN32
+    fwrite("\r\n", 1, 2, g_log_file);
+#else
+    fputc('\n', g_log_file);
+#endif
+    fflush(g_log_file);
+  }
+#ifdef _WIN32
+  if (g_con_out != INVALID_HANDLE_VALUE) {
+    DWORD w;
+    WriteFile(g_con_out, line, (DWORD)len, &w, nullptr);
+    WriteFile(g_con_out, "\r\n", 2, &w, nullptr);
+  }
+#else
+  if (g_con_out >= 0) {
+    if (len) { ssize_t w = write(g_con_out, line, len); (void)w; }
+    ssize_t w = write(g_con_out, "\n", 1); (void)w;
+  }
+#endif
+}
+
+static void log_reader() {
+  char chunk[4096];
+  std::string line;
+  for (;;) {
+#ifdef _WIN32
+    DWORD got = 0;
+    if (!ReadFile(g_pipe_read, chunk, sizeof(chunk), &got, nullptr) || got == 0) break;
+    int n = (int)got;
+#else
+    ssize_t got = read(g_pipe_read, chunk, sizeof(chunk));
+    if (got <= 0) break;
+    int n = (int)got;
+#endif
+    for (int i = 0; i < n; i++) {
+      char c = chunk[i];
+      if (c == '\n') {
+        log_emit(line.data(), line.size());
+        line.clear();
+      } else if (c != '\r') {
+        line.push_back(c);
+        if (line.size() >= 65536) { log_emit(line.data(), line.size()); line.clear(); }
+      }
+    }
+  }
+  if (!line.empty()) log_emit(line.data(), line.size());
+}
+
+/* Clear logs.txt and start mirroring the console into it. */
+static void log_init() {
+  if (g_log_started) return;
+
+  std::string dir = exe_dir();
+#ifdef _WIN32
+  std::string path = dir.empty() ? std::string("logs.txt") : dir + "\\logs.txt";
+#else
+  std::string path = dir.empty() ? std::string("logs.txt") : dir + "/logs.txt";
+#endif
+
+  g_log_file = fopen(path.c_str(), "wb"); /* truncate on every launch */
+  if (!g_log_file && dir != "") g_log_file = fopen("logs.txt", "wb");
+#ifdef _WIN32
+  g_con_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (g_con_out == nullptr) g_con_out = INVALID_HANDLE_VALUE;
+
+  HANDLE rd = INVALID_HANDLE_VALUE, wr = INVALID_HANDLE_VALUE;
+  SECURITY_ATTRIBUTES sa;
+  sa.nLength = sizeof(sa);
+  sa.lpSecurityDescriptor = nullptr;
+  sa.bInheritHandle = TRUE;
+  if (!CreatePipe(&rd, &wr, &sa, 0)) {
+    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+    return;
+  }
+  SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+  g_pipe_read = rd;
+
+  int fd = _open_osfhandle((intptr_t)wr, _O_WRONLY | _O_TEXT);
+  if (fd < 0) {
+    CloseHandle(rd);
+    CloseHandle(wr);
+    g_pipe_read = INVALID_HANDLE_VALUE;
+    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+    return;
+  }
+  _dup2(fd, _fileno(stdout));
+  _dup2(fd, _fileno(stderr));
+  g_pipe_write_fd = fd; /* keep the write handle alive */
+  SetStdHandle(STD_OUTPUT_HANDLE, wr);
+  SetStdHandle(STD_ERROR_HANDLE, wr);
+#else
+  g_con_out = dup(1);
+
+  int fds[2];
+  if (pipe(fds) != 0) {
+    if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+    return;
+  }
+  g_pipe_read = fds[0];
+  dup2(fds[1], 1);
+  dup2(fds[1], 2);
+  close(fds[1]);
+#endif
+
+  g_log_started = true;
+  g_log_thread = std::thread(log_reader);
+}
+
+/* Flush pending output, close the pipe, and let the reader drain it. */
+static void log_shutdown() {
+  if (!g_log_started) return;
+  fflush(stdout);
+  fflush(stderr);
+  /* Close the CRT streams first so process exit does not touch the pipe fds. */
+  fclose(stdout);
+  fclose(stderr);
+#ifdef _WIN32
+  if (g_pipe_write_fd >= 0) {
+    _close(g_pipe_write_fd);
+    g_pipe_write_fd = -1;
+  }
+#endif
+  if (g_log_thread.joinable()) g_log_thread.join();
+  if (g_log_file) { fclose(g_log_file); g_log_file = nullptr; }
+  g_log_started = false;
+}
+
+} /* namespace */
+
 
 #ifdef __linux__
 int run_x11(square_instance* inst, const std::string& url, int vw, int vh);
@@ -80,6 +284,7 @@ int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
 
 /* ============================ main ============================ */
 int main(int argc, char** argv) {
+  log_init();
   std::string url = "https://example.com/";
   int vw = 1280, vh = 800;
   bool headless = false;
@@ -127,12 +332,23 @@ int main(int argc, char** argv) {
   printf("Square Browser 1.0 — engine threads: %d\n", square_get_thread_count(inst));
 
 #ifdef _WIN32
-  if (!headless) return run_win32(inst, url, vw, vh);
+  if (!headless) {
+    int rc = run_win32(inst, url, vw, vh);
+    square_destroy(inst);
+    log_shutdown();
+    return rc;
+  }
 #elif defined(__linux__)
-  if (!headless && getenv("DISPLAY")) return run_x11(inst, url, vw, vh);
+  if (!headless && getenv("DISPLAY")) {
+    int rc = run_x11(inst, url, vw, vh);
+    square_destroy(inst);
+    log_shutdown();
+    return rc;
+  }
 #endif
   int rc = run_headless(inst, url, vw, vh, out, full_page);
   square_destroy(inst);
+  log_shutdown();
   return rc;
 }
 

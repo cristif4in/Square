@@ -823,7 +823,7 @@ static float font_shape_uncached(void* font, const char* utf8, float letter_spac
 
 /* glyph bitmap cache */
 struct GlyphBitmap {
-  int w, h, xoff, yoff;
+  int w = 0, h = 0, xoff = 0, yoff = 0;
   std::vector<uint8_t> cov;
 };
 static std::mutex g_glyph_mtx;
@@ -842,7 +842,7 @@ static GlyphBitmap* glyph_bitmap(FontEntry* fe, uint32_t gi) {
   float shear = fe->italic ? 0.25f : 0;
   unsigned char* bmp = stbtt_GetGlyphBitmap(&fe->info, 0, fe->scale, (int)gi, &gb.w, &gb.h, &gb.xoff, &gb.yoff);
   if (!bmp) {
-    gb.w = gb.h = 0;
+    gb.w = gb.h = gb.xoff = gb.yoff = 0;
   } else {
     gb.cov.assign(bmp, bmp + (size_t)gb.w * gb.h);
     stbtt_FreeBitmap(bmp, nullptr);

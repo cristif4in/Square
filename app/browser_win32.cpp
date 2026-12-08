@@ -15,6 +15,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -186,24 +187,31 @@ static std::wstring utf8_to_wide(const std::string& s) {
   MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
   return w;
 }
-/* map a viewport x coordinate to a UTF-8 byte offset in the address text */
+/* map a viewport x coordinate to a UTF-8 byte offset in the address text.
+ * Uses GetTextExtentExPointW so the character boundaries match exactly what
+ * ExtTextOutW renders (including kerning / complex-script clusters). */
 static size_t addr_index_from_x(HWND hwnd, int px) {
+  if (g_ui.address.empty()) return 0;
   HDC dc = GetDC(hwnd);
   HGDIOBJ oldf = SelectObject(dc, g_ui.font);
   RECT field = addr_rect(hwnd);
   int tx = field.left + 34;
   std::wstring wt = utf8_to_wide(g_ui.address);
   int len = (int)wt.size();
+  std::vector<int> dx((size_t)len + 1, 0);
   SIZE full;
-  GetTextExtentPoint32W(dc, wt.c_str(), len, &full);
+  full.cx = full.cy = 0;
+  if (len > 0) {
+    GetTextExtentExPointW(dc, wt.c_str(), len, 0x7fffffff, nullptr, dx.data(), &full);
+    dx[len] = full.cx;
+  }
   int avail = field.right - 10 - tx;
   int x = tx;
   if (full.cx > avail) x = field.right - 10 - full.cx;
+  int rel = px - x;
   int best = 0, bestd = 0x7fffffff;
   for (int i = 0; i <= len; i++) {
-    SIZE s;
-    GetTextExtentPoint32W(dc, wt.c_str(), i, &s);
-    int d = x + s.cx - px;
+    int d = rel - dx[i];
     if (d < 0) d = -d;
     if (d < bestd) { bestd = d; best = i; }
   }
@@ -573,7 +581,12 @@ static void ui_draw_address(HDC dc) {
   int len = (int)wcslen(wtext);
   SetTextColor(dc, RGB(0xe6, 0xed, 0xf3));
   SIZE sz;
-  GetTextExtentPoint32W(dc, wtext, len, &sz);
+  sz.cx = sz.cy = 0;
+  std::vector<int> dx((size_t)len + 1, 0);
+  if (len > 0) {
+    GetTextExtentExPointW(dc, wtext, len, 0x7fffffff, nullptr, dx.data(), &sz);
+    dx[len] = sz.cx;
+  }
   int avail = inner.right - tx;
   int x = tx;
   if (sz.cx > avail) x = inner.right - sz.cx; /* keep the tail (caret end) visible */
@@ -585,27 +598,56 @@ static void ui_draw_address(HDC dc) {
   if (has_sel) {
     int w0 = MultiByteToWideChar(CP_UTF8, 0, g_ui.address.c_str(), (int)sa, nullptr, 0);
     int w1 = MultiByteToWideChar(CP_UTF8, 0, g_ui.address.c_str(), (int)sb, nullptr, 0);
-    SIZE s0, s1;
-    GetTextExtentPoint32W(dc, wtext, w0, &s0);
-    GetTextExtentPoint32W(dc, wtext, w1, &s1);
-    sx0 = x + s0.cx;
-    sx1 = x + s1.cx;
+    if (w0 < 0) w0 = 0;
+    if (w1 < 0) w1 = 0;
+    if (w0 > len) w0 = len;
+    if (w1 > len) w1 = len;
+    sx0 = x + dx[w0];
+    sx1 = x + dx[w1];
     RECT selr = {std::max(sx0, tx), field.top + 4, std::min(sx1, (int)inner.right),
                  field.bottom - 4};
     if (selr.right > selr.left) FillRect(dc, &selr, CreateSolidBrush(RGB(0x2b, 0x5c, 0xa8)));
   }
 
   RECT clip = {tx, field.top + 2, field.right - 8, field.bottom - 2};
-  ExtTextOutW(dc, x, ty, ETO_CLIPPED, &clip, wtext, len, nullptr);
+  std::vector<int> adv((size_t)len, 0);
+  for (int i = 0; i < len; i++) adv[(size_t)i] = dx[i + 1] - dx[i];
+  ExtTextOutW(dc, x, ty, ETO_CLIPPED, &clip, wtext, len, adv.empty() ? nullptr : adv.data());
 
   if (focused && !has_sel && (GetTickCount() / 530) % 2 == 0) {
     int widx = MultiByteToWideChar(CP_UTF8, 0, g_ui.address.c_str(), (int)g_ui.caret, nullptr, 0);
-    SIZE sw;
-    GetTextExtentPoint32W(dc, wtext, widx, &sw);
-    int cx = x + sw.cx + 1;
+    if (widx < 0) widx = 0;
+    if (widx > len) widx = len;
+    int cx = x + dx[widx] + 1;
     if (cx > inner.right) cx = inner.right;
     RECT caret = {cx, field.top + 7, cx + 2, field.bottom - 7};
     FillRect(dc, &caret, CreateSolidBrush(RGB(0xe6, 0xed, 0xf3)));
+  }
+}
+
+static bool tab_is_loading(square_instance* inst) {
+  int st = square_get_state(inst);
+  return st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR;
+}
+
+/* rotating dotted spinner shown in front of a tab title while it loads */
+static void draw_tab_spinner(HDC dc, int cx, int cy, int r, unsigned phase) {
+  const double kPi = 3.14159265358979323846;
+  const int segs = 8;
+  for (int i = 0; i < segs; i++) {
+    double a = ((double)(phase + i * (360 / segs))) * kPi / 180.0;
+    int x0 = cx + (int)(std::cos(a) * (r * 0.40));
+    int y0 = cy + (int)(std::sin(a) * (r * 0.40));
+    int x1 = cx + (int)(std::cos(a) * r);
+    int y1 = cy + (int)(std::sin(a) * r);
+    int shade = 0x45 + ((i + (int)(phase / 45)) % segs) * 0x14;
+    if (shade > 0xe6) shade = 0xe6;
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(shade, shade, shade));
+    HGDIOBJ op = SelectObject(dc, pen);
+    MoveToEx(dc, x0, y0, nullptr);
+    LineTo(dc, x1, y1);
+    SelectObject(dc, op);
+    DeleteObject(pen);
   }
 }
 
@@ -620,8 +662,15 @@ static void ui_draw_tabs(HDC dc) {
       FillRgn(dc, rgn, CreateSolidBrush(RGB(0x1e, 0x2a, 0x38)));
       DeleteObject(rgn);
     }
+    bool loading = tab_is_loading(g_ui.tabs[i].inst);
+    int title_left = r.left + 10;
+    if (loading) {
+      draw_tab_spinner(dc, r.left + 17, (r.top + r.bottom) / 2, 7,
+                       (unsigned)((GetTickCount() / 40) % 360));
+      title_left = r.left + 28;
+    }
     SetTextColor(dc, act ? RGB(0xe6, 0xed, 0xf3) : RGB(0x9a, 0xa8, 0xb4));
-    RECT tr = {r.left + 10, r.top, r.right - 24, r.bottom};
+    RECT tr = {title_left, r.top, r.right - 24, r.bottom};
     static wchar_t wt[512];
     MultiByteToWideChar(CP_UTF8, 0, g_ui.tabs[i].title.c_str(), -1, wt, 512);
     DrawTextW(dc, wt, -1, &tr, DT_SINGLELINE | DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
