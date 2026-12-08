@@ -147,8 +147,14 @@ static void flatten_element(Node* el, const ComputedStyle* cs, std::vector<Inlin
     }
     if (ccs->position == P_ABSOLUTE || ccs->position == P_FIXED) continue;
     if (is_blocky(ccs->display)) {
-      /* block child inside inline flow: approximate as its inline content */
-      flatten_element(c, ccs, items, lc, prehere);
+      /* block child inside inline flow: the inline box is split around it in
+       * CSS. Approximate the split block as an atomic inline item so it keeps
+       * its own box (size/background) and occupies a line of its own when it
+       * does not fit, instead of dissolving into the surrounding text. */
+      InlineItem rep;
+      rep.kind = InlineItem::I_REPLACED;
+      rep.node = c;
+      items->push_back(rep);
       continue;
     }
     if (is_atomic_inline(ccs->display) || c->tag == "img" || c->tag == "svg" || c->tag == "video" ||
@@ -256,7 +262,10 @@ static float layout_replaced_item(InlineItem* it, LayoutCtx& lc, float avail_w) 
       asc = last.kind == InlineFrag::F_TEXT ? (last.run.y - sub->y) : (last.rect.y - sub->y + last.ascent);
     } else if (!sub->kids.empty()) {
       Box* last = sub->kids.back();
-      asc = last->y - sub->y + last->last_line_baseline;
+      /* last_line_baseline is already an absolute coordinate (anon->y +
+       * line offset), so it must not have last->y added on top of it. */
+      asc = last->last_line_baseline > 0 ? last->last_line_baseline - sub->y
+                                         : last->y - sub->y + last->h;
     } else {
       void* f = font_for(cs);
       asc = f ? font_ascent(f) : cs->font_size * 0.8f;
@@ -268,6 +277,8 @@ static float layout_replaced_item(InlineItem* it, LayoutCtx& lc, float avail_w) 
   }
   it->h = h;
   it->adv = w;
+  it->va = cs->vert_align;
+  it->va_len = (cs->vert_align == VA_LEN) ? res_l(cs->vert_len, 0, cs->font_size, lc) : 0;
   return w;
 }
 
@@ -377,6 +388,10 @@ static void emit_line(Box* container, std::vector<InlineItem>& seq, size_t start
         f.rect = {x, ry, bw, bh};
         f.ascent = it->baseline;
         f.descent = bh - it->baseline;
+        /* the sub-box was laid out at the origin; move it to its position on
+         * the line so painting it through the fragment (inline-block) draws
+         * in the right place */
+        if (it->box) offset_box_recursive(it->box, x, ry);
         container->frags.push_back(f);
         x += bw;
         break;

@@ -238,6 +238,17 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
         continue;
       }
       const std::string* src = n->attr("src");
+      /* non-replaced atomic inline (inline-block): paint its box subtree.
+       * Fragment rects are authoritative (ancestor offsets move them but not
+       * the boxes), so translate the subtree onto the rect, paint, restore. */
+      if (f.box && n && n->tag != "img" && n->tag != "video" && n->tag != "canvas" &&
+          n->tag != "iframe" && n->tag != "embed" && n->tag != "object") {
+        float dx = r.x - f.box->x, dy = r.y - f.box->y;
+        offset_box_recursive(f.box, dx, dy);
+        paint_box(f.box, ctx);
+        offset_box_recursive(f.box, -dx, -dy);
+        continue;
+      }
       ImageInfo ii = src && ctx.lc->images ? ctx.lc->images->find(*src) : ImageInfo{};
       engine_log(1, "[paint-img] src=%.50s decoded=%d id=%d rect=%.0f,%.0f %.0fx%.0f",
                  src ? src->c_str() : "", (int)ii.decoded, ii.gfx_id, r.x, r.y, r.w, r.h);

@@ -735,6 +735,11 @@ class SQDocument extends SQNode {
   set cookie(v) { if (globalThis.__sq_cookie_set) globalThis.__sq_cookie_set(String(v)); }
   get documentURI() { return globalThis.location.href; }
   get baseURI() { return globalThis.location.href; }
+  get referrer() { return globalThis.__sq_referrer || ''; }
+  /* minimal CSSOM list: the viewport-units polyfill on fast.com walks
+   * document.styleSheets, so expose an empty list (the engine handles vh/vw
+   * natively and the polyfill then has nothing to patch). */
+  get styleSheets() { return this._sheets || (this._sheets = []); }
   createElement(tag) {
     const el = wrap(C.createElement(String(tag)));
     try { if (globalThis.customElements) globalThis.customElements.upgrade(el); } catch (e) {}
@@ -1458,6 +1463,7 @@ globalThis.performance = {
   getEntries(){ return []; },
   getEntriesByType(){ return []; },
   getEntriesByName(){ return []; },
+  clearMarks(){}, clearMeasures(){}, clearResourceTimings(){},
   timing: { navigationStart: 0, loadEventEnd: 0, domContentLoadedEventEnd: 0, fetchStart: 0, responseEnd: 0 },
   navigation: { type: 0, redirectCount: 0 }
 };
@@ -1472,6 +1478,16 @@ globalThis.innerWidth = globalThis.__sq_vw;
 globalThis.innerHeight = globalThis.__sq_vh;
 globalThis.outerWidth = globalThis.__sq_vw;
 globalThis.outerHeight = globalThis.__sq_vh;
+globalThis.screen = {
+  width: globalThis.__sq_vw, height: globalThis.__sq_vh,
+  availWidth: globalThis.__sq_vw, availHeight: globalThis.__sq_vh,
+  colorDepth: 24, pixelDepth: 24,
+  orientation: { type: 'landscape-primary', angle: 0 },
+};
+globalThis.screenX = 0;
+globalThis.screenY = 0;
+globalThis.screenLeft = 0;
+globalThis.screenTop = 0;
 globalThis.devicePixelRatio = 1;
 globalThis.scrollTo = () => {};
 globalThis.scrollBy = () => {};

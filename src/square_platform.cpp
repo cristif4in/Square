@@ -881,12 +881,28 @@ void page_main(Instance* inst, std::string url) {
   {
     std::atomic<int> ff_pending{0};
     for (auto& ff : inst->doc->sheet.fontfaces) {
-      for (auto& s : ff.srcs) {
-        if (s.url.empty()) continue;
+      /* stb_truetype reads ttf/otf only. Rank the source list instead of
+       * taking the first entry: fast.com lists eot first and ttf third, so a
+       * naive pick downloads something that can never be registered. */
+      auto rank = [](const FontFaceSrc& s) -> int {
         std::string lf = s.format.empty() ? s.url : s.format;
         for (auto& c : lf) c = (char)tolower((unsigned char)c);
-        /* stb_truetype reads ttf/otf only; skip woff/woff2 sources */
-        if (lf.find("woff") != std::string::npos) continue;
+        if (lf.empty() || lf.find("woff") != std::string::npos) return -1; /* unreadable */
+        if (lf.find("ttf") != std::string::npos || lf.find("truetype") != std::string::npos ||
+            lf.find("otf") != std::string::npos || lf.find("opentype") != std::string::npos)
+          return 0; /* best: readable by stb_truetype */
+        return 1;   /* eot / svg / unknown: try only when nothing better exists */
+      };
+      FontFaceSrc* best = nullptr;
+      int best_rank = 99;
+      for (auto& s : ff.srcs) {
+        if (s.url.empty()) continue;
+        int r = rank(s);
+        if (r >= 0 && r < best_rank) { best_rank = r; best = &s; }
+      }
+      if (!best) continue;
+      {
+        auto& s = *best;
         std::string url =
             s.url.rfind("data:", 0) == 0 ? s.url : url_resolve(inst->final_url, s.url);
         std::string fam = ff.family;
@@ -904,7 +920,6 @@ void page_main(Instance* inst, std::string url) {
           }
           ff_pending--;
         });
-        break; /* first usable source per rule */
       }
     }
     /* wait so the first layout picks up the web fonts */

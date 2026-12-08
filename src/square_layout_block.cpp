@@ -53,6 +53,11 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
   float y0 = b->y + b->pad_t + b->bor_t;
   float first_margin = 0;
   bool first_done = false;
+  /* Boxes that establish a block formatting context contain their children's
+   * margins: the first child's top margin must not collapse out of them.
+   * (inline-block/inline-table, floats, absolutely positioned boxes) */
+  bool bfc_root = cs && (is_atomic_inline(cs->display) || cs->css_float != 0 ||
+                         cs->position == P_ABSOLUTE || cs->position == P_FIXED);
 
   std::vector<Node*> inline_group;
   struct FloatBox {
@@ -138,7 +143,11 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
       inline_group.push_back(c);
       continue;
     }
-    bool atomic_non_media = is_atomic_inline(ccs->display) && c->tag != "img" && c->tag != "svg" &&
+    /* inline-block flows as an atomic inline item (its box subtree is laid out
+     * by layout_replaced_item and painted through the fragment). inline-flex and
+     * inline-grid stay on the block path below, which their layout relies on. */
+    bool atomic_non_media = is_atomic_inline(ccs->display) && ccs->display != D_INLINE_BLOCK &&
+                            c->tag != "img" && c->tag != "svg" &&
                             c->tag != "video" && c->tag != "canvas" && c->tag != "iframe";
     if (ccs->css_float == 1 || ccs->css_float == 2) {
       flush_inline_group();
@@ -206,9 +215,9 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
     }
     bool leaf_control = c->tag == "input" || c->tag == "textarea" || c->tag == "select";
     if ((is_blocky(ccs->display) || atomic_non_media) && !leaf_control) {
-      /* inline-flex/-block/-grid containers in block flow are laid out as
-       * block boxes: the inline replaced-item path corrupts the heap when
-       * they have element children (e.g. a ticker track with spans).
+      /* inline-flex/-grid containers in block flow are laid out as block
+       * boxes: the inline replaced-item path does not lay them out correctly
+       * when they have element children (e.g. a ticker track with spans).
        * Leaf form controls (input/textarea/select) stay inline: they have no
        * element children and must flow with text. */
       flush_inline_group();
@@ -265,14 +274,14 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
       }
 
       float top_gap = std::max(prev_margin, mt);
-      if (!first_done) first_margin = top_gap;
+      if (!first_done && !bfc_root) first_margin = top_gap;
 
       cb->w = declared_w;
       cb->cw = declared_w - cb->pad_l - cb->pad_r - cb->bor_l - cb->bor_r;
       cb->cw = std::max(0.f, cb->cw);
       cb->x = band_x + ml;
-      cb->y = y0 + cur_y + (first_done ? top_gap : 0);
-      if (!first_done) cb->y = y0;
+      cb->y = y0 + cur_y + (first_done || bfc_root ? top_gap : 0);
+      if (!first_done && !bfc_root) cb->y = y0;
       float ch = layout_element(cb, c, lc);
       float total_h = ch;
       float hbasis = b->ch_definite > 0 ? b->ch_definite : (float)lc.vh;
@@ -297,7 +306,7 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
         if (dx != 0 || dy != 0) offset_box_recursive(cb, dx, dy);
       }
 
-      if (first_done) cur_y += top_gap + total_h + mb;
+      if (first_done || bfc_root) cur_y += top_gap + total_h + mb;
       else {
         cur_y += total_h + mb;
         first_done = true;
@@ -843,8 +852,9 @@ static void layout_out_of_flow_one(Box* b, Node* node, ComputedStyle* ccs, Layou
       y = res_l(ccs->top, (float)lc.vh, em, lc);
       if (!has_top && has_bottom) y = lc.vh - cb->h - res_l(ccs->bottom, (float)lc.vh, em, lc);
     }
-    cb->x = x;
-    cb->y = y;
+    /* the box was laid out at the origin; move the whole subtree to its
+     * final position (cb->x/y are still 0 here, so this assigns them too) */
+    offset_box_recursive(cb, x, y);
   }
 }
 
