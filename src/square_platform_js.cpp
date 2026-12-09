@@ -417,15 +417,17 @@ class SQNode {
   get innerHTML() { return C.getHtml(this._ptr); }
   set innerHTML(v) { C.setHtml(this._ptr, String(v)); }
   get id() { return C.attr(this._ptr, 'id') || ''; }
-  /* common URL attributes as properties (null when absent), so code like
-   * `el.href || el.getAttribute('data-href')` behaves as on other engines */
+  /* common URL attributes as properties. Browsers return "" (never null) for
+   * a present element with no attribute, so code like `el.src.substring(5)`
+   * in Google's bootstrap cannot crash. Undefined is kept only for tags that
+   * do not have the property at all. */
   get href() { return this._is_tag('a') || this._is_tag('link') || this._is_tag('area')
-                    ? C.attr(this._ptr, 'href') : undefined; }
+                    ? (C.attr(this._ptr, 'href') || '') : undefined; }
   set href(v) { if (v !== undefined) C.setAttr(this._ptr, 'href', String(v)); }
   get src() { return this._is_tag('img') || this._is_tag('script') || this._is_tag('iframe') ||
                     this._is_tag('video') || this._is_tag('audio') || this._is_tag('source') ||
                     this._is_tag('embed') || this._is_tag('track')
-                    ? C.attr(this._ptr, 'src') : undefined; }
+                    ? (C.attr(this._ptr, 'src') || '') : undefined; }
   set src(v) { if (v !== undefined) C.setAttr(this._ptr, 'src', String(v)); }
   _is_tag(t) { return this.nodeType === 1 && String(this.tagName || '').toLowerCase() === t; }
   /* shadow tree: JS-side fragment attached to the element; contents are
@@ -727,6 +729,13 @@ class SQDocument extends SQNode {
   get documentElement() { return wrap(C.documentElement()); }
   get body() { return wrap(C.bodyElement()); }
   get head() { return wrap(C.headElement()); }
+  /* document.scripts/images/forms/links: HTMLCollection-ish arrays. YouTube's
+   * bootstrap does Array.from(document.scripts); without this it throws
+   * "cannot read property 'Symbol.iterator' of undefined". */
+  get scripts() { return this.getElementsByTagName('script'); }
+  get images() { return this.getElementsByTagName('img'); }
+  get forms() { return this.getElementsByTagName('form'); }
+  get links() { return this.getElementsByTagName('a'); }
   /* standard Document properties apps expect; defaultView in particular is
    * how Closure-style bundles reach window.devicePixelRatio */
   get defaultView() { return globalThis.window; }
@@ -1414,6 +1423,9 @@ function __sqClickDefault(node, ev) {
   if (!ev || ev.defaultPrevented) return;
   const el = ev.target || node;
   if (!el || el._ptr === undefined) return;
+  /* synthetic events may target plain JS objects; only real elements have
+   * getAttribute, and calling it blindly threw an empty TypeError on click */
+  if (typeof el.getAttribute !== 'function') return;
   const tg = String(el.tagName || '').toLowerCase();
   const ty = String(el.getAttribute('type') || '').toLowerCase();
   const isSubmit = (tg === 'button' && (ty === '' || ty === 'submit')) ||
@@ -1569,6 +1581,72 @@ globalThis.visualViewport = {
   offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
   scale: 1, devicePixelRatio: 1,
   addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }
+};
+/* CSS namespace: Google's bootstrap and many libraries touch CSS.escape /
+ * CSS.supports unconditionally. Provide a real implementation rather than
+ * leaving the global undefined. */
+const __sq_css_props = new Set([
+  'display', 'position', 'top', 'right', 'bottom', 'left', 'float', 'clear',
+  'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'border', 'border-radius', 'border-color', 'border-style', 'border-width',
+  'background', 'background-color', 'background-image', 'background-position',
+  'background-size', 'background-repeat', 'color', 'font', 'font-family',
+  'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
+  'text-align', 'text-decoration', 'text-transform', 'white-space',
+  'overflow', 'overflow-x', 'overflow-y', 'visibility', 'opacity', 'z-index',
+  'box-shadow', 'box-sizing', 'transform', 'transform-origin', 'transition',
+  'animation', 'flex', 'flex-direction', 'flex-wrap', 'flex-grow',
+  'flex-shrink', 'flex-basis', 'justify-content', 'align-items',
+  'align-content', 'align-self', 'gap', 'row-gap', 'column-gap', 'grid',
+  'grid-template-columns', 'grid-template-rows', 'grid-area', 'grid-column',
+  'grid-row', 'order', 'content', 'cursor', 'pointer-events', 'user-select',
+  'object-fit', 'object-position', 'filter', 'backdrop-filter', 'clip-path',
+  'aspect-ratio', 'inset', 'outline', 'resize', 'appearance', 'will-change',
+  'contain', 'isolation', 'mix-blend-mode', 'text-overflow', 'word-break',
+  'word-wrap', 'overflow-wrap', 'scroll-behavior', 'touch-action'
+]);
+const CSS = {
+  escape(value) {
+    const s = String(value);
+    let out = '';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s.charCodeAt(i);
+      const c = s.charAt(i);
+      if (ch === 0) { out += '\uFFFD'; continue; }
+      if ((ch >= 1 && ch <= 31) || ch === 127 ||
+          (i === 0 && ch >= 48 && ch <= 57) ||
+          (i === 1 && ch >= 48 && ch <= 57 && s.charCodeAt(0) === 45)) {
+        out += '\\' + ch.toString(16) + ' ';
+        continue;
+      }
+      if (ch >= 128 || c === '-' || c === '_' ||
+          (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        out += c;
+      } else {
+        out += '\\' + c;
+      }
+    }
+    return out;
+  },
+  supports(prop, value) {
+    if (value === undefined) return true; /* condition-text form */
+    const p = String(prop).trim().toLowerCase().replace(/^-[a-z]+-/, '');
+    if (p.startsWith('--')) return true;
+    return __sq_css_props.has(p);
+  },
+  registerProperty(def) { return def; },
+  addPropertyObserver() {},
+};
+globalThis.CSS = CSS;
+globalThis.CSSStyleSheet = globalThis.CSSStyleSheet || class CSSStyleSheet {
+  constructor() { this.cssRules = []; }
+  insertRule(rule) { this.cssRules.push(rule); return this.cssRules.length - 1; }
+  deleteRule() {}
+  replaceSync() {}
+  replace() { return Promise.resolve(this); }
+  get styleSheet() { return this; }
 };
 globalThis.scrollTo = () => {};
 globalThis.scrollBy = () => {};
