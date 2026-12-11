@@ -58,9 +58,10 @@ for f in $WP_SRCS; do
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[5/7] LunaSVG + PlutoVG (vendored SVG renderer, compiled from source)"
+echo "[5/7] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
 PLUTO=$SVG/plutovg
+BROTLI=thirdparty/brotli
 pids=""
 for f in plutovg-blend plutovg-canvas plutovg-font plutovg-matrix plutovg-paint plutovg-path plutovg-rasterize plutovg-surface plutovg-ft-math plutovg-ft-raster plutovg-ft-stroker; do
   $CC -c -O2 $PIC -DPLUTOVG_BUILD -DPLUTOVG_BUILD_STATIC -I$PLUTO/include -I$PLUTO/source -Wno-sign-compare -Wno-unused-function $PLUTO/source/$f.c -o $OUT/pluto_$f.o &
@@ -73,9 +74,15 @@ for f in lunasvg graphics svgelement svggeometryelement svgpaintelement svgparse
   pids="$pids $!"
 done
 for p in $pids; do wait $p || exit $?; done
+pids=""
+for f in $BROTLI/c/dec/bit_reader.c $BROTLI/c/dec/decode.c $BROTLI/c/dec/dec_static_init.c $BROTLI/c/dec/huffman.c $BROTLI/c/dec/prefix.c $BROTLI/c/dec/state.c $BROTLI/c/common/constants.c $BROTLI/c/common/context.c $BROTLI/c/common/dictionary.c $BROTLI/c/common/platform.c $BROTLI/c/common/shared_dictionary.c $BROTLI/c/common/transform.c; do
+  $CC -c -O2 $PIC -I$BROTLI/c/include -Wno-sign-compare -Wno-unused-function $f -o $OUT/brotli_$(basename $f .c).o &
+  pids="$pids $!"
+done
+for p in $pids; do wait $p || exit $?; done
 
 echo "[6/7] Engine modules (C++)"
-CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src"
+CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include"
 if [ "$WINDOWS" = "1" ]; then
   # engine includes <zlib.h> → use the vendored zlib headers
   CXXFLAGS="$CXXFLAGS -I$ZLIB"
@@ -90,7 +97,7 @@ for p in $pids; do wait $p || exit $?; done
 echo "[7/7] Link"
 if [ "$WINDOWS" = "1" ]; then
   $CXX -shared -o $OUT/square.dll \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
@@ -104,7 +111,7 @@ if [ "$WINDOWS" = "1" ]; then
   echo "Done: $OUT/square.dll $OUT/square_browser.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -lz -lssl -lcrypto -lpthread -ldl -lm

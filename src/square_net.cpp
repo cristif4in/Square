@@ -1,6 +1,8 @@
 /* HTTP/1.1 client (keep-alive-less), TLS via OpenSSL (POSIX) or, Schannel (Windows), gzip/zlib/deflate decoding, RFC3986 URL utils, data: URLs, cookies, worker thread pool */
 #include "square_internal.h"
 
+#include <brotli/decode.h>
+
 #include <chrono>
 #include <condition_variable>
 #include <cctype>
@@ -358,6 +360,37 @@ bool gzip_inflate(const uint8_t* in, size_t n, std::vector<uint8_t>* out) {
   return false;
 }
 
+/* Brotli decompression (vendored decoder, like gzip_inflate above):
+ * streaming decode into a growing buffer, capped like the inflate path */
+bool brotli_decompress(const uint8_t* in, size_t n, std::vector<uint8_t>* out) {
+  if (!in || n == 0 || !out) return false;
+  out->clear();
+  out->reserve(n * 4);
+  BrotliDecoderState* state = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
+  if (!state) return false;
+  size_t avail_in = n;
+  const uint8_t* next_in = in;
+  uint8_t buf[65536];
+  bool ok = false;
+  for (;;) {
+    size_t avail_out = sizeof(buf);
+    uint8_t* next_out = buf;
+    BrotliDecoderResult res =
+        BrotliDecoderDecompressStream(state, &avail_in, &next_in, &avail_out, &next_out, nullptr);
+    size_t produced = sizeof(buf) - avail_out;
+    out->insert(out->end(), buf, buf + produced);
+    if (out->size() > 512u * 1024 * 1024) break;
+    if (res == BROTLI_DECODER_RESULT_SUCCESS) { ok = true; break; }
+    if (res == BROTLI_DECODER_RESULT_ERROR) break;
+    if (res == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT) break; /* truncated */
+    if (produced == 0 && avail_in == 0) break;
+    /* NEEDS_MORE_OUTPUT: loop and drain more */
+  }
+  BrotliDecoderDestroyInstance(state);
+  if (!ok) out->clear();
+  return ok;
+}
+
 void CookieJar::store(const std::string& host, const std::string& set_cookie_value) {
   std::string pair = set_cookie_value;
   size_t semi = pair.find(';');
@@ -600,7 +633,10 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
     res->body.assign(body.begin(), body.end());
   }
   std::string enc = lower_copy(res->header("Content-Encoding"));
-  if (enc.find("gzip") != std::string::npos || enc.find("deflate") != std::string::npos) {
+  if (enc.find("br") != std::string::npos) {
+    std::vector<uint8_t> inflated;
+    if (brotli_decompress(res->body.data(), res->body.size(), &inflated)) res->body = std::move(inflated);
+  } else if (enc.find("gzip") != std::string::npos || enc.find("deflate") != std::string::npos) {
     std::vector<uint8_t> inflated;
     if (gzip_inflate(res->body.data(), res->body.size(), &inflated)) res->body = std::move(inflated);
     /* if inflate fails, keep raw (server lied) */
@@ -1185,7 +1221,10 @@ done:
   res->status = status ? status : 0;
   res->body.assign(body.begin(), body.end());
   std::string enc = lower_copy(res->header("Content-Encoding"));
-  if (enc.find("gzip") != std::string::npos || enc.find("deflate") != std::string::npos) {
+  if (enc.find("br") != std::string::npos) {
+    std::vector<uint8_t> inflated;
+    if (brotli_decompress(res->body.data(), res->body.size(), &inflated)) res->body = std::move(inflated);
+  } else if (enc.find("gzip") != std::string::npos || enc.find("deflate") != std::string::npos) {
     std::vector<uint8_t> inflated;
     if (gzip_inflate(res->body.data(), res->body.size(), &inflated)) res->body = std::move(inflated);
   }
@@ -1351,7 +1390,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
     }
     if (!have_ua) req += "User-Agent: " + ua + "\r\n";
     if (!have_accept) req += "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8\r\n";
-    if (!have_ae) req += "Accept-Encoding: gzip, deflate\r\n";
+    if (!have_ae) req += "Accept-Encoding: gzip, deflate, br\r\n";
     if (!have_conn) req += "Connection: keep-alive\r\n";
     req += "Upgrade-Insecure-Requests: 1\r\n";
     if (jar) {

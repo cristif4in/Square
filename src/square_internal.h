@@ -611,6 +611,7 @@ std::string url_resolve(const std::string& base, const std::string& rel);
 bool url_split(const std::string& url, std::string* scheme, std::string* host,
                std::string* port, std::string* path_query);
 bool gzip_inflate(const uint8_t* in, size_t n, std::vector<uint8_t>* out);
+bool brotli_decompress(const uint8_t* in, size_t n, std::vector<uint8_t>* out);
 std::string base64_decode(const std::string& in);
 bool data_url_parse(const std::string& url, std::string* mime, std::vector<uint8_t>* bytes);
 

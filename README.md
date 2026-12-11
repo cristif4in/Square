@@ -79,4 +79,5 @@ Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
 bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.
 
 Licensed: project code MIT. Vendored: QuickJS (MIT), stb (public domain),
-Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT).
+Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT),
+Brotli (MIT).
