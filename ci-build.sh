@@ -70,7 +70,7 @@ done
 for p in $pids; do wait $p || exit $?; done
 pids=""
 for f in lunasvg graphics svgelement svggeometryelement svgpaintelement svgparser svgproperty svglayoutstate svgrenderstate svgtextelement; do
-  $CXX -c -std=c++17 -O2 $PIC -DLUNASVG_BUILD -DLUNASVG_BUILD_STATIC -I$SVG/include -I$SVG/source -I$PLUTO/include -Wno-sign-compare -Wno-unused-function $SVG/source/$f.cpp -o $OUT/luna_$f.o &
+  $CXX -c -std=c++17 -O2 $PIC -DLUNASVG_BUILD -DLUNASVG_BUILD_STATIC -DPLUTOVG_BUILD_STATIC -I$SVG/include -I$SVG/source -I$PLUTO/include -Wno-sign-compare -Wno-unused-function $SVG/source/$f.cpp -o $OUT/luna_$f.o &
   pids="$pids $!"
 done
 for p in $pids; do wait $p || exit $?; done
