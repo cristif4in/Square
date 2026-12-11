@@ -153,6 +153,22 @@ JSValue js_scroll_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
   }
   return JS_UNDEFINED;
 }
+/* JS focus()/blur() backend: updates the native :focus target (g_focus_node)
+ * and dirties the old/new elements so styles recompute */
+JSValue js_set_focus(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  Node* n = (argc > 0 && !JS_IsNull(argv[0])) ? unwrap_node_ctx(ctx, argv[0]) : nullptr;
+  Node* prev = g_focus_node;
+  g_focus_node = n;
+  if (inst && g_focus_node != prev) {
+    if (prev) mark_dirty_node(inst, prev);
+    if (g_focus_node) mark_dirty_node(inst, g_focus_node);
+  }
+  return JS_UNDEFINED;
+}
+JSValue js_get_focus(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+  return g_focus_node ? wrap_node(ctx, g_focus_node) : JS_NULL;
+}
 
 /* document.startViewTransition(callback) -> Promise<ViewTransition>
  *
@@ -1018,6 +1034,14 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
         if (g_focus_node != prev_focus) {
           if (prev_focus) mark_dirty_node(inst, prev_focus);
           if (g_focus_node) mark_dirty_node(inst, g_focus_node);
+          /* fire blur/focus events and sync JS-side activeElement state */
+          std::lock_guard<std::mutex> jlk(inst->js_mtx);
+          if (inst->jctx) {
+            const char* sync_code = "globalThis.__sq_native_focus_changed && globalThis.__sq_native_focus_changed();";
+            JSValue sv = JS_Eval(inst->jctx, sync_code, strlen(sync_code), "<focus>", JS_EVAL_TYPE_GLOBAL);
+            if (JS_IsException(sv)) { JSValue e2 = JS_GetException(inst->jctx); JS_FreeValue(inst->jctx, e2); }
+            JS_FreeValue(inst->jctx, sv);
+          }
         }
         /* --- label click forwards to its control (for= or nested) --- */
         Node* ctrl = n;
@@ -1254,6 +1278,51 @@ SQRL_API void square_set_scroll(square_instance* p, int y) {
   Instance* inst = as_inst(p);
   if (!inst) return;
   apply_scroll(inst, y); /* repaint-only (no relayout) */
+}
+
+/* Dispatch a keyboard event to the focused element (via the prelude's
+ * __sq_handle_key); returns 1 when the event was default-prevented */
+SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
+  Instance* inst = as_inst(p);
+  if (!inst || !inst->jctx) return 0;
+  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::mutex> jlk(inst->js_mtx);
+  JSContext* ctx = inst->jctx;
+  JSValue g = JS_GetGlobalObject(ctx);
+  JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_handle_key");
+  int prevented = 0;
+  if (JS_IsFunction(ctx, fn)) {
+    JSValue args[3] = {JS_NewInt32(ctx, vk), JS_NewInt32(ctx, down), JS_NewInt32(ctx, mods)};
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 3, args);
+    for (auto& a : args) JS_FreeValue(ctx, a);
+    if (JS_IsException(r)) report_js_exception(inst);
+    else { prevented = JS_ToBool(ctx, r) > 0; JS_FreeValue(ctx, r); }
+  }
+  JS_FreeValue(ctx, fn);
+  JS_FreeValue(ctx, g);
+  return prevented;
+}
+
+/* Sequential (Tab / Shift+Tab) focus navigation via the prelude */
+SQRL_API int square_focus_next(square_instance* p, int reverse) {
+  Instance* inst = as_inst(p);
+  if (!inst || !inst->jctx) return 0;
+  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::mutex> jlk(inst->js_mtx);
+  JSContext* ctx = inst->jctx;
+  JSValue g = JS_GetGlobalObject(ctx);
+  JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_focus_next");
+  int moved = 0;
+  if (JS_IsFunction(ctx, fn)) {
+    JSValue arg = JS_NewBool(ctx, reverse);
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+    JS_FreeValue(ctx, arg);
+    if (JS_IsException(r)) report_js_exception(inst);
+    else { moved = JS_ToBool(ctx, r) > 0; JS_FreeValue(ctx, r); }
+  }
+  JS_FreeValue(ctx, fn);
+  JS_FreeValue(ctx, g);
+  return moved;
 }
 
 SQRL_API int square_get_scroll(square_instance* p) {

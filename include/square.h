@@ -114,6 +114,13 @@ SQRL_API int  square_get_scroll(square_instance* inst); /* current scroll offset
  * square_scrollbar_drag: place the thumb center at viewport y (returns scroll). */
 SQRL_API int  square_scrollbar_hit(square_instance* inst, int viewport_x);
 SQRL_API int  square_scrollbar_drag(square_instance* inst, int viewport_y);
+/* Keyboard delivery to the focused page element: vk is a Win32 virtual-key
+ * code, down=1 for keydown / 0 for keyup, mods bits 1=shift 2=ctrl 4=alt
+ * 8=meta. Returns 1 when the dispatched event was default-prevented.
+ * square_focus_next: sequential (Tab) focus navigation, reverse=1 for
+ * Shift+Tab; returns 1 when focus moved to an element. */
+SQRL_API int  square_send_key(square_instance* inst, int vk, int down, int mods);
+SQRL_API int  square_focus_next(square_instance* inst, int reverse);
 /* Save a PNG. full_page=0 -> viewport, 1 -> whole document height.
  * Returns 1 on success. */
 SQRL_API int  square_save_png(square_instance* inst, const char* path,

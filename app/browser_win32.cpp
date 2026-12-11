@@ -1096,7 +1096,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         addr_paste(hwnd);
         return 0;
       }
-      if (!g_ui.addr_focused) break;
+      if (!g_ui.addr_focused) {
+        /* page-focused keys go to the focused element; Tab falls through
+         * to sequential focus navigation unless the page prevented it */
+        int mods = (shift ? 1 : 0) | (ctrl ? 2 : 0) | (alt ? 4 : 0);
+        if (wp == VK_TAB) {
+          int prevented = square_send_key(cur_inst(), (int)wp, 1, mods);
+          if (!prevented) square_focus_next(cur_inst(), shift ? 1 : 0);
+        } else {
+          square_send_key(cur_inst(), (int)wp, 1, mods);
+        }
+        InvalidateRect(hwnd, &tb, FALSE);
+        return 0;
+      }
 
       bool handled = true;
       if (wp == VK_RETURN) {
@@ -1153,6 +1165,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (handled) InvalidateRect(hwnd, &tb, FALSE);
       return 0;
+    }
+    case WM_KEYUP: {
+      if (!g_ui.addr_focused && cur_inst()) {
+        int mods = (shift_down() ? 1 : 0) | (ctrl_down() ? 2 : 0) | (alt_down() ? 4 : 0);
+        square_send_key(cur_inst(), (int)wp, 0, mods);
+        RECT tb2 = {0, 0, g_ui.vw, TOOLBAR_H};
+        InvalidateRect(hwnd, &tb2, FALSE);
+      }
+      break;
     }
     case WM_CHAR: {
       if (!g_ui.addr_focused) break;

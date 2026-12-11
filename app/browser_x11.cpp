@@ -394,6 +394,55 @@ static void ui_apply_scale(BrowserUI& ui) {
   XFlush(ui.dpy);
 }
 
+/* X11 keysym -> Win32 virtual-key code (the engine's square_send_key API
+ * takes VK codes; the prelude maps them to key/code names) */
+static int x11_keysym_to_vk(KeySym sym, const char* buf, int n) {
+  switch (sym) {
+    case XK_Return: case XK_KP_Enter: return 13;
+    case XK_Tab: case 0xFE20: return 9; /* XK_ISO_Left_Tab */
+    case XK_Escape: return 27;
+    case XK_BackSpace: return 8;
+    case XK_Delete: return 46;
+    case XK_Insert: return 45;
+    case XK_Home: return 36;
+    case XK_End: return 35;
+    case XK_Prior: return 33;
+    case XK_Next: return 34;
+    case XK_Left: return 37;
+    case XK_Up: return 38;
+    case XK_Right: return 39;
+    case XK_Down: return 40;
+    case XK_Shift_L: case XK_Shift_R: return 16;
+    case XK_Control_L: case XK_Control_R: return 17;
+    case XK_Alt_L: case XK_Alt_R: return 18;
+    case XK_space: return 32;
+    default: break;
+  }
+  if (sym >= XK_F1 && sym <= XK_F12) return 112 + (int)(sym - XK_F1);
+  if (n > 0 && buf) {
+    char c = buf[0];
+    if (c >= 'a' && c <= 'z') return c - 'a' + 'A';
+    if (c >= 'A' && c <= 'Z') return c;
+    if (c >= '0' && c <= '9') return c;
+    switch (c) {
+      case ';': case ':': return 186;
+      case '=': case '+': return 187;
+      case ',': case '<': return 188;
+      case '-': case '_': return 189;
+      case '.': case '>': return 190;
+      case '/': case '?': return 191;
+      case '`': case '~': return 192;
+      case '[': case '{': return 219;
+      case '\\': case '|': return 220;
+      case ']': case '}': return 221;
+      case '\'': case '"': return 222;
+      case ' ': return 32;
+      default: break;
+    }
+  }
+  return 0;
+}
+
 static bool has_url_scheme(const std::string& s) {
   /* "://" only counts at the start, as "<scheme>://": a query such as
    * "example.com/?u=https://x" must not be mistaken for a schemed URL. */
@@ -496,7 +545,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
   Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, screen), 40, 40, ui.win_w, ui.win_h, 1,
                                    BlackPixel(dpy, screen), WhitePixel(dpy, screen));
   ui.win = win;
-  XSelectInput(dpy, win, ExposureMask | KeyPressMask | ButtonPressMask | ButtonReleaseMask |
+  XSelectInput(dpy, win, ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                         PointerMotionMask | StructureNotifyMask);
   XStoreName(dpy, win, "Square Browser");
   XMapWindow(dpy, win);
@@ -585,6 +634,31 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
             addr_select_all(ui);
           } else if (n > 0 && buf[0] >= 32 && buf[0] < 127 && ui.address.size() < 2000) {
             addr_insert(ui, std::string(buf, 1));
+          }
+        } else if (!ui.tabs.empty()) {
+          /* page-focused keys: Tab moves focus, everything else goes to
+           * the focused page element as a keyboard event */
+          int vk = x11_keysym_to_vk(sym, buf, n);
+          bool shift = (ev.xkey.state & ShiftMask) != 0;
+          int mods = (shift ? 1 : 0) | (ctrl ? 2 : 0) | ((ev.xkey.state & Mod1Mask) ? 4 : 0);
+          if (sym == XK_Tab || sym == 0xFE20 /* XK_ISO_Left_Tab */) {
+            int prevented = vk ? square_send_key(ui.cur_inst(), vk, 1, mods) : 0;
+            if (!prevented) square_focus_next(ui.cur_inst(), (sym == 0xFE20 || shift) ? 1 : 0);
+          } else if (vk) {
+            square_send_key(ui.cur_inst(), vk, 1, mods);
+          }
+        }
+      } else if (ev.type == KeyRelease) {
+        if (!ui.addr_focused && !ui.tabs.empty()) {
+          char buf2[32];
+          KeySym sym2;
+          int n2 = XLookupString(&ev.xkey, buf2, sizeof(buf2), &sym2, nullptr);
+          int vk = x11_keysym_to_vk(sym2, buf2, n2);
+          if (vk) {
+            int mods = ((ev.xkey.state & ShiftMask) ? 1 : 0) |
+                       ((ev.xkey.state & ControlMask) ? 2 : 0) |
+                       ((ev.xkey.state & Mod1Mask) ? 4 : 0);
+            square_send_key(ui.cur_inst(), vk, 0, mods);
           }
         }
       } else if (ev.type == MotionNotify) {

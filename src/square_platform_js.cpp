@@ -274,8 +274,13 @@ const nodeMap = new Map(); // ptr -> JS wrapper
 
 function wrap(ptr) {
   if (ptr === null || ptr === undefined) return null;
-  let w = nodeMap.get(ptr);
-  if (!w) { w = makeWrapper(ptr); nodeMap.set(ptr, w); }
+  /* cache by numeric node id so the same node always yields the same
+   * wrapper object (native handles arrive as fresh objects each call) */
+  let key = ptr;
+  if (typeof ptr === 'object' && (typeof ptr._ptr === 'number' || typeof ptr._ptr === 'string'))
+    key = ptr._ptr;
+  let w = nodeMap.get(key);
+  if (!w) { w = makeWrapper(ptr); nodeMap.set(key, w); }
   return w;
 }
 
@@ -683,8 +688,30 @@ class SQNode {
     while (cur && cur.parentNode) cur = cur.parentNode;
     return cur || this;
   }
-  focus() {}
-  blur() {}
+  focus() {
+    try {
+      if (this.nodeType !== 1 || !__sqIsFocusable(this)) return;
+      if (document._activeElement === this) return;
+      const old = document._activeElement || null;
+      document._activeElement = this;
+      try { if (globalThis.__sq_set_focus) globalThis.__sq_set_focus(this._ptr); } catch (e) {}
+      if (old && old !== this) {
+        __sqDispatchFocus(old, 'blur', this, false);
+        __sqDispatchFocus(old, 'focusout', this, true);
+      }
+      __sqDispatchFocus(this, 'focus', old, false);
+      __sqDispatchFocus(this, 'focusin', old, true);
+    } catch (e) {}
+  }
+  blur() {
+    try {
+      if (document._activeElement !== this) return;
+      document._activeElement = null;
+      try { if (globalThis.__sq_set_focus) globalThis.__sq_set_focus(null); } catch (e) {}
+      __sqDispatchFocus(this, 'blur', null, false);
+      __sqDispatchFocus(this, 'focusout', null, true);
+    } catch (e) {}
+  }
   /* activation behavior: dispatch a click, then follow the default action
    * for anchors and submit buttons (unless a handler prevented it) */
   click() {
@@ -1026,12 +1053,160 @@ globalThis.KeyboardEvent = SQKeyboardEvent;
 globalThis.FocusEvent = SQFocusEvent;
 globalThis.InputEvent = SQInputEvent;
 
+/* ---- focus system helpers ---- */
+function __sqIsFocusable(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.hasAttribute && el.hasAttribute('disabled')) return false;
+  const ti = el.getAttribute ? el.getAttribute('tabindex') : null;
+  if (ti !== null && ti !== undefined && ti !== '') return true;
+  const tag = String(el.tagName || '').toLowerCase();
+  if (tag === 'a' || tag === 'area')
+    return !!(el.getAttribute && el.getAttribute('href') !== null);
+  if (tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button') {
+    const ty = String((el.getAttribute && el.getAttribute('type')) || '').toLowerCase();
+    return ty !== 'hidden';
+  }
+  if (tag === 'iframe') return true;
+  const ce = el.getAttribute ? el.getAttribute('contenteditable') : null;
+  if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') return true;
+  return false;
+}
+function __sqIsSequentiallyFocusable(el) {
+  if (!__sqIsFocusable(el)) return false;
+  const ti = el.getAttribute ? el.getAttribute('tabindex') : null;
+  if (ti !== null && ti !== undefined && String(ti).trim() !== '') {
+    const n = parseInt(ti, 10);
+    if (!isNaN(n)) return n >= 0;
+  }
+  return true;
+}
+function __sqDispatchFocus(el, type, related, bubbles) {
+  try { dispatchImpl(el, new SQFocusEvent(type, { bubbles: bubbles, cancelable: false, relatedTarget: related || null })); } catch (e) {}
+}
+/* sync JS-side focus state after the native click-focus path changed it */
+globalThis.__sq_native_focus_changed = function () {
+  try {
+    let next = null;
+    if (globalThis.__sq_get_focus) {
+      const raw = globalThis.__sq_get_focus();
+      if (raw) next = wrap(raw);
+    }
+    const prev = document._activeElement || null;
+    if (prev === next) return;
+    document._activeElement = next;
+    if (prev) {
+      __sqDispatchFocus(prev, 'blur', next, false);
+      __sqDispatchFocus(prev, 'focusout', next, true);
+    }
+    if (next) {
+      __sqDispatchFocus(next, 'focus', prev, false);
+      __sqDispatchFocus(next, 'focusin', prev, true);
+    }
+  } catch (e) {}
+};
+globalThis.__sq_focus_next = function (reverse) {
+  try {
+    const all = [].slice.call(document.getElementsByTagName('*'));
+    const list = all.filter(__sqIsSequentiallyFocusable);
+    const positives = list.filter((e) => {
+      const t = e.getAttribute('tabindex');
+      return t !== null && parseInt(t, 10) > 0;
+    });
+    positives.sort((a, b) => parseInt(a.getAttribute('tabindex'), 10) - parseInt(b.getAttribute('tabindex'), 10));
+    const ordered = positives.concat(list.filter((e) => positives.indexOf(e) < 0));
+    if (!ordered.length) return false;
+    const cur = document._activeElement || null;
+    const idx = ordered.indexOf(cur);
+    let nextIdx;
+    if (reverse) nextIdx = idx <= 0 ? ordered.length - 1 : idx - 1;
+    else nextIdx = (idx < 0 || idx + 1 >= ordered.length) ? 0 : idx + 1;
+    const target = ordered[nextIdx];
+    if (target && target.focus) { target.focus(); return true; }
+  } catch (e) {}
+  return false;
+};
+function __sqKeyInfo(vk, mods) {
+  const shift = !!(mods & 1);
+  const named = {
+    8: ['Backspace', 'Backspace'], 9: ['Tab', 'Tab'], 13: ['Enter', 'Enter'],
+    16: ['Shift', 'ShiftLeft'], 17: ['Control', 'ControlLeft'], 18: ['Alt', 'AltLeft'],
+    27: ['Escape', 'Escape'], 32: [' ', 'Space'], 33: ['PageUp', 'PageUp'],
+    34: ['PageDown', 'PageDown'], 35: ['End', 'End'], 36: ['Home', 'Home'],
+    37: ['ArrowLeft', 'ArrowLeft'], 38: ['ArrowUp', 'ArrowUp'],
+    39: ['ArrowRight', 'ArrowRight'], 40: ['ArrowDown', 'ArrowDown'],
+    45: ['Insert', 'Insert'], 46: ['Delete', 'Delete'], 91: ['Meta', 'MetaLeft'],
+    93: ['ContextMenu', 'ContextMenu'],
+  };
+  if (named[vk]) return { key: named[vk][0], code: named[vk][1], printable: vk === 32 };
+  if (vk >= 112 && vk <= 123) { const f = 'F' + (vk - 111); return { key: f, code: f, printable: false }; }
+  if (vk >= 65 && vk <= 90) {
+    const ch = String.fromCharCode(vk);
+    return { key: shift ? ch : ch.toLowerCase(), code: 'Key' + ch, printable: true };
+  }
+  if (vk >= 48 && vk <= 57) {
+    const d = String.fromCharCode(vk);
+    const shifted = { '1': '!', '2': '@', '3': '#', '4': '$', '5': '%', '6': '^', '7': '&', '8': '*', '9': '(', '0': ')' };
+    return { key: shift ? shifted[d] : d, code: 'Digit' + d, printable: true };
+  }
+  const oem = {
+    186: [';', 'Semicolon', ':'], 187: ['=', 'Equal', '+'], 188: [',', 'Comma', '<'],
+    189: ['-', 'Minus', '_'], 190: ['.', 'Period', '>'], 191: ['/', 'Slash', '?'],
+    192: ['`', 'Backquote', '~'], 219: ['[', 'BracketLeft', '{'], 220: ['\\', 'Backslash', '|'],
+    221: [']', 'BracketRight', '}'], 222: ["'", 'Quote', '"'],
+  };
+  if (oem[vk]) return { key: shift ? oem[vk][2] : oem[vk][0], code: oem[vk][1], printable: true };
+  return { key: 'Unidentified', code: '', printable: false };
+}
+/* native key forwarding entry point (mods: 1 shift, 2 ctrl, 4 alt, 8 meta);
+ * returns true when the keydown/keyup was default-prevented */
+globalThis.__sq_handle_key = function (vk, down, mods) {
+  try {
+    const target = document.activeElement || document.body;
+    if (!target) return false;
+    const info = __sqKeyInfo(vk | 0, mods | 0);
+    const modsObj = {
+      shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8),
+    };
+    const ev = new SQKeyboardEvent(down ? 'keydown' : 'keyup', Object.assign({}, modsObj, {
+      bubbles: true, cancelable: true, key: info.key, code: info.code, repeat: false,
+    }));
+    dispatchImpl(target, ev);
+    const prevented = !!ev.defaultPrevented;
+    if (!prevented) {
+      if (down && info.printable && !(mods & 2) && !(mods & 8)) {
+        dispatchImpl(target, new SQKeyboardEvent('keypress', Object.assign({}, modsObj, {
+          bubbles: true, cancelable: true, key: info.key, code: info.code,
+        })));
+      }
+      const tag = String(target.tagName || '').toLowerCase();
+      if (down && info.key === 'Enter' && (tag === 'a' || tag === 'button' || tag === 'input')) {
+        if (target.click) target.click();
+      } else if (!down && info.key === ' ' && (tag === 'button' || tag === 'input')) {
+        const ty = String(target.type || '').toLowerCase();
+        if (tag === 'button' || ty === 'button' || ty === 'submit' || ty === 'checkbox' || ty === 'radio') {
+          if (target.click) target.click();
+        }
+      }
+    }
+    return prevented;
+  } catch (e) { return false; }
+};
+
 // ---- document ----
 class SQDocument extends SQNode {
   constructor() { super(globalThis.__sq_doc_ptr); }
   get nodeType() { return 9; }
   get documentElement() { return wrap(C.documentElement()); }
   get body() { return wrap(C.bodyElement()); }
+  get activeElement() {
+    try {
+      if (globalThis.__sq_get_focus) {
+        const raw = globalThis.__sq_get_focus();
+        if (raw) return wrap(raw);
+      }
+    } catch (e) {}
+    return this._activeElement || this.body;
+  }
   get head() { return wrap(C.headElement()); }
   /* document.scripts/images/forms/links: HTMLCollection-ish arrays. YouTube's
    * bootstrap does Array.from(document.scripts); without this it throws
