@@ -391,7 +391,20 @@ static void ui_apply_scale(BrowserUI& ui) {
 }
 
 static bool has_url_scheme(const std::string& s) {
-  if (s.find("://") != std::string::npos) return true;
+  /* "://" only counts at the start, as "<scheme>://": a query such as
+   * "example.com/?u=https://x" must not be mistaken for a schemed URL. */
+  if (!s.empty() && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) {
+    for (size_t i = 1; i < s.size(); i++) {
+      char c = s[i];
+      if (c == ':') {
+        if (i + 2 < s.size() && s[i + 1] == '/' && s[i + 2] == '/') return true;
+        break;
+      }
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))
+        break;
+    }
+  }
   static const char* known[] = {"about:", "browser:", "data:", "file:",
                                 "mailto:", "javascript:", "blob:"};
   for (const char* k : known)

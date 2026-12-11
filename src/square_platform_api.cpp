@@ -313,7 +313,8 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   if (!urlc) return JS_ThrowTypeError(ctx, "fetch(url)");
   std::string url = urlc;
   JS_FreeCString(ctx, urlc);
-  if (url.rfind("http", 0) != 0 && url.rfind("file:", 0) != 0 && url.rfind("data:", 0) != 0)
+  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0 &&
+      url.rfind("file:", 0) != 0 && url.rfind("data:", 0) != 0)
     url = url_resolve(inst->final_url, url);
   PendingFetch* task = new PendingFetch();
   task->callback = JS_DupValue(ctx, argv[1]);

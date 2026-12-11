@@ -74,7 +74,11 @@ static void scan_dir_ttf(const std::string& dir, int depth, std::vector<std::str
     if (S_ISDIR(st.st_mode)) scan_dir_ttf(full, depth + 1, out);
     else {
       std::string ln = lower_copy(name);
-      if (ln.size() > 4 && (ln.substr(ln.size() - 4) == ".ttf" || ln.substr(ln.size() - 4) == ".otf"))
+      /* .ttc matters on Windows: most CJK/Indic system fonts ship as
+       * collections (msyh.ttc, simsun.ttc, msgothic.ttc, Nirmala.ttc) and
+       * were invisible to the fallback scan, leaving CJK to malgun.ttf. */
+      if (ln.size() > 4 && (ln.substr(ln.size() - 4) == ".ttf" || ln.substr(ln.size() - 4) == ".otf" ||
+                            ln.substr(ln.size() - 4) == ".ttc"))
         out->push_back(full);
     }
   }
@@ -120,8 +124,8 @@ static ScriptCat script_category(int cp) {
 }
 
 struct FallbackFont {
-  std::string path;
-  std::unordered_map<std::string, FontEntry*> cache; /* size|weight key */
+  std::string path;                   /* best candidate for the probe */
+  std::vector<std::string> alt_paths; /* more covering fonts, best first */
 };
 static FallbackFont g_fallbacks[16];
 static bool g_fallbacks_scanned = false;
@@ -155,36 +159,75 @@ static void scan_fallback_fonts() {
     {SC_HANGUL, 0xAC00}, {SC_THAI, 0x0E01}, {SC_DEVANAGARI, 0x0928},
     {SC_CYRILLIC, 0x0416}, {SC_GREEK, 0x0391},
   };
-  for (auto& pr : probes) {
-    /* first pass: fonts whose names hint at the script (better coverage) */
-    for (auto& path : g_system_font_files) {
-      std::string lb = lower_copy(path);
-      bool hinted =
-          (pr.cat == SC_CJK || pr.cat == SC_KANA)
-              ? (lb.find("noto") != std::string::npos || lb.find("yahei") != std::string::npos ||
-                 lb.find("msyh") != std::string::npos || lb.find("simsun") != std::string::npos ||
-                 lb.find("simhei") != std::string::npos || lb.find("meiryo") != std::string::npos ||
-                 lb.find("hiragino") != std::string::npos || lb.find("sourcehan") != std::string::npos)
-              : (pr.cat == SC_HANGUL)
-                    ? (lb.find("malgun") != std::string::npos || lb.find("gulim") != std::string::npos ||
-                       lb.find("noto") != std::string::npos)
-                    : (pr.cat == SC_ARABIC)
-                          ? (lb.find("arabic") != std::string::npos || lb.find("tahoma") != std::string::npos ||
-                             lb.find("noto") != std::string::npos || lb.find("arial") != std::string::npos)
-                          : false;
-      if (hinted && font_file_covers(path, pr.probe)) {
-        g_fallbacks[pr.cat].path = path;
-        break;
-      }
+  /* Preferred filename hints per script, best first. A font covering the
+   * probe does not cover the whole script (malgun.ttf covers the CJK probe
+   * U+4E2D yet misses most other ideographs), so keep up to 4 covering
+   * candidates and let fallback_glyph() walk them when a glyph is missing
+   * from the first choice. Bold/light variants are deprioritised: directory
+   * order used to make e.g. LeelaUIb.ttf ("Thai") and arialbd.ttf win. */
+  auto prefs_for = [](ScriptCat cat) {
+    std::vector<std::string> v;
+    switch (cat) {
+      case SC_CJK: v = {"msyh", "yahei", "noto", "sourcehan", "simsun", "simhei",
+                        "msjh", "mingliu", "dengxian", "fangsong", "kaiti"}; break;
+      case SC_KANA: v = {"meiryo", "msgothic", "hiragino", "yugoth", "noto", "msjh", "msyh"}; break;
+      case SC_HANGUL: v = {"malgun", "gulim", "noto", "nanum", "gothic"}; break;
+      case SC_ARABIC: v = {"arabic", "tahoma", "noto", "arial"}; break;
+      case SC_HEBREW: v = {"arial", "tahoma", "noto"}; break;
+      case SC_THAI: v = {"tahoma", "leela", "noto", "arial"}; break;
+      case SC_DEVANAGARI: v = {"nirmala", "mangal", "noto", "devanagari"}; break;
+      case SC_CYRILLIC: v = {"arial", "tahoma", "noto", "verdana"}; break;
+      case SC_GREEK: v = {"arial", "tahoma", "noto", "georgia"}; break;
+      default: break;
     }
-    if (g_fallbacks[pr.cat].path.empty()) {
-      /* second pass: any font with the probe glyph */
-      for (auto& path : g_system_font_files) {
-        if (font_file_covers(path, pr.probe)) {
-          g_fallbacks[pr.cat].path = path;
-          break;
+    return v;
+  };
+  auto base_of = [](const std::string& path) {
+    size_t s = path.find_last_of("/\\");
+    return lower_copy(s == std::string::npos ? path : path.substr(s + 1));
+  };
+  auto is_variant = [](const std::string& lb) {
+    return lb.find("bold") != std::string::npos || lb.find("bd.") != std::string::npos ||
+           lb.find("b.ttf") != std::string::npos || lb.find("b.ttc") != std::string::npos ||
+           lb.find("b.otf") != std::string::npos || lb.find("light") != std::string::npos ||
+           lb.find("hl.ttc") != std::string::npos || lb.find("hl.ttf") != std::string::npos;
+  };
+  for (auto& pr : probes) {
+    std::vector<std::string> cands;
+    std::unordered_map<std::string, bool> tried;
+    auto add_if_covers = [&](const std::string& path) {
+      if (cands.size() >= 4 || tried.count(path)) return;
+      tried[path] = true;
+      if (font_file_covers(path, pr.probe)) cands.push_back(path);
+    };
+    /* ranked hints: per preference, exact stem first, then any stem,
+     * with bold/light variants only as a last resort within each pass */
+    for (auto& pref : prefs_for(pr.cat)) {
+      for (int pass = 0; pass < 3 && cands.size() < 4; pass++) {
+        for (auto& path : g_system_font_files) {
+          std::string lb = base_of(path);
+          size_t dot = lb.rfind('.');
+          std::string stem = dot == std::string::npos ? lb : lb.substr(0, dot);
+          bool match = pass == 0 ? (stem == pref && !is_variant(lb))
+                                 : pass == 1 ? (lb.find(pref) != std::string::npos && !is_variant(lb))
+                                             : (lb.find(pref) != std::string::npos);
+          if (match) add_if_covers(path);
         }
       }
+    }
+    if (cands.empty()) {
+      /* any font with the probe glyph, regular faces before variants */
+      for (int pass = 0; pass < 2 && cands.empty(); pass++) {
+        for (auto& path : g_system_font_files) {
+          if (pass == 0 && is_variant(base_of(path))) continue;
+          if (font_file_covers(path, pr.probe)) { cands.push_back(path); break; }
+        }
+      }
+    }
+    if (!cands.empty()) {
+      FallbackFont& ff = g_fallbacks[pr.cat];
+      ff.path = cands[0];
+      ff.alt_paths.assign(cands.begin() + 1, cands.end());
     }
   }
   for (auto& pr : probes)
@@ -192,19 +235,18 @@ static void scan_fallback_fonts() {
                g_fallbacks[pr.cat].path.empty() ? "(none)" : g_fallbacks[pr.cat].path.c_str());
 }
 
-/* open a fallback font at the run's size (cached per category+size) */
-static FontEntry* fallback_entry(ScriptCat cat, float size_px, int weight) {
-  scan_fallback_fonts();
-  FallbackFont& ff = g_fallbacks[cat];
-  if (ff.path.empty()) return nullptr;
-  char key[64];
-  snprintf(key, sizeof(key), "%.1f|%d", size_px, weight);
+/* open a fallback font file at the run's size (cached per path+size+weight) */
+static std::unordered_map<std::string, FontEntry*> g_fallback_path_cache;
+static FontEntry* fallback_entry_path(const std::string& path, float size_px, int weight) {
+  if (path.empty()) return nullptr;
+  std::string key = path + "|" + std::to_string((int)(size_px * 10 + 0.5f)) + "|" +
+                    std::to_string(weight);
   {
     std::lock_guard<std::mutex> lk(g_fallback_mtx);
-    auto it = ff.cache.find(key);
-    if (it != ff.cache.end()) return it->second;
+    auto it = g_fallback_path_cache.find(key);
+    if (it != g_fallback_path_cache.end()) return it->second;
   }
-  FILE* f = fopen(ff.path.c_str(), "rb");
+  FILE* f = fopen(path.c_str(), "rb");
   if (!f) return nullptr;
   fseek(f, 0, SEEK_END);
   long n = ftell(f);
@@ -227,25 +269,27 @@ static FontEntry* fallback_entry(ScriptCat cat, float size_px, int weight) {
   {
     std::lock_guard<std::mutex> lk(g_fallback_mtx);
     g_fonts.push_back(fe);
-    ff.cache[key] = fe;
+    g_fallback_path_cache[key] = fe;
   }
   return fe;
 }
 
-/* resolve a codepoint missing from the primary font to a fallback entry */
+/* resolve a codepoint missing from the primary font to a fallback entry.
+ * Walks the category's candidate fonts in ranked order: the first covers
+ * the probe, but a later one may carry a glyph the first font lacks. */
 static FontEntry* fallback_glyph(FontEntry* primary, int cp, uint32_t* gi_out) {
   ScriptCat cat = script_category(cp);
   if (cat == SC_NONE) cat = SC_CYRILLIC; /* generic: try the widely-covering slot */
-  FontEntry* fe = fallback_entry(cat, primary->size, primary->weight);
-  if (fe) {
+  scan_fallback_fonts();
+  FallbackFont& ff = g_fallbacks[cat]; /* path/alt_paths immutable after the scan */
+  bool any_font = false;
+  for (size_t ci = 0; ci <= ff.alt_paths.size(); ci++) {
+    const std::string& path = ci == 0 ? ff.path : ff.alt_paths[ci - 1];
+    if (path.empty()) continue;
+    FontEntry* fe = fallback_entry_path(path, primary->size, primary->weight);
+    if (!fe) continue;
+    any_font = true;
     int gi = stbtt_FindGlyphIndex(&fe->info, cp);
-    static int dbg_ok = 8;
-    if (dbg_ok > 0) {
-      dbg_ok--;
-      std::string msg = std::string("[fb-ok] cp=0x") + std::to_string(cp) + " cat=" +
-                        std::to_string((int)cat) + " gi=" + std::to_string(gi);
-      engine_log(2, "%s", msg.c_str());
-    }
     if (gi) {
       *gi_out = (uint32_t)gi;
       return fe;
@@ -254,9 +298,10 @@ static FontEntry* fallback_glyph(FontEntry* primary, int cp, uint32_t* gi_out) {
   static int dbg_left = 12;
   if (dbg_left > 0) {
     dbg_left--;
-    std::string msg = std::string("[fb] cp=0x") + std::to_string(cp) + " cat=" +
-                      std::to_string((int)cat) + (fe ? " font-but-missing" : " no-font");
-    engine_log(2, "%s", msg.c_str());
+    char buf[96];
+    snprintf(buf, sizeof(buf), "[fb] cp=0x%x cat=%d %s", cp, (int)cat,
+             any_font ? "font-but-missing" : "no-font");
+    engine_log(2, "%s", buf);
   }
   return nullptr;
 }
@@ -779,8 +824,9 @@ static float font_shape_uncached(void* font, const char* utf8, float letter_spac
                                  std::vector<GlyphPos>* out, float word_spacing) {
   if (!font) return 0;
   {
+    static const bool dbg_on = getenv("SQRL_DBG_SHAPE") != nullptr;
     static int dbg = 3;
-    if (dbg > 0 && utf8 && strlen(utf8) > 0 && (unsigned char)utf8[0] > 0x7F) {
+    if (dbg_on && dbg > 0 && utf8 && strlen(utf8) > 0 && (unsigned char)utf8[0] > 0x7F) {
       dbg--;
       std::string msg = "[bytes]";
       for (size_t q = 0; q < strlen(utf8) && q < 20; q++) {

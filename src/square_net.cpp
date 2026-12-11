@@ -125,9 +125,29 @@ static std::string trim_copy(const std::string& s) {
   return s.substr(a, b - a);
 }
 
+/* Offset of the ':' in "<scheme>://" if `url` genuinely starts with a
+ * scheme (RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / ".") then "://").
+ * A "://" later in the string is not a scheme separator: in a relative URL
+ * like "/gen_204?atyp=i&script=https://www.google.com/..." it sits inside
+ * the query, and treating the whole prefix as a scheme made the loader
+ * report "unsupported scheme: /gen_204?...&script=https". */
+static size_t scheme_colon(const std::string& url) {
+  if (url.empty() || !isalpha((unsigned char)url[0])) return std::string::npos;
+  for (size_t i = 1; i < url.size(); i++) {
+    char c = url[i];
+    if (c == ':')
+      return (i + 2 < url.size() && url[i + 1] == '/' && url[i + 2] == '/')
+                 ? i
+                 : std::string::npos;
+    if (!isalnum((unsigned char)c) && c != '+' && c != '-' && c != '.')
+      return std::string::npos;
+  }
+  return std::string::npos;
+}
+
 bool url_split(const std::string& url, std::string* scheme, std::string* host,
                std::string* port, std::string* path_query) {
-  size_t p = url.find("://");
+  size_t p = scheme_colon(url);
   if (p == std::string::npos) return false;
   std::string sch = lower_copy(url.substr(0, p));
   size_t hp = p + 3, e = hp;
@@ -198,7 +218,7 @@ std::string url_resolve(const std::string& base, const std::string& rel) {
   bool has_base = url_split(base, &bs, &bh, &bp, &bq);
   if (r.empty()) { std::string out = base; size_t f = out.find('#'); if (f != std::string::npos) out = out.substr(0, f); return out; }
   if (!has_base) return r;
-  if (r.find("://") != std::string::npos) { size_t f = r.find('#'); return f == std::string::npos ? r : r.substr(0, f); }
+  if (scheme_colon(r) != std::string::npos) { size_t f = r.find('#'); return f == std::string::npos ? r : r.substr(0, f); }
   if (r.rfind("//", 0) == 0) { std::string out = bs + ":" + r; size_t f = out.find('#'); if (f != std::string::npos) out = out.substr(0, f); return out; }
   if (r[0] == '#') return base;
   if (r.rfind("data:", 0) == 0 || r.rfind("about:", 0) == 0 || r.rfind("javascript:", 0) == 0 || r.rfind("blob:", 0) == 0) return r;

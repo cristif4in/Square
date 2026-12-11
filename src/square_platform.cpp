@@ -515,22 +515,8 @@ HttpResult fetch_sync(Instance* inst, const std::string& url, const char* dest) 
   /* Sec-Fetch-Site: same-origin only when host matches the document host */
   {
     auto host_of = [](const std::string& u) -> std::string {
-      size_t p = u.find("://");
-      if (p == std::string::npos) return "";
-      p += 3;
-      size_t e = u.find('/', p);
-      std::string h = u.substr(p, e == std::string::npos ? std::string::npos : e - p);
-      size_t at = h.rfind('@');
-      if (at != std::string::npos) h = h.substr(at + 1);
-      if (!h.empty() && h.front() == '[') { /* ipv6 */
-        size_t e6 = h.find(']');
-        if (e6 != std::string::npos) h = h.substr(0, e6 + 1);
-      } else {
-        size_t c = h.rfind(':');
-        if (c != std::string::npos && h.find_first_not_of("0123456789", c + 1) == std::string::npos)
-          h = h.substr(0, c);
-      }
-      return h;
+      std::string sch, host, port, pq;
+      return url_split(u, &sch, &host, &port, &pq) ? host : std::string();
     };
     std::string uhost = host_of(url);
     std::string bhost = host_of(inst->final_url.empty() ? url : inst->final_url);
@@ -1241,7 +1227,7 @@ void page_main(Instance* inst, std::string url) {
                          JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(pv)) report_js_exception(inst);
     JS_FreeValue(inst->jctx, pv);
-    {
+    if (getenv("SQRL_DEBUG")) {
       const char* dbg = "globalThis.__sq_dbg = [typeof document, typeof globalThis.__sq, typeof globalThis.__sq && typeof globalThis.__sq.documentElement].join('|');";
       JSValue dv = JS_Eval(inst->jctx, dbg, strlen(dbg), "<dbg>", JS_EVAL_TYPE_GLOBAL);
       if (JS_IsException(dv)) report_js_exception(inst);

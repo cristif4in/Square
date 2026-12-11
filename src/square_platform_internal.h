@@ -86,7 +86,8 @@ struct ImageCache : ImageCacheView {
     return ImageInfo{};
   }
   std::string resolve(const std::string& raw) {
-    if (raw.rfind("data:", 0) == 0 || raw.rfind("http", 0) == 0 || raw.rfind("file:", 0) == 0)
+    if (raw.rfind("data:", 0) == 0 || raw.rfind("http://", 0) == 0 ||
+        raw.rfind("https://", 0) == 0 || raw.rfind("file:", 0) == 0)
       return raw;
     return url_resolve(base_url, raw);
   }

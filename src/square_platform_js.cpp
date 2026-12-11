@@ -29,7 +29,8 @@ char* module_normalize(JSContext* ctx, const char* base_name, const char* name, 
   std::string base = base_name;
   std::string rel = name;
   std::string resolved;
-  if (rel.rfind("http", 0) == 0 || rel.rfind("file:", 0) == 0 || rel.rfind("data:", 0) == 0)
+  if (rel.rfind("http://", 0) == 0 || rel.rfind("https://", 0) == 0 ||
+      rel.rfind("file:", 0) == 0 || rel.rfind("data:", 0) == 0)
     resolved = rel;
   else {
     std::string base_dir = base;
@@ -1047,8 +1048,12 @@ const navigator = {
   plugins: [],
   mimeTypes: [],
   javaEnabled() { return false; },
-  sendBeacon(url) {
-    try { if (typeof fetch === 'function') fetch(String(url), { method: 'POST', keepalive: true }); } catch (e) {}
+  sendBeacon(url, data) {
+    try {
+      if (typeof fetch === 'function')
+        fetch(String(url), { method: 'POST', keepalive: true, body: data === undefined ? null : data })
+          .catch(function () {});
+    } catch (e) {}
     return true;
   },
   connection: {

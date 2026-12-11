@@ -450,9 +450,6 @@ bool parse_css_color(const std::string& raw, const ResolveCtx& rc, Color* out) {
       if (!ap.empty() && ap.back() == '%') alpha = atof(ap.c_str()) / 100.f;
       else alpha = (float)atof(ap.c_str());
     }
-    if (raw.find("rgba(200") != std::string::npos)
-      engine_log(1, "[color-dbg] raw='%.40s' parts=%zu alpha_part=%zu alpha=%.2f", raw.c_str(),
-                 parts.size(), alpha_part.size(), alpha);
     if (is_hsl) {
       float h = fmodf(vals[0], 360), sat = clamp01(vals[1] / 100), lig = clamp01(vals[2] / 100);
       float c = (1 - fabsf(2 * lig - 1)) * sat;

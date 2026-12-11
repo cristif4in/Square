@@ -285,8 +285,23 @@ static void state_cb(void* win, int state, float progress, const char* info) {
 }
 
 static bool is_url(const std::string& s) {
-  return s.find("://") != std::string::npos || s.rfind("data:", 0) == 0 ||
-         s.rfind("about:", 0) == 0 || s.rfind("browser:", 0) == 0;
+  /* "://" only counts at the start, as "<scheme>://": a query such as
+   * "example.com/?u=https://x" must not be mistaken for a schemed URL. */
+  bool hier = false;
+  if (!s.empty() && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) {
+    for (size_t i = 1; i < s.size(); i++) {
+      char c = s[i];
+      if (c == ':') {
+        hier = (i + 2 < s.size() && s[i + 1] == '/' && s[i + 2] == '/');
+        break;
+      }
+      if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'))
+        break;
+    }
+  }
+  return hier || s.rfind("data:", 0) == 0 || s.rfind("about:", 0) == 0 ||
+         s.rfind("browser:", 0) == 0;
 }
 
 /* ============================ headless ============================ */
