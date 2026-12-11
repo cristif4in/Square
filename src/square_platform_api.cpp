@@ -293,6 +293,24 @@ JSValue js_navigate_to(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   return JS_UNDEFINED;
 }
 
+/* history.pushState()/replaceState(): same-document URL update. Resolves
+ * against the current URL, stores it as the document URL (so the address
+ * bar, read via square_get_url(), and relative resolution follow it) and
+ * returns the resolved URL for the prelude's location object. */
+JSValue js_history_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  const char* u = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
+  if (!inst || !u || !*u || ctx_is_settings_page(ctx)) {
+    if (u) JS_FreeCString(ctx, u);
+    return JS_UNDEFINED;
+  }
+  std::string resolved = url_resolve(inst->final_url, u);
+  JS_FreeCString(ctx, u);
+  inst->final_url = resolved;
+  if (inst->doc) inst->doc->base_url = resolved;
+  return JS_NewStringLen(ctx, resolved.c_str(), resolved.size());
+}
+
 JSValue make_console(Instance* inst) {
   JSContext* ctx = inst->jctx;
   JSValue con = JS_NewObject(ctx);
@@ -369,6 +387,8 @@ void square_destroy(square_instance* p) {
       delete f;
     }
     inst->fetches.clear();
+    for (auto& rv : inst->pending_rejections) JS_FreeValue(inst->jctx, rv);
+    inst->pending_rejections.clear();
     JS_FreeContext(inst->jctx);
     inst->jctx = nullptr;
   }
@@ -611,6 +631,8 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       }
       inst->timers.clear();
       inst->fetches.clear();
+      for (auto& rv : inst->pending_rejections) JS_FreeValue(inst->jctx, rv);
+      inst->pending_rejections.clear();
       inst->raf_queue.clear();
       inst->raf_map.clear();
       inst->js_ready = false;

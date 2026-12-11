@@ -133,8 +133,10 @@ bool image_decode(const std::vector<uint8_t>& bytes, int* out_gfx_id, int* out_w
       engine_log(1, "[img-decode] svg ok %dx%d", sw2, sh2);
       int id = image_add_rgba(sw2, sh2, std::move(buf));
       if (out_gfx_id) *out_gfx_id = id;
-      if (out_w) *out_w = sw2;
-      if (out_h) *out_h = sh2;
+      /* the bitmap is rasterized at zoom x, but the intrinsic CSS size
+       * stays the unzoomed iw/ih (layout sizes replaced elements from it) */
+      if (out_w) *out_w = (int)iw;
+      if (out_h) *out_h = (int)ih;
       return true;
     }
   }

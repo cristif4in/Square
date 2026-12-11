@@ -170,6 +170,7 @@ struct Instance {
   std::vector<Timer> timers;
   int next_timer_id = 1;
   std::vector<PendingFetch*> fetches;
+  std::vector<JSValue> pending_rejections; /* unhandled-rejection reports awaiting dispatch (js_mtx) */
   double js_epoch = 0;
   bool js_ready = false;
   std::vector<JSValue> raf_queue;
@@ -209,7 +210,7 @@ std::string plat_lc(std::string s);
 extern std::mutex g_log_mtx;
 extern square_log_fn g_log_fn;
 extern void* g_log_ud;
-HttpResult fetch_sync(Instance* inst, const std::string& url, const char* dest);
+HttpResult fetch_sync(Instance* inst, std::string url, const char* dest);
 HttpResult fetch_sync(Instance* inst, const std::string& url);
 double now_ms();
 void node_finalizer(JSRuntime* rt, JSValue val);
@@ -269,6 +270,7 @@ extern const char* ctx_doc_key;
 char* module_normalize(JSContext* ctx, const char* base_name, const char* name, void* opaque);
 JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque);
 void pump_fetches(Instance* inst);
+void pump_rejections(Instance* inst);
 void pump_raf(Instance* inst);
 void fire_timers(Instance* inst);
 
@@ -287,6 +289,7 @@ JSValue js_rect_of(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv)
 JSValue js_perf_now(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_start_view_transition(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_navigate_to(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
+JSValue js_history_url(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_cookie_get(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_cookie_set(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 

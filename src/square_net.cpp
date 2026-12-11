@@ -128,7 +128,7 @@ static std::string trim_copy(const std::string& s) {
 /* Offset of the ':' in "<scheme>://" if `url` genuinely starts with a
  * scheme (RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / ".") then "://").
  * A "://" later in the string is not a scheme separator: in a relative URL
- * like "/gen_204?atyp=i&script=https://www.google.com/..." it sits inside
+ * like "/beacon?atyp=i&script=https://example.com/..." it sits inside
  * the query, and treating the whole prefix as a scheme made the loader
  * report "unsupported scheme: /gen_204?...&script=https". */
 static size_t scheme_colon(const std::string& url) {

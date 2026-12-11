@@ -308,9 +308,23 @@ static void cache_store(const std::string& url, const std::vector<uint8_t>& body
   fclose(f);
 }
 
-HttpResult fetch_sync(Instance* inst, const std::string& url, const char* dest);
 HttpResult fetch_sync(Instance* inst, const std::string& url) { return fetch_sync(inst, url, "document"); }
-HttpResult fetch_sync(Instance* inst, const std::string& url, const char* dest) {
+HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
+  /* Last-resort relative resolution: no caller may hand the network layer a
+   * relative reference (for example a beacon path whose query happens to
+   * contain "://"). A reference with a scheme (a ':' before any '/', '?'
+   * or '#') is left alone; anything else resolves against the document. */
+  {
+    size_t colon = url.find(':');
+    size_t seg = url.find_first_of("/?#");
+    bool has_scheme = colon != std::string::npos && colon > 0 &&
+                      (seg == std::string::npos || colon < seg);
+    if (!has_scheme && !inst->final_url.empty()) {
+      std::string resolved = url_resolve(inst->final_url, url);
+      std::string sch, host, port, pq;
+      if (url_split(resolved, &sch, &host, &port, &pq)) url = resolved;
+    }
+  }
   if (url.rfind("file://", 0) == 0) {
     HttpResult r;
     std::string path = url.substr(7);
@@ -1083,6 +1097,8 @@ void page_main(Instance* inst, std::string url) {
     JS_SetHostPromiseRejectionTracker(
         inst->rt,
         [](JSContext* ctx, JSValue promise, JSValue reason, int is_handled, void* opaque) -> void {
+          (void)promise;
+          if (is_handled) return; /* a handler was attached after all: not a leak */
           const char* msg = JS_ToCString(ctx, reason);
           engine_log(2, "[promise rejection] %s", msg ? msg : "(unknown)");
           if (msg) JS_FreeCString(ctx, msg);
@@ -1093,6 +1109,13 @@ void page_main(Instance* inst, std::string url) {
             if (st) JS_FreeCString(ctx, st);
           }
           JS_FreeValue(ctx, stack);
+          /* queue for dispatch to page 'unhandledrejection' listeners from
+           * the event loop (calling JS here would re-enter mid-rejection) */
+          Instance* inst = (Instance*)opaque;
+          if (inst) {
+            std::lock_guard<std::mutex> lk(inst->js_mtx);
+            inst->pending_rejections.push_back(JS_DupValue(ctx, reason));
+          }
         },
         inst);
 
@@ -1161,6 +1184,7 @@ void page_main(Instance* inst, std::string url) {
     setfn("__sq_perf_now", js_perf_now, 0);
     setfn("__sq_start_view_transition", js_start_view_transition, 1);
     setfn("__sq_navigate", js_navigate_to, 1);
+    setfn("__sq_history_url", js_history_url, 1);
     setfn("__sq_cookie_get", js_cookie_get, 0);
     setfn("__sq_cookie_set", js_cookie_set, 1);
     /* build the __sq namespace object the prelude expects */
@@ -1387,6 +1411,7 @@ js_done:;
     {
       std::lock_guard<std::mutex> doclk(inst->doc_mtx);
       pump_fetches(inst);
+      pump_rejections(inst);
       fire_timers(inst);
       int jobs;
       do {

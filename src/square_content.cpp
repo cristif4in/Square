@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <unordered_set>
+#include <utility>
 
 namespace sqrl {
 
@@ -111,6 +112,78 @@ static bool is_void(const std::string& t) {
 static bool is_raw_text(const std::string& t) {
   return t == "script" || t == "style" || t == "textarea" || t == "title" || t == "xmp";
 }
+/* Foreign-content adjustments (HTML tree construction): inside an <svg>
+ * subtree the tokenizer's lowercased tag/attribute names are mapped back
+ * to their canonical SVG spelling, so viewBox, clipPath, foreignObject,
+ * gradientTransform, ... survive parsing (and serialization for the SVG
+ * renderer). Outside SVG, names stay lowercase as before. */
+static const char* svg_adjust_tag(const std::string& t) {
+  static const std::pair<const char*, const char*> kMap[] = {
+    {"altglyph", "altGlyph"}, {"altglyphdef", "altGlyphDef"}, {"altglyphitem", "altGlyphItem"},
+    {"animatecolor", "animateColor"}, {"animatemotion", "animateMotion"},
+    {"animatetransform", "animateTransform"}, {"clippath", "clipPath"},
+    {"feblend", "feBlend"}, {"fecolormatrix", "feColorMatrix"},
+    {"fecomponenttransfer", "feComponentTransfer"}, {"fecomposite", "feComposite"},
+    {"feconvolvematrix", "feConvolveMatrix"}, {"fediffuselighting", "feDiffuseLighting"},
+    {"fedisplacementmap", "feDisplacementMap"}, {"fedistantlight", "feDistantLight"},
+    {"fedropshadow", "feDropShadow"}, {"feflood", "feFlood"},
+    {"fefunca", "feFuncA"}, {"fefuncb", "feFuncB"}, {"fefuncg", "feFuncG"}, {"fefuncr", "feFuncR"},
+    {"fegaussianblur", "feGaussianBlur"}, {"feimage", "feImage"},
+    {"femerge", "feMerge"}, {"femergenode", "feMergeNode"}, {"femorphology", "feMorphology"},
+    {"feoffset", "feOffset"}, {"fepointlight", "fePointLight"},
+    {"fespecularlighting", "feSpecularLighting"}, {"fetile", "feTile"},
+    {"feturbulence", "feTurbulence"}, {"foreignobject", "foreignObject"},
+    {"glyphref", "glyphRef"}, {"lineargradient", "linearGradient"},
+    {"radialgradient", "radialGradient"}, {"textpath", "textPath"},
+  };
+  for (auto& kv : kMap) if (t == kv.first) return kv.second;
+  return nullptr;
+}
+static const char* svg_adjust_attr(const std::string& n) {
+  static const std::pair<const char*, const char*> kMap[] = {
+    {"attributename", "attributeName"}, {"attributetype", "attributeType"},
+    {"basefrequency", "baseFrequency"}, {"baseprofile", "baseProfile"},
+    {"calcmode", "calcMode"}, {"clippathunits", "clipPathUnits"},
+    {"contentscripttype", "contentScriptType"}, {"contentstyletype", "contentStyleType"},
+    {"diffuseconstant", "diffuseConstant"}, {"edgemode", "edgeMode"},
+    {"externalresourcesrequired", "externalResourcesRequired"},
+    {"filterunits", "filterUnits"}, {"glyphref", "glyphRef"},
+    {"gradienttransform", "gradientTransform"}, {"gradientunits", "gradientUnits"},
+    {"kernelmatrix", "kernelMatrix"}, {"kernelunitlength", "kernelUnitLength"},
+    {"keypoints", "keyPoints"}, {"keysplines", "keySplines"}, {"keytimes", "keyTimes"},
+    {"lengthadjust", "lengthAdjust"}, {"limitingconeangle", "limitingConeAngle"},
+    {"markerheight", "markerHeight"}, {"markerunits", "markerUnits"},
+    {"markerwidth", "markerWidth"}, {"maskcontentunits", "maskContentUnits"},
+    {"maskunits", "maskUnits"}, {"numoctaves", "numOctaves"},
+    {"patterncontentunits", "patternContentUnits"}, {"patterntransform", "patternTransform"},
+    {"patternunits", "patternUnits"}, {"pointsatx", "pointsAtX"}, {"pointsaty", "pointsAtY"},
+    {"pointsatz", "pointsAtZ"}, {"preservealpha", "preserveAlpha"},
+    {"preserveaspectratio", "preserveAspectRatio"}, {"primitiveunits", "primitiveUnits"},
+    {"refx", "refX"}, {"refy", "refY"}, {"repeatcount", "repeatCount"},
+    {"repeatdur", "repeatDur"}, {"requiredextensions", "requiredExtensions"},
+    {"requiredfeatures", "requiredFeatures"}, {"specularconstant", "specularConstant"},
+    {"specularexponent", "specularExponent"}, {"spreadmethod", "spreadMethod"},
+    {"stddeviation", "stdDeviation"}, {"stitchtiles", "stitchTiles"},
+    {"surfacescale", "surfaceScale"}, {"systemlanguage", "systemLanguage"},
+    {"tablevalues", "tableValues"}, {"targetx", "targetX"}, {"targety", "targetY"},
+    {"textlength", "textLength"}, {"viewbox", "viewBox"}, {"viewtarget", "viewTarget"},
+    {"xchannelselector", "xChannelSelector"}, {"ychannelselector", "yChannelSelector"},
+    {"zoomandpan", "zoomAndPan"},
+  };
+  for (auto& kv : kMap) if (n == kv.first) return kv.second;
+  return nullptr;
+}
+/* start tags that break out of foreign content back to HTML parsing */
+static bool is_breakout_tag(const std::string& t) {
+  static const char* kList[] = {
+    "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt",
+    "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li",
+    "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span",
+    "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var", nullptr
+  };
+  for (int i = 0; kList[i]; i++) if (t == kList[i]) return true;
+  return false;
+}
 /* tags that implicitly close an open <p> */
 static bool closes_p(const std::string& t) {
   static const char* list[] = {
@@ -145,6 +218,19 @@ struct HtmlParser {
     n->parent = p;
     p->children.push_back(n);
     return n;
+  }
+
+  /* Are we currently inside SVG foreign content (so the next start tag is
+   * an SVG element)? HTML integration points (foreignObject, desc, title
+   * in SVG) switch back to HTML parsing for their contents. */
+  bool in_svg_context() const {
+    for (int i = (int)open.size() - 1; i >= 1; i--) {
+      std::string lt = lc(open[i]->tag);
+      if (lt == "svg") return true;
+      if (open[i]->in_svg && (lt == "foreignobject" || lt == "desc" || lt == "title"))
+        return false;
+    }
+    return false;
   }
 
   void ensure_structure() {
@@ -217,7 +303,7 @@ struct HtmlParser {
     return r;
   }
 
-  void parse_attr_string(const std::string& text, Node* n) {
+  void parse_attr_string(const std::string& text, Node* n, bool svg_context) {
     size_t i = 0, len = text.size();
     while (i < len) {
       while (i < len && isspace((unsigned char)text[i])) i++;
@@ -225,6 +311,7 @@ struct HtmlParser {
       size_t ns = i;
       while (i < len && text[i] != '=' && !isspace((unsigned char)text[i])) i++;
       std::string name = lc(text.substr(ns, i - ns));
+      if (svg_context) { const char* adj = svg_adjust_attr(name); if (adj) name = adj; }
       while (i < len && isspace((unsigned char)text[i])) i++;
       std::string val;
       if (i < len && text[i] == '=') {
@@ -254,7 +341,7 @@ struct HtmlParser {
   void close_tag(const std::string& tag) {
     /* find matching open element (case: lowercase) */
     for (int i = (int)open.size() - 1; i >= 1; i--) {
-      if (open[i]->tag == tag) {
+      if (lc(open[i]->tag) == tag) {
         /* pop everything above it too (implied ends) */
         open.resize(i);
         if (tag == "head") in_head = false;
@@ -273,15 +360,36 @@ struct HtmlParser {
     Node* t = new Node();
     t->type = N_TEXT;
     t->data = decoded;
+    if (current()->in_svg) { t->in_svg = true; t->ns = "svg"; }
     append(t);
   }
 
   void start_tag(const std::string& tag, const std::string& attr_text, bool self_closing) {
     std::string t = lc(tag);
     ensure_structure();
-    /* implied ends */
+    /* SVG foreign-content context for this start tag (ancestors only) */
+    bool svg_ctx = in_svg_context();
+    if (svg_ctx) {
+      /* breakout tags (and <font> with HTML attributes) close the SVG
+       * elements above the nearest integration point, then reprocess */
+      std::string la = lc(attr_text);
+      bool font_breakout = t == "font" && (la.find("color=") != std::string::npos ||
+                                           la.find("face=") != std::string::npos ||
+                                           la.find("size=") != std::string::npos);
+      if (is_breakout_tag(t) || font_breakout) {
+        while (open.size() > 1) {
+          Node* c = current();
+          std::string ct = lc(c->tag);
+          if (!c->in_svg || ct == "foreignobject" || ct == "desc" || ct == "title") break;
+          open.pop_back();
+        }
+        svg_ctx = in_svg_context();
+      }
+    }
+    bool in_svg_here = svg_ctx || t == "svg";
+    /* implied ends (HTML rules only; SVG elements do not imply-close) */
     Node* cur = current();
-    if (cur->type == N_ELEMENT) {
+    if (!svg_ctx && cur->type == N_ELEMENT) {
       if (closes_p(t) && cur->tag == "p") open.pop_back();
       else if (t == "li" && cur->tag == "li") open.pop_back();
       else if ((t == "dt" || t == "dd") && (cur->tag == "dt" || cur->tag == "dd")) open.pop_back();
@@ -305,18 +413,26 @@ struct HtmlParser {
     Node* el = new Node();
     el->type = N_ELEMENT;
     el->tag = t;
-    parse_attr_string(attr_text, el);
-    if (t == "html") {
+    if (in_svg_here) {
+      el->in_svg = true;
+      el->ns = "svg";
+      const char* adj = svg_adjust_tag(t);
+      if (adj) el->tag = adj;
+    }
+    parse_attr_string(attr_text, el, in_svg_here);
+    if (t == "html" && !svg_ctx) {
       if (!html_el) html_el = el;
       in_head = true;
     }
     append(el);
-    if (t == "html") { open.push_back(el); return; }
-    if (t == "head") { head_el = el; open.push_back(el); return; }
-    if (t == "body") { body_el = el; in_head = false; open.push_back(el); return; }
-    if (is_void(t)) return; /* br, img, hr, ... are void: never push to open stack */
-    else if (self_closing && t != "script" && t != "style" && t != "title" && t != "textarea") return;
-    if (is_raw_text(t)) {
+    if (t == "html" && !svg_ctx) { open.push_back(el); return; }
+    if (t == "head" && !svg_ctx) { head_el = el; open.push_back(el); return; }
+    if (t == "body" && !svg_ctx) { body_el = el; in_head = false; open.push_back(el); return; }
+    if (is_void(t) && !svg_ctx) return; /* HTML void: never push to open stack */
+    /* self-closing is honored for every SVG element (including script/style);
+     * in HTML it is ignored only for the raw-text elements below */
+    else if (self_closing && (in_svg_here || (t != "script" && t != "style" && t != "title" && t != "textarea"))) return;
+    if (is_raw_text(t) && (!svg_ctx || t == "script" || t == "style" || t == "title")) {
       /* read raw content until </tag> */
       std::string close = "</" + t;
       size_t e = src.find(close, pos);
@@ -333,6 +449,7 @@ struct HtmlParser {
       }
       Node* txt = new Node();
       txt->type = N_TEXT;
+      if (el->in_svg) { txt->in_svg = true; txt->ns = "svg"; }
       if (t == "title") {
         /* <title> is RCDATA: decode character references */
         std::string decoded;
@@ -490,20 +607,18 @@ Document* html_parse_document(const std::string& bytes) {
       if (c->type == N_ELEMENT && c->tag == "head") { d->head = c; break; }
   }
   if (d->head) doc_find_title(d->head, &d->title);
-  /* mark svg subtrees */
-  std::function<void(Node*)> mark = [&](Node* n) {
-    for (Node* c : n->children) {
-      if (c->type == N_ELEMENT && c->tag == "svg") c->in_svg = true;
-      if (c->in_svg) {
-        c->ns = "svg";
-        for (auto& cc : c->children) { cc->in_svg = true; cc->ns = "svg"; std::function<void(Node*)> m2 = [&](Node* x) {
-          for (Node* k : x->children) { k->in_svg = true; k->ns = "svg"; m2(k); }
-        }; m2(c); }
-      }
-      mark(c);
-    }
+  /* mark svg subtrees (parser already flags them; this pass also covers
+   * nodes moved by structure synthesis and stops at integration points,
+   * whose HTML contents are not SVG) */
+  std::function<void(Node*, bool)> mark = [&](Node* n, bool parent_svg) {
+    bool is_svg = parent_svg || (n->type == N_ELEMENT && lc(n->tag) == "svg");
+    std::string lt = lc(n->tag);
+    bool integration = is_svg && n->type == N_ELEMENT &&
+                       (lt == "foreignobject" || lt == "desc" || lt == "title");
+    if (is_svg) { n->in_svg = true; n->ns = "svg"; }
+    for (Node* c : n->children) mark(c, is_svg && !integration);
   };
-  mark(d->root);
+  mark(d->root, false);
   return d;
 }
 
@@ -524,21 +639,16 @@ std::vector<Node*> html_parse_fragment(const std::string& html) {
   if (p.body_el) p.body_el->children.clear();
   else p.doc->children.clear();
   node_free(p.doc);
-  /* recursively keep ns marking for svg fragments */
-  std::function<void(Node*)> mark = [&](Node* n) {
-    for (Node* c : n->children) {
-      if (c->type == N_ELEMENT && c->tag == "svg") {
-        std::function<void(Node*)> m2 = [&](Node* x) {
-          x->in_svg = true;
-          x->ns = "svg";
-          for (Node* k : x->children) m2(k);
-        };
-        m2(c);
-      }
-      mark(c);
-    }
+  /* recursively keep ns marking for svg fragments (roots included) */
+  std::function<void(Node*, bool)> mark = [&](Node* n, bool parent_svg) {
+    bool is_svg = parent_svg || (n->type == N_ELEMENT && lc(n->tag) == "svg");
+    std::string lt = lc(n->tag);
+    bool integration = is_svg && n->type == N_ELEMENT &&
+                       (lt == "foreignobject" || lt == "desc" || lt == "title");
+    if (is_svg) { n->in_svg = true; n->ns = "svg"; }
+    for (Node* c : n->children) mark(c, is_svg && !integration);
   };
-  for (Node* c : out) mark(c);
+  for (Node* c : out) mark(c, false);
   return out;
 }
 

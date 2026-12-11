@@ -13,18 +13,18 @@ T=x86_64-windows-gnu
 mkdir -p $OUT/webp
 
 CFLAGS="-O2 -I$QJS -Ithirdparty/winshim -DCONFIG_VERSION=\"\\\"$QVER\\\"\""
-echo "[1/6] QuickJS (C)"
+echo "[1/7] QuickJS (C)"
 $ZIG cc -target $T -O1 -I$QJS -Ithirdparty/winshim -DCONFIG_VERSION="\"$QVER\"" -c $QJS/quickjs.c -o $OUT/qjs_quickjs.o
 for f in libregexp libunicode cutils dtoa; do
   $ZIG cc -target $T -O2 -I$QJS -Ithirdparty/winshim -DCONFIG_VERSION="\"$QVER\"" -c $QJS/$f.c -o $OUT/qjs_$f.o
 done
 
-echo "[2/6] zlib"
+echo "[2/7] zlib"
 for f in adler32 crc32 inflate inffast inftrees zutil deflate trees; do
   $ZIG cc -target $T -O2 -I$ZLIB -c $ZLIB/$f.c -o $OUT/z_$f.o
 done
 
-echo "[3/6] libwebp (vendored decoder)"
+echo "[3/7] libwebp (vendored decoder)"
 WP_SRCS=""
 for f in $WEBP/src/dec/*.c $WEBP/src/utils/*.c $WEBP/src/dsp/*.c; do
   b=$(basename $f .c)
@@ -36,10 +36,20 @@ for f in $WP_SRCS; do
 done
 wait
 
-echo "[4/6] fonts"
+echo "[4/7] LunaSVG + PlutoVG (vendored SVG renderer, compiled from source)"
+SVG=thirdparty/svg
+PLUTO=$SVG/plutovg
+for f in plutovg-blend plutovg-canvas plutovg-font plutovg-matrix plutovg-paint plutovg-path plutovg-rasterize plutovg-surface plutovg-ft-math plutovg-ft-raster plutovg-ft-stroker; do
+  $ZIG cc -target $T -O2 -DPLUTOVG_BUILD -DPLUTOVG_BUILD_STATIC -I$PLUTO/include -I$PLUTO/source -Wno-sign-compare -Wno-unused-function -c $PLUTO/source/$f.c -o $OUT/pluto_$f.o
+done
+for f in lunasvg graphics svgelement svggeometryelement svgpaintelement svgparser svgproperty svglayoutstate svgrenderstate svgtextelement; do
+  $ZIG c++ -target $T -std=c++17 -O2 -DLUNASVG_BUILD -DLUNASVG_BUILD_STATIC -I$SVG/include -I$SVG/source -I$PLUTO/include -Wno-sign-compare -Wno-unused-function -c $SVG/source/$f.cpp -o $OUT/luna_$f.o
+done
+
+echo "[5/7] fonts"
 $ZIG cc -target $T -O2 -c thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
-echo "[5/6] engine modules (C++)"
+echo "[6/7] engine modules (C++)"
 for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api; do
   $ZIG c++ -target $T -std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -c src/$f.cpp -o $OUT/$f.o
 done
@@ -47,9 +57,9 @@ $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c test/engine_main.cpp -o $OUT/eng
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c app/browser_main.cpp -o $OUT/browser_main.o
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c app/browser_win32.cpp -o $OUT/browser_win32.o
 
-echo "[6/6] square.dll + executables"
+echo "[7/7] square.dll + executables"
 $ZIG c++ -target $T -shared -o $OUT/square.dll \
-  $OUT/qjs_*.o $OUT/z_*.o $OUT/webp/*.o $OUT/fonts_embed.o $OUT/square_*.o \
+  $OUT/qjs_*.o $OUT/z_*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/fonts_embed.o $OUT/square_*.o \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d build-win/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm

@@ -60,6 +60,8 @@ struct Tab {
   std::vector<std::string> history;
   size_t hpos = 0;
   bool pending_replace = false; /* next READY replaces history[hpos] (redirect) */
+  std::string stale_url; /* engine URL at navigation start; ignored by the
+                            poll until the new document's URL replaces it */
 
   void push_history(const std::string& u) {
     if (!history.empty() && history[hpos] == u) return;
@@ -346,9 +348,13 @@ static void ui_navigate(const std::string& url_in) {
   std::string url = normalize_url(url_in);
   if (url.empty()) return;
   Tab& t = cur_tab();
+  { const char* s = square_get_url(t.inst); t.stale_url = s ? s : ""; }
   t.url = url;
   t.push_history(url);
   t.pending_replace = true; /* a redirect on this load updates this entry */
+  g_ui.addr_focused = false; /* committed navigation: field follows the page */
+  g_ui.address = url;
+  addr_caret_end();
   square_load_url(t.inst, url.c_str());
 }
 
@@ -365,6 +371,7 @@ static void tab_go(int delta) {
     if (!t.can_forward()) return;
     np = t.hpos + 1;
   }
+  { const char* s = square_get_url(t.inst); t.stale_url = s ? s : ""; }
   t.hpos = np;
   t.url = t.history[np];
   t.pending_replace = false;
@@ -572,7 +579,8 @@ static void ui_draw_nav(HDC dc) {
     HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
     int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
     if (i < 2) {
-      int d = i == 0 ? -1 : 1;
+      /* back arrow points left, forward arrow points right */
+      int d = i == 0 ? 1 : -1;
       int a = ui_px(4), b = ui_px(5), c = ui_px(1);
       MoveToEx(dc, cx + a * d, cy, nullptr);
       LineTo(dc, cx - a * d, cy);
@@ -820,28 +828,35 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_TIMER: {
-      /* poll every tab: keep titles/urls fresh, sync the field for the active one */
+      /* Poll every tab every tick: the engine URL changes on redirects during
+       * loading, on link clicks, JS navigation and history.pushState(), none
+       * of which necessarily coincides with a READY transition. Syncing only
+       * on READY left the field stuck on the originally typed address. */
       for (size_t i = 0; i < g_ui.tabs.size(); i++) {
         Tab& t = g_ui.tabs[i];
         int st = square_get_state(t.inst);
-        if (st == t.last_state) continue;
-        t.last_state = st;
-        if (st == SQ_STATE_READY || st == SQ_STATE_ERROR) {
-          const char* title = square_get_title(t.inst);
-          if (title && *title) t.title = title;
-          const char* cur = square_get_url(t.inst);
-          std::string cu = (cur && *cur) ? cur : t.url;
+        bool state_changed = (st != t.last_state);
+        if (state_changed) t.last_state = st;
+        const char* cur = square_get_url(t.inst);
+        std::string cu = (cur && *cur) ? cur : "";
+        if (!cu.empty() && cu != t.url && cu != t.stale_url) {
           if (t.pending_replace && !t.history.empty()) {
             t.history[t.hpos] = cu; /* redirect: canonicalize this entry */
             t.pending_replace = false;
-          } else if (!cu.empty() && (t.history.empty() || t.history[t.hpos] != cu)) {
+          } else if (t.history.empty() || t.history[t.hpos] != cu) {
             t.push_history(cu);    /* link click / JS navigation */
           }
-          if (!cu.empty()) t.url = cu;
-          if (i == g_ui.active && !g_ui.addr_focused) {
-            g_ui.address = t.url;
-            addr_caret_end();
-          }
+          t.url = cu;
+        }
+        if (state_changed && (st == SQ_STATE_READY || st == SQ_STATE_ERROR)) {
+          const char* title = square_get_title(t.inst);
+          if (title && *title) t.title = title;
+          t.pending_replace = false; /* load settled without a redirect */
+        }
+        if (i == g_ui.active && !g_ui.addr_focused && !t.url.empty() &&
+            g_ui.address != t.url) {
+          g_ui.address = t.url;
+          addr_caret_end();
         }
       }
       if (!g_ui.tabs.empty()) {

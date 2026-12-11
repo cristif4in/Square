@@ -306,6 +306,17 @@ JSValue js_tag(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   return JS_NewStringLen(ctx, t.c_str(), t.size());
 }
 
+/* HTML attribute names are case-insensitive (stored lowercase); SVG names
+ * are case-sensitive (viewBox, preserveAspectRatio, ...). Set used to
+ * lowercase while get did not, so setAttribute('data-Foo', v) followed by
+ * getAttribute('data-Foo') returned null here but the value in browsers --
+ * the direct cause of ".substring of null" crashes in page code. */
+static std::string attr_key(Node* n, const char* name) {
+  if (!name) return "";
+  if (n && (n->ns == "svg" || n->in_svg)) return name;
+  return plat_lc(name);
+}
+
 JSValue js_get_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Node* n = argc > 0 ? unwrap_node(argv[0]) : nullptr;
   const char* name = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
@@ -313,7 +324,7 @@ JSValue js_get_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
     if (name) JS_FreeCString(ctx, name);
     return JS_NULL;
   }
-  const std::string* v = n->attr(name);
+  const std::string* v = n->attr(attr_key(n, name).c_str());
   JSValue r = v ? JS_NewStringLen(ctx, v->c_str(), v->size()) : JS_NULL;
   JS_FreeCString(ctx, name);
   return r;
@@ -332,7 +343,7 @@ JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
 #ifdef LAYOUT_DEBUG
   if (getenv("SQRL_PROBE")) fprintf(stderr, "[probe] set_attr node=%p name=%s\n", (void*)n, name);
 #endif
-  n->set_attr(plat_lc(name), val ? val : "");
+  n->set_attr(attr_key(n, name), val ? val : "");
   JS_FreeCString(ctx, name);
   if (val) JS_FreeCString(ctx, val);
 mark_dirty_node(inst, n);
@@ -344,7 +355,7 @@ JSValue js_remove_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   Node* n = argc > 0 ? unwrap_node(argv[0]) : nullptr;
   const char* name = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
   if (n && name) {
-    n->remove_attr(plat_lc(name));
+    n->remove_attr(attr_key(n, name));
 mark_dirty_node(inst, n);
   }
   if (name) JS_FreeCString(ctx, name);
@@ -354,7 +365,7 @@ mark_dirty_node(inst, n);
 JSValue js_has_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Node* n = argc > 0 ? unwrap_node(argv[0]) : nullptr;
   const char* name = argc > 1 ? JS_ToCString(ctx, argv[1]) : nullptr;
-  bool has = n && name && n->attr(name) != nullptr;
+  bool has = n && name && n->attr(attr_key(n, name).c_str()) != nullptr;
   if (name) JS_FreeCString(ctx, name);
   return JS_NewBool(ctx, has);
 }

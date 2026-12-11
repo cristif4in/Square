@@ -170,7 +170,8 @@ void replaced_intrinsic(Node* el, LayoutCtx& lc, float* w, float* h) {
       }
     }
   } else if (el->tag == "svg") {
-    const std::string* vb = el->attr("viewbox");
+    const std::string* vb = el->attr("viewBox"); /* parser stores canonical SVG case */
+    if (!vb) vb = el->attr("viewbox");
     if (vb) {
       float nums[4] = {0, 0, 0, 0};
       int k = 0;

@@ -264,7 +264,9 @@ static bool attr_sel_match(const Node* el, const AttrSel& a) {
 }
 
 static bool compound_match(const Node* el, const SelPart& part) {
-  if (!part.tag.empty() && part.tag != "*" && el->tag != part.tag) return false;
+  /* part.tag is lowercased by the CSS parser; SVG element tags may carry
+   * canonical camelCase (linearGradient, clipPath, ...), so compare lowered */
+  if (!part.tag.empty() && part.tag != "*" && lc(el->tag) != part.tag) return false;
   for (auto& id : part.ids) {
     const std::string* v = el->attr("id");
     if (!v || *v != id) return false;

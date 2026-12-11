@@ -42,6 +42,8 @@ struct Tab {
   int last_state = -1;
   std::vector<std::string> history;
   size_t hpos = 0;
+  std::string stale_url; /* engine URL at navigation start; ignored by the
+                            poll until the new document's URL replaces it */
 
   void push_history(const std::string& u) {
     if (!history.empty() && history[hpos] == u) return;
@@ -56,6 +58,8 @@ struct Tab {
   bool can_back() const { return hpos > 0; }
   void go_back(square_instance* i) {
     if (!can_back()) return;
+    const char* s = square_get_url(i);
+    stale_url = s ? s : "";
     hpos--;
     url = history[hpos];
     square_load_url(i, url.c_str());
@@ -430,8 +434,12 @@ static void ui_navigate(BrowserUI& ui, std::string url) {
         url = "https://" + url;
     }
   }
+  { const char* s = square_get_url(ui.cur_inst()); ui.cur().stale_url = s ? s : ""; }
   ui.cur().url = url;
   ui.cur().push_history(url);
+  ui.addr_focused = false; /* committed navigation: field follows the page */
+  ui.address = url;
+  addr_caret_end(ui);
   square_load_url(ui.cur_inst(), url.c_str());
 }
 
@@ -721,18 +729,22 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
       Tab& t = ui.tabs[i];
       int st = square_get_state(t.inst);
       if (st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR) any_loading = true;
-      if (st == t.last_state) continue;
-      t.last_state = st;
-      changed = true;
-      if (st == SQ_STATE_READY || st == SQ_STATE_ERROR) {
+      bool state_changed = (st != t.last_state);
+      if (state_changed) { t.last_state = st; changed = true; }
+      /* URL changes on redirects, link clicks and JS navigation do not
+       * coincide with READY transitions: poll it every pass (ignoring the
+       * previous page URL still reported while the next load is starting) */
+      {
+        const char* cur = square_get_url(t.inst);
+        if (cur && *cur && t.stale_url != cur && t.url != cur) t.url = cur;
+      }
+      if (i == ui.active && !ui.addr_focused && !t.url.empty() && ui.address != t.url) {
+        ui.address = t.url;
+        addr_caret_end(ui);
+      }
+      if (state_changed && (st == SQ_STATE_READY || st == SQ_STATE_ERROR)) {
         const char* title = square_get_title(t.inst);
         if (title && *title) t.title = title;
-        const char* cur = square_get_url(t.inst);
-        if (cur && *cur) t.url = cur;
-        if (i == ui.active && !ui.addr_focused) {
-          ui.address = t.url;
-          addr_caret_end(ui);
-        }
         if (i == ui.active) {
           const std::string& ti = ui.tabs[ui.active].title;
           std::string tt = (ti.empty() ? "Square" : ti) + std::string(" — Square");

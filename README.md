@@ -25,6 +25,11 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 â
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
 - **Renderer** - software rasterizer: might not run as fast as chromium.
+- **SVG** - LunaSVG + PlutoVG (vendored under `thirdparty/svg`, compiled
+  from source by the build scripts) rasterize inline `<svg>`, CSS
+  background SVGs and SVG images. The HTML parser switches to an SVG
+  foreign-content context inside `<svg>` (canonical tag/attribute casing,
+  self-closing elements, integration points).
 - **JavaScript** - embedded QuickJS + a API layers and additions.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
   static + with automatic HTTP/1.1 fallback.
@@ -74,4 +79,4 @@ Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
 bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.
 
 Licensed: project code MIT. Vendored: QuickJS (MIT), stb (public domain),
-Inter font (SIL OFL 1.1), zlib (zlib license).
+Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT).

@@ -371,7 +371,12 @@ class SQNode {
     this._ptr = ptr;
   }
   get nodeType() { return C.nodeType(this._ptr); }
-  get tagName() { const t = C.tag(this._ptr); return typeof t === 'string' ? t.toUpperCase() : t; }
+  get tagName() {
+    const t = C.tag(this._ptr);
+    if (typeof t !== 'string') return t;
+    /* SVG elements keep their adjusted case (foreignObject, ...); HTML uppercases */
+    return C.nsUri(this._ptr) === 'http://www.w3.org/2000/svg' ? t : t.toUpperCase();
+  }
   get nodeName() { return C.tag(this._ptr); }
   get namespaceURI() { return C.nsUri(this._ptr); }
   get parentNode() { return wrap(C.parent(this._ptr)); }
@@ -420,16 +425,45 @@ class SQNode {
   get id() { return C.attr(this._ptr, 'id') || ''; }
   /* common URL attributes as properties. Browsers return "" (never null) for
    * a present element with no attribute, so code like `el.src.substring(5)`
-   * in Google's bootstrap cannot crash. Undefined is kept only for tags that
-   * do not have the property at all. */
-  get href() { return this._is_tag('a') || this._is_tag('link') || this._is_tag('area')
+   * in page bootstrap scripts cannot crash. Undefined is kept only for tags
+   * that do not have the property at all. */
+  get href() { return this._is_tag('a') || this._is_tag('link') || this._is_tag('area') ||
+                    this._is_tag('base')
                     ? (C.attr(this._ptr, 'href') || '') : undefined; }
   set href(v) { if (v !== undefined) C.setAttr(this._ptr, 'href', String(v)); }
   get src() { return this._is_tag('img') || this._is_tag('script') || this._is_tag('iframe') ||
                     this._is_tag('video') || this._is_tag('audio') || this._is_tag('source') ||
-                    this._is_tag('embed') || this._is_tag('track')
+                    this._is_tag('embed') || this._is_tag('track') || this._is_tag('input')
                     ? (C.attr(this._ptr, 'src') || '') : undefined; }
   set src(v) { if (v !== undefined) C.setAttr(this._ptr, 'src', String(v)); }
+  /* more reflected string properties, same ""-not-null rule, tag-gated */
+  get action() { return this._is_tag('form') ? (C.attr(this._ptr, 'action') || '') : undefined; }
+  set action(v) { if (v !== undefined) C.setAttr(this._ptr, 'action', String(v)); }
+  get cite() { return this._is_tag('blockquote') || this._is_tag('q') ||
+                     this._is_tag('del') || this._is_tag('ins')
+                     ? (C.attr(this._ptr, 'cite') || '') : undefined; }
+  set cite(v) { if (v !== undefined) C.setAttr(this._ptr, 'cite', String(v)); }
+  get data() { return this._is_tag('object') ? (C.attr(this._ptr, 'data') || '') : undefined; }
+  set data(v) { if (v !== undefined) C.setAttr(this._ptr, 'data', String(v)); }
+  get poster() { return this._is_tag('video') ? (C.attr(this._ptr, 'poster') || '') : undefined; }
+  set poster(v) { if (v !== undefined) C.setAttr(this._ptr, 'poster', String(v)); }
+  get name() { return this._is_tag('form') || this._is_tag('input') || this._is_tag('button') ||
+                     this._is_tag('select') || this._is_tag('textarea') || this._is_tag('iframe') ||
+                     this._is_tag('object') || this._is_tag('a') || this._is_tag('area') ||
+                     this._is_tag('map') || this._is_tag('meta') || this._is_tag('param') ||
+                     this._is_tag('frame')
+                     ? (C.attr(this._ptr, 'name') || '') : undefined; }
+  set name(v) { if (v !== undefined) C.setAttr(this._ptr, 'name', String(v)); }
+  get type() {
+    if (this._is_tag('button')) return C.attr(this._ptr, 'type') || 'submit';
+    if (this._is_tag('input')) return C.attr(this._ptr, 'type') || 'text';
+    if (this._is_tag('script') || this._is_tag('link') || this._is_tag('style') ||
+        this._is_tag('embed') || this._is_tag('object') || this._is_tag('source') ||
+        this._is_tag('track'))
+      return C.attr(this._ptr, 'type') || '';
+    return undefined;
+  }
+  set type(v) { if (v !== undefined) C.setAttr(this._ptr, 'type', String(v)); }
   _is_tag(t) { return this.nodeType === 1 && String(this.tagName || '').toLowerCase() === t; }
   /* shadow tree: JS-side fragment attached to the element; contents are
    * queryable from script but not painted by the layout engine */
@@ -609,6 +643,9 @@ class SQNode {
   blur() {}
   click() {}
   scrollIntoView() {}
+  scrollTo() {}
+  scrollBy() {}
+  scroll() {}
   submit() {
     if (String(this.tagName || '').toLowerCase() === 'form') __sqSubmitForm(this);
   }
@@ -773,6 +810,7 @@ class SQDocument extends SQNode {
   get compatMode() { return 'CSS1Compat'; }
   get readyState() { return globalThis.__sq_ready_state || 'loading'; }
   hasFocus() { return true; }
+  execCommand() { return false; }
   get fonts() {
     return this._fonts || (this._fonts = {
       ready: Promise.resolve(), status: 'loaded',
@@ -1587,7 +1625,7 @@ globalThis.visualViewport = {
   scale: 1, devicePixelRatio: 1,
   addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }
 };
-/* CSS namespace: Google's bootstrap and many libraries touch CSS.escape /
+/* CSS namespace: page bootstraps and many libraries touch CSS.escape /
  * CSS.supports unconditionally. Provide a real implementation rather than
  * leaving the global undefined. */
 const __sq_css_props = new Set([
@@ -1657,14 +1695,52 @@ globalThis.scrollTo = () => {};
 globalThis.scrollBy = () => {};
 globalThis.scroll = () => {};
 globalThis.alert = () => {};
+/* window.open: no popup support, so navigate this tab (an absent open()
+ * made page code throw "not a function"); blank targets just return window */
+globalThis.open = (u) => {
+  if (u !== undefined && u !== null && String(u) !== '' && String(u) !== 'about:blank') {
+    try { globalThis.__sq_navigate(String(u)); } catch (e) {}
+  }
+  return globalThis;
+};
+globalThis.print = () => {};
+globalThis.find = () => false;
+globalThis.postMessage = (msg) => {
+  try {
+    const ev = new SQEvent('message');
+    ev.data = msg;
+    ev.origin = globalThis.location ? globalThis.location.origin : '';
+    ev.source = globalThis;
+    const ls = listeners.get('message');
+    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+    if (typeof globalThis.onmessage === 'function') { try { globalThis.onmessage(ev); } catch (e) {} }
+  } catch (e) {}
+};
 globalThis.confirm = () => false;
 globalThis.prompt = () => null;
+function __sqSetHistoryUrl(url) {
+  if (url === undefined || url === null) return;
+  let abs = '';
+  try { abs = globalThis.__sq_history_url ? globalThis.__sq_history_url(String(url)) : ''; } catch (e) {}
+  if (typeof abs !== 'string' || !abs) {
+    try { abs = new URLShim(String(url), globalThis.location ? globalThis.location.href : '').href; } catch (e) { return; }
+  }
+  globalThis.__sq_url = abs;
+  const loc = globalThis.location;
+  if (loc) {
+    const nu = new URLShim(abs);
+    loc._href = abs;
+    loc.protocol = nu.protocol; loc.host = nu.host; loc.hostname = nu.hostname;
+    loc.port = nu.port; loc.pathname = nu.pathname; loc.search = nu.search;
+    loc.hash = nu.hash; loc.origin = nu.origin;
+  }
+}
 globalThis.history = {
   state: null,
   length: 1,
   scrollRestoration: 'auto',
-  pushState(s) { this.state = s; },
-  replaceState(s) { this.state = s; },
+  pushState(s, t, url) { this.state = s; __sqSetHistoryUrl(url); },
+  replaceState(s, t, url) { this.state = s; __sqSetHistoryUrl(url); },
   back() {}, forward() {}, go() {}
 };
 globalThis.window = globalThis;
@@ -1841,6 +1917,40 @@ globalThis.__sq_window_load = function() {
     if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) { console.error(e && e.stack || e); } }
   } catch (e) { console.error(e && e.stack || e); }
 };
+/* uncaught JS exceptions and unhandled promise rejections reach page
+ * handlers (window.onerror / 'error' and 'unhandledrejection' listeners);
+ * the engine logs them separately, and these dispatchers never throw */
+globalThis.__sq_dispatch_error = function(exc) {
+  if (globalThis.__sq_err_dispatching) return;
+  globalThis.__sq_err_dispatching = true;
+  try {
+    const ev = new SQEvent('error');
+    ev.message = exc && exc.message ? String(exc.message) : String(exc === undefined ? '' : exc);
+    ev.filename = '';
+    ev.lineno = 0;
+    ev.colno = 0;
+    ev.error = exc;
+    if (typeof globalThis.onerror === 'function') {
+      try { globalThis.onerror(ev.message, ev.filename, ev.lineno, ev.colno, exc); } catch (e) {}
+    }
+    const ls = listeners.get('error');
+    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+  } catch (e) {}
+  globalThis.__sq_err_dispatching = false;
+};
+globalThis.__sq_dispatch_unhandled_rejection = function(reason) {
+  if (globalThis.__sq_err_dispatching) return;
+  try {
+    const ev = new SQEvent('unhandledrejection');
+    ev.reason = reason;
+    ev.promise = null;
+    const ls = listeners.get('unhandledrejection');
+    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+    if (typeof globalThis.onunhandledrejection === 'function') {
+      try { globalThis.onunhandledrejection(ev); } catch (e) {}
+    }
+  } catch (e) {}
+};
 /* expose internals for the C click dispatcher */
 globalThis.__sqDispatch = function(node, ev) {
   const r = dispatchImpl(node, ev);
@@ -1940,7 +2050,7 @@ try {
 } catch (e) {}
 
 /* ---- Fetch API primitives (Headers / Request / Response) ----
- * Google's bootstrap and many analytics bundles construct a Request before
+ * Page bootstraps and many analytics bundles construct a Request before
  * calling fetch; without these they throw "Request is not defined". */
 class SQHeaders {
   constructor(init) {
@@ -2304,7 +2414,47 @@ void report_js_exception(Instance* inst) {
   engine_log(3, "[js error] %s%s", m.c_str(), st ? st : "");
   if (st) JS_FreeCString(ctx, st);
   JS_FreeValue(ctx, stack);
+  /* notify page error handlers (the prelude dispatcher never throws and
+   * guards re-entry; anything escaping it is discarded, not re-reported) */
+  {
+    JSValue g = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_dispatch_error");
+    if (JS_IsFunction(ctx, fn)) {
+      JSValue dup = JS_DupValue(ctx, exc);
+      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &dup);
+      JS_FreeValue(ctx, dup);
+      if (JS_IsException(r)) { JSValue e2 = JS_GetException(ctx); JS_FreeValue(ctx, e2); }
+      JS_FreeValue(ctx, r);
+    }
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, g);
+  }
   JS_FreeValue(ctx, exc);
+}
+
+/* dispatch queued unhandled-rejection reports to page listeners */
+void pump_rejections(Instance* inst) {
+  JSContext* ctx = inst->jctx;
+  if (!ctx) return;
+  std::vector<JSValue> pending;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    pending.swap(inst->pending_rejections);
+  }
+  if (pending.empty()) return;
+  JSValue g = JS_GetGlobalObject(ctx);
+  JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_dispatch_unhandled_rejection");
+  bool have_fn = JS_IsFunction(ctx, fn);
+  JS_FreeValue(ctx, g);
+  for (JSValue reason : pending) {
+    if (have_fn) {
+      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &reason);
+      if (JS_IsException(r)) { JSValue e2 = JS_GetException(ctx); JS_FreeValue(ctx, e2); }
+      JS_FreeValue(ctx, r);
+    }
+    JS_FreeValue(ctx, reason);
+  }
+  JS_FreeValue(ctx, fn);
 }
 
 static void fire_timer(Instance* inst, Timer& t) {
