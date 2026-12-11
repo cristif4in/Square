@@ -1182,6 +1182,7 @@ void page_main(Instance* inst, std::string url) {
     setfn("setTitle", js_set_title_fn, 1);
     setfn("rect", js_rect_of, 1);
     setfn("__sq_perf_now", js_perf_now, 0);
+    setfn("__sq_scroll_set", js_scroll_set, 1);
     setfn("__sq_start_view_transition", js_start_view_transition, 1);
     setfn("__sq_navigate", js_navigate_to, 1);
     setfn("__sq_history_url", js_history_url, 1);

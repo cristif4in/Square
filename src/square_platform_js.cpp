@@ -422,6 +422,7 @@ class SQNode {
   }
   get innerHTML() { return C.getHtml(this._ptr); }
   set innerHTML(v) { C.setHtml(this._ptr, String(v)); }
+  get outerHTML() { return C.getHtml(this._ptr); }
   get id() { return C.attr(this._ptr, 'id') || ''; }
   /* common URL attributes as properties. Browsers return "" (never null) for
    * a present element with no attribute, so code like `el.src.substring(5)`
@@ -633,19 +634,113 @@ class SQNode {
   addEventListener(type, fn, opts) { addEventListenerImpl(this, type, fn, opts); }
   removeEventListener(type, fn, opts) { removeEventListenerImpl(this, type, fn, opts); }
   dispatchEvent(ev) { return dispatchImpl(this, ev); }
+  /* viewport-relative rect (C.rect is in page coordinates) */
   getBoundingClientRect() {
     const r = C.rect(this._ptr);
-    return { x: r[0], y: r[1], width: r[2], height: r[3], top: r[1], left: r[0], right: r[0] + r[2], bottom: r[1] + r[3], toJSON(){} };
+    const top = r[1] - (globalThis.__sq_scroll_y || 0);
+    return { x: r[0], y: top, width: r[2], height: r[3], top: top, left: r[0], right: r[0] + r[2], bottom: top + r[3], toJSON(){} };
   }
   get offsetWidth() { return C.rect(this._ptr)[2]; }
   get offsetHeight() { return C.rect(this._ptr)[3]; }
+  /* identity / equality / tree position */
+  isSameNode(other) {
+    if (other === this) return true;
+    return !!(other && this._ptr !== null && this._ptr !== undefined && other._ptr === this._ptr);
+  }
+  isEqualNode(other) {
+    if (!other || other.nodeType !== this.nodeType) return false;
+    if (other === this || this.isSameNode(other)) return true;
+    if (this.nodeType === 3 || this.nodeType === 8)
+      return String(this.textContent || '') === String(other.textContent || '');
+    if (this.nodeType === 1) {
+      if (String(this.tagName || '') !== String(other.tagName || '')) return false;
+      const an = this.getAttributeNames ? this.getAttributeNames() : [];
+      if (!other.getAttributeNames || an.length !== other.getAttributeNames().length) return false;
+      for (const n of an) if (this.getAttribute(n) !== other.getAttribute(n)) return false;
+    }
+    const ac = this.childNodes || [], bc = other.childNodes || [];
+    if (ac.length !== bc.length) return false;
+    for (let i = 0; i < ac.length; i++) if (!ac[i].isEqualNode || !ac[i].isEqualNode(bc[i])) return false;
+    return true;
+  }
+  compareDocumentPosition(other) {
+    if (!other) throw new TypeError('compareDocumentPosition: node expected');
+    if (this.isSameNode(other)) return 0;
+    const contains = (anc, node) => { let c = node; while (c) { if (c === anc || (anc && node && anc._ptr !== null && anc._ptr !== undefined && c._ptr === anc._ptr)) return true; c = c.parentNode; } return false; };
+    if (contains(other, this)) return 16; /* other contains this */
+    if (contains(this, other)) return 32; /* this contains other */
+    const chain = (n) => { const a = []; let c = n; while (c) { a.push(c); c = c.parentNode; } return a.reverse(); };
+    const a = chain(this), b = chain(other);
+    if (!a.length || !b.length || a[0] !== b[0]) return 1 | 64 | 4; /* disconnected */
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    const parent = a[i - 1];
+    const kids = parent ? [].slice.call(parent.childNodes || []) : [];
+    return kids.indexOf(b[i]) < kids.indexOf(a[i]) ? 2 : 4; /* preceding / following */
+  }
+  getRootNode() {
+    let cur = this;
+    while (cur && cur.parentNode) cur = cur.parentNode;
+    return cur || this;
+  }
   focus() {}
   blur() {}
-  click() {}
-  scrollIntoView() {}
-  scrollTo() {}
-  scrollBy() {}
-  scroll() {}
+  /* activation behavior: dispatch a click, then follow the default action
+   * for anchors and submit buttons (unless a handler prevented it) */
+  click() {
+    const ev = new SQEvent('click', { bubbles: true, cancelable: true });
+    ev.target = this;
+    try { dispatchImpl(this, ev); } catch (e) {}
+    if (ev.defaultPrevented) return;
+    try {
+      const tag = String(this.tagName || '').toLowerCase();
+      if ((tag === 'a' || tag === 'area')) {
+        const href = this.getAttribute ? this.getAttribute('href') : null;
+        if (href) globalThis.__sq_navigate(href);
+      } else if (tag === 'button' || tag === 'input') {
+        const ty = String(this.type || '').toLowerCase();
+        const form = this.closest ? this.closest('form') : null;
+        if (form && (ty === 'submit' || ty === 'image')) form.submit();
+      } else if (tag === 'label') {
+        let target = this.control || null;
+        if (!target) {
+          const id = this.getAttribute ? this.getAttribute('for') : null;
+          if (id) target = document.getElementById(id);
+        }
+        if (target && target !== this && target.click) target.click();
+      }
+    } catch (e) {}
+  }
+  scrollIntoView(options) {
+    try {
+      const r = this.getBoundingClientRect();
+      if (!r || (!r.width && !r.height)) return;
+      const block = options && options.block ? String(options.block) : 'start';
+      const cur = globalThis.__sq_scroll_y || 0;
+      const vh = globalThis.innerHeight || 0;
+      let target;
+      if (block === 'center') target = cur + r.top - Math.max(0, (vh - r.height) / 2);
+      else if (block === 'end' || block === 'nearest') target = cur + r.bottom - vh;
+      else target = cur + r.top;
+      if (typeof globalThis.__sq_scroll_set === 'function')
+        globalThis.__sq_scroll_set(Math.max(0, target));
+    } catch (e) {}
+  }
+  /* inner-container scrolling is not modeled: delegate the delta to the
+   * window scroller so calls at least move the right way */
+  scrollTo(x, y) {
+    let top = 0;
+    if (x && typeof x === 'object') top = typeof x.top === 'number' ? x.top : 0;
+    else if (typeof y === 'number') top = y;
+    try { globalThis.scrollBy(0, top); } catch (e) {}
+  }
+  scrollBy(x, y) {
+    let dy = 0;
+    if (x && typeof x === 'object') dy = typeof x.top === 'number' ? x.top : 0;
+    else if (typeof y === 'number') dy = y;
+    try { globalThis.scrollBy(0, dy); } catch (e) {}
+  }
+  scroll() { this.scrollTo.apply(this, arguments); }
   submit() {
     if (String(this.tagName || '').toLowerCase() === 'form') __sqSubmitForm(this);
   }
@@ -811,6 +906,43 @@ class SQDocument extends SQNode {
   get readyState() { return globalThis.__sq_ready_state || 'loading'; }
   hasFocus() { return true; }
   execCommand() { return false; }
+  createRange() { return new SQRange(); }
+  getSelection() { return globalThis.getSelection ? globalThis.getSelection() : null; }
+  importNode(node, deep) {
+    if (!node || typeof node.cloneNode !== 'function')
+      throw new TypeError('importNode: node expected');
+    return node.cloneNode(!!deep);
+  }
+  adoptNode(node) {
+    if (!node) throw new TypeError('adoptNode: node expected');
+    if (node.parentNode) node.parentNode.removeChild(node);
+    return node;
+  }
+  /* deepest element whose layout box contains the viewport point, topmost
+   * first (approximated from layout boxes; later/deeper paint order wins) */
+  elementsFromPoint(x, y) {
+    const px = Number(x) || 0;
+    const py = (Number(y) || 0) + (globalThis.__sq_scroll_y || 0);
+    let all = [];
+    try { all = [].slice.call(this.getElementsByTagName('*')); } catch (e) { return []; }
+    const hits = [];
+    for (const el of all) {
+      try {
+        const r = C.rect(el._ptr);
+        if (r[2] > 0 && r[3] > 0 && px >= r[0] && px < r[0] + r[2] && py >= r[1] && py < r[1] + r[3]) {
+          let depth = 0, a = el;
+          while (a) { depth++; a = a.parentNode; }
+          hits.push({ el: el, depth: depth, area: r[2] * r[3], order: hits.length });
+        }
+      } catch (e) {}
+    }
+    hits.sort((p, q) => (q.depth - p.depth) || (p.area - q.area) || (q.order - p.order));
+    return hits.map((h) => h.el);
+  }
+  elementFromPoint(x, y) {
+    const els = this.elementsFromPoint(x, y);
+    return els.length ? els[0] : null;
+  }
   get fonts() {
     return this._fonts || (this._fonts = {
       ready: Promise.resolve(), status: 'loaded',
@@ -1691,9 +1823,25 @@ globalThis.CSSStyleSheet = globalThis.CSSStyleSheet || class CSSStyleSheet {
   replace() { return Promise.resolve(this); }
   get styleSheet() { return this; }
 };
-globalThis.scrollTo = () => {};
-globalThis.scrollBy = () => {};
-globalThis.scroll = () => {};
+globalThis.scrollTo = function (x, y) {
+  let top = 0;
+  if (x && typeof x === 'object') top = typeof x.top === 'number' ? x.top : 0;
+  else if (typeof y === 'number') top = y;
+  else if (typeof x === 'number') top = 0;
+  if (typeof globalThis.__sq_scroll_set === 'function')
+    globalThis.__sq_scroll_set(Math.max(0, top));
+};
+globalThis.scrollBy = function (x, y) {
+  let dy = 0;
+  if (x && typeof x === 'object') dy = typeof x.top === 'number' ? x.top : 0;
+  else if (typeof y === 'number') dy = y;
+  globalThis.scrollTo(0, (globalThis.__sq_scroll_y || 0) + dy);
+};
+globalThis.scroll = globalThis.scrollTo;
+Object.defineProperty(globalThis, 'scrollY', { configurable: true, get: () => globalThis.__sq_scroll_y || 0 });
+Object.defineProperty(globalThis, 'pageYOffset', { configurable: true, get: () => globalThis.__sq_scroll_y || 0 });
+Object.defineProperty(globalThis, 'scrollX', { configurable: true, get: () => 0 });
+Object.defineProperty(globalThis, 'pageXOffset', { configurable: true, get: () => 0 });
 globalThis.alert = () => {};
 /* window.open: no popup support, so navigate this tab (an absent open()
  * made page code throw "not a function"); blank targets just return window */
@@ -1968,8 +2116,8 @@ const __NodeC = { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTIO
   ENTITY_REFERENCE_NODE: 5, ENTITY_NODE: 6, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8,
   DOCUMENT_NODE: 9, DOCUMENT_TYPE_NODE: 10, DOCUMENT_FRAGMENT_NODE: 11, NOTATION_NODE: 12,
   DOCUMENT_POSITION_DISCONNECTED: 1, DOCUMENT_POSITION_PRECEDING: 2,
-  DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 8,
-  DOCUMENT_POSITION_CONTAINED_BY: 16, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 32 };
+  DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINS: 16,
+  DOCUMENT_POSITION_CONTAINED_BY: 32, DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC: 64 };
 try { Object.assign(document.constructor.prototype, __NodeC); } catch (e) {}
 try { Object.assign(Object.getPrototypeOf(document.body) || {}, __NodeC); } catch (e) {}
 globalThis.Node = globalThis.Node || __NodeC;
@@ -2245,19 +2393,299 @@ globalThis.Image = function (w, h) {
   return img;
 };
 
-/* Selection/Range stubs */
-globalThis.getSelection = globalThis.getSelection || function () {
-  return { addRange() {}, removeAllRanges() {}, getRangeAt() { return null; }, toString() { return ''; } };
-};
-globalThis.Range = globalThis.Range || function () {
-  this.collapsed = true; this.commonAncestorContainer = document.body;
-  this.setStart = function () {}; this.setEnd = function () {};
-  this.collapse = function () {}; this.selectNode = function () {};
-  this.selectNodeContents = function () {}; this.deleteContents = function () {};
-  this.cloneContents = function () { return document.createDocumentFragment(); };
-  this.getBoundingClientRect = function () { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; };
-  this.getClientRects = function () { return { length: 0, item: function () { return null; } }; };
-};
+/* Range and Selection: endpoint-based (container node + offset) ranges
+ * over the live DOM; text extraction works across inline boundaries for
+ * the common cases (same-node and ancestor/descendant endpoints). */
+class SQRange {
+  constructor() {
+    this.startContainer = document.body || document.documentElement;
+    this.startOffset = 0;
+    this.endContainer = this.startContainer;
+    this.endOffset = 0;
+  }
+  get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+  get commonAncestorContainer() {
+    const chain = [];
+    let c = this.startContainer;
+    while (c) { chain.push(c); c = c.parentNode; }
+    let e = this.endContainer;
+    while (e) { if (chain.indexOf(e) >= 0) return e; e = e.parentNode; }
+    return document.body;
+  }
+  setStart(node, offset) { this.startContainer = node; this.startOffset = offset | 0; }
+  setEnd(node, offset) { this.endContainer = node; this.endOffset = offset | 0; }
+  _indexOf(node) {
+    const p = node && node.parentNode;
+    if (!p || !p.childNodes) return 0;
+    return [].slice.call(p.childNodes).indexOf(node);
+  }
+  setStartBefore(node) { this.setStart(node.parentNode || node, this._indexOf(node)); }
+  setStartAfter(node) { this.setStart(node.parentNode || node, this._indexOf(node) + 1); }
+  setEndBefore(node) { this.setEnd(node.parentNode || node, this._indexOf(node)); }
+  setEndAfter(node) { this.setEnd(node.parentNode || node, this._indexOf(node) + 1); }
+  selectNode(node) { this.setStartBefore(node); this.setEndAfter(node); }
+  selectNodeContents(node) {
+    this.setStart(node, 0);
+    this.setEnd(node, node && node.childNodes ? node.childNodes.length : 0);
+  }
+  collapse(toStart) {
+    if (toStart) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
+    else { this.startContainer = this.endContainer; this.startOffset = this.endOffset; }
+  }
+  cloneRange() {
+    const r = new SQRange();
+    r.startContainer = this.startContainer; r.startOffset = this.startOffset;
+    r.endContainer = this.endContainer; r.endOffset = this.endOffset;
+    return r;
+  }
+  detach() {}
+  compareBoundaryPoints(how, other) {
+    if (!other) return 0;
+    if (this.startContainer === other.startContainer) {
+      const d = (how === 1 || how === 3) ? this.startOffset - other.startOffset
+                                         : this.endOffset - other.endOffset;
+      return d < 0 ? -1 : d > 0 ? 1 : 0;
+    }
+    try {
+      const pos = this.startContainer.compareDocumentPosition(other.startContainer);
+      return (pos & 2) ? -1 : 1;
+    } catch (e) { return 0; }
+  }
+  intersectsNode(node) {
+    if (!node || !this.commonAncestorContainer) return false;
+    const ca = this.commonAncestorContainer;
+    return node === ca || ca.contains(node) || node.contains(ca);
+  }
+  toString() {
+    try {
+      if (this.startContainer === this.endContainer) {
+        if (this.startContainer.nodeType === 3)
+          return String(this.startContainer.textContent || '').slice(this.startOffset, this.endOffset);
+        const kids = this.startContainer.childNodes || [];
+        let s = '';
+        for (let i = this.startOffset; i < this.endOffset && i < kids.length; i++)
+          s += kids[i].textContent || '';
+        return s;
+      }
+      let s = '';
+      const sc = this.startContainer, ec = this.endContainer;
+      if (sc.nodeType === 3) s += String(sc.textContent || '').slice(this.startOffset);
+      else {
+        const kids = sc.childNodes || [];
+        for (let i = this.startOffset; i < kids.length; i++) s += kids[i].textContent || '';
+      }
+      const ca = this.commonAncestorContainer;
+      if (ca && ca !== sc && ca !== ec && ca.childNodes) {
+        const kids = [].slice.call(ca.childNodes);
+        const si = kids.indexOf(sc), ei = kids.indexOf(ec);
+        if (si >= 0 && ei > si)
+          for (let i = si + 1; i < ei; i++) s += kids[i].textContent || '';
+        /* descendant endpoints: middle text comes through the slices below */
+        if (si < 0 || ei < 0) s += ca.textContent || '';
+      }
+      if (ec.nodeType === 3) s += String(ec.textContent || '').slice(0, this.endOffset);
+      else {
+        const kids = ec.childNodes || [];
+        for (let i = 0; i < this.endOffset && i < kids.length; i++) s += kids[i].textContent || '';
+      }
+      return s;
+    } catch (e) { return ''; }
+  }
+  cloneContents() {
+    const f = document.createDocumentFragment();
+    const t = this.toString();
+    if (t) f.appendChild(document.createTextNode(t));
+    return f;
+  }
+  deleteContents() {
+    if (this.startContainer === this.endContainer && this.startContainer.nodeType === 3) {
+      const t = String(this.startContainer.textContent || '');
+      this.startContainer.textContent = t.slice(0, this.startOffset) + t.slice(this.endOffset);
+      this.endOffset = this.startOffset;
+    }
+  }
+  extractContents() {
+    const f = this.cloneContents();
+    this.deleteContents();
+    return f;
+  }
+  insertNode(node) {
+    const p = this.startContainer;
+    if (!p) return;
+    if (p.nodeType === 3) {
+      const par = p.parentNode;
+      if (!par) return;
+      const nx = p.nextSibling;
+      if (nx) par.insertBefore(node, nx); else par.appendChild(node);
+      return;
+    }
+    if (p.childNodes) {
+      const kids = [].slice.call(p.childNodes);
+      const ref = kids[this.startOffset] || null;
+      if (ref) p.insertBefore(node, ref); else p.appendChild(node);
+      if (this.endContainer === p) this.endOffset++;
+    }
+  }
+  surroundContents(node) {
+    if (node) node.appendChild(this.cloneContents());
+    this.deleteContents();
+  }
+  createContextualFragment(html) {
+    const t = document.createElement('div');
+    t.innerHTML = String(html);
+    const f = document.createDocumentFragment();
+    const kids = [].slice.call(t.childNodes || []);
+    for (const k of kids) f.appendChild(k);
+    return f;
+  }
+  _rectElement() {
+    let n = this.startContainer;
+    while (n && n.nodeType !== 1) n = n.parentNode;
+    return n;
+  }
+  getBoundingClientRect() {
+    const el = this._rectElement();
+    if (el && el.getBoundingClientRect) return el.getBoundingClientRect();
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+  getClientRects() {
+    const arr = [this.getBoundingClientRect()];
+    arr.item = (i) => arr[i] || null;
+    return arr;
+  }
+}
+globalThis.Range = SQRange;
+
+class SQSelection {
+  constructor() {
+    this._range = null;
+    this.anchorNode = null; this.anchorOffset = 0;
+    this.focusNode = null; this.focusOffset = 0;
+  }
+  get rangeCount() { return this._range ? 1 : 0; }
+  get isCollapsed() { return !this._range || this._range.collapsed; }
+  get type() { return !this._range ? 'None' : (this._range.collapsed ? 'Caret' : 'Range'); }
+  _sync() {
+    if (!this._range) { this.anchorNode = null; this.anchorOffset = 0; this.focusNode = null; this.focusOffset = 0; return; }
+    this.anchorNode = this._range.startContainer; this.anchorOffset = this._range.startOffset;
+    this.focusNode = this._range.endContainer; this.focusOffset = this._range.endOffset;
+  }
+  addRange(range) { if (!range) return; this._range = range; this._sync(); }
+  removeRange(range) { if (!range || this._range === range) this.removeAllRanges(); }
+  removeAllRanges() { this._range = null; this._sync(); }
+  getRangeAt(index) {
+    if (index !== 0 || !this._range) throw new RangeError('getRangeAt: no range at index ' + index);
+    return this._range;
+  }
+  collapse(node, offset) {
+    const r = new SQRange();
+    if (node) r.setStart(node, offset || 0);
+    r.collapse(true);
+    this.addRange(r);
+  }
+  setPosition(node, offset) { this.collapse(node, offset); }
+  collapseToStart() { if (this._range) { this._range.collapse(true); this._sync(); } }
+  collapseToEnd() { if (this._range) { this._range.collapse(false); this._sync(); } }
+  extend(node, offset) {
+    if (!this._range) { this.collapse(node, offset); return; }
+    this._range.setEnd(node, offset || 0);
+    this._sync();
+  }
+  setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+    const r = new SQRange();
+    r.setStart(anchorNode, anchorOffset || 0);
+    r.setEnd(focusNode, focusOffset || 0);
+    this.addRange(r);
+  }
+  selectAllChildren(node) {
+    const r = new SQRange();
+    r.selectNodeContents(node);
+    this.addRange(r);
+  }
+  deleteFromDocument() { if (this._range) this._range.deleteContents(); }
+  containsNode(node, allowPartial) {
+    if (!this._range || !node) return false;
+    const ca = this._range.commonAncestorContainer;
+    if (ca && ca.contains && ca.contains(node)) return true;
+    return !!(allowPartial && ca && node.contains && node.contains(ca));
+  }
+  toString() { return this._range ? this._range.toString() : ''; }
+}
+globalThis.Selection = SQSelection;
+const __sqSelection = new SQSelection();
+globalThis.getSelection = function () { return __sqSelection; };
+
+/* DOMParser: parse a string into a new document (detached nodes from a
+ * fragment parse; HTML documents get synthesized html/head/body). */
+class SQDOMParser {
+  parseFromString(str, mime) {
+    const text = String(str === null || str === undefined ? '' : str);
+    const type = String(mime || 'text/html').toLowerCase();
+    const tmp = document.createElement('div');
+    tmp.innerHTML = text;
+    const kids = [].slice.call(tmp.childNodes || []);
+    if (type === 'text/html') {
+      const doc = document.implementation.createHTMLDocument('');
+      for (const k of kids) doc.body.appendChild(k);
+      /* the factory document's query helpers are inert stubs; delegate
+       * them to the parsed body so the returned document is queryable */
+      try {
+        doc.querySelector = (s) => doc.body.querySelector(s);
+        doc.querySelectorAll = (s) => doc.body.querySelectorAll(s);
+        doc.getElementById = (id) => {
+          try { return doc.body.querySelector('#' + String(id)); } catch (e) { return null; }
+        };
+        doc.getElementsByTagName = (t) => doc.body.getElementsByTagName(t);
+      } catch (e) {}
+      return doc;
+    }
+    let root = null;
+    for (const k of kids) if (k.nodeType === 1) { root = k; break; }
+    return {
+      nodeType: 9, nodeValue: null, title: '',
+      documentElement: root, head: null, body: null,
+      createElement: (t) => document.createElement(t),
+      createElementNS: (ns, t) => document.createElementNS(ns, t),
+      createTextNode: (t) => document.createTextNode(t),
+      createComment: (t) => document.createComment(t),
+      createDocumentFragment: () => document.createDocumentFragment(),
+      getElementById: (id) => {
+        if (!root) return null;
+        try {
+          if (root.id === String(id)) return root;
+          return root.querySelector ? root.querySelector('#' + String(id)) : null;
+        } catch (e) { return null; }
+      },
+      getElementsByTagName: (t) => root ? root.getElementsByTagName(t) : [],
+      querySelector: (s) => root ? root.querySelector(s) : null,
+      querySelectorAll: (s) => root ? root.querySelectorAll(s) : [],
+      addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+    };
+  }
+}
+globalThis.DOMParser = SQDOMParser;
+
+/* XMLSerializer: serialize a node (or document) back to markup; elements
+ * go through outerHTML, which carries canonical SVG casing. */
+class SQXMLSerializer {
+  serializeToString(node) {
+    if (!node) throw new TypeError('XMLSerializer.serializeToString: node expected');
+    if (node.nodeType === 9)
+      return node.documentElement ? this.serializeToString(node.documentElement) : '';
+    if (node.nodeType === 3 || node.nodeType === 8) {
+      const t = String(node.textContent || '');
+      if (node.nodeType === 8) return '<!--' + t + '-->';
+      return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+    if (node.nodeType === 1 && typeof node.outerHTML === 'string') return node.outerHTML;
+    let out = '';
+    const kids = node.childNodes || [];
+    for (const k of kids) out += this.serializeToString(k);
+    return out;
+  }
+}
+globalThis.XMLSerializer = SQXMLSerializer;
+globalThis.elementFromPoint = (x, y) => document.elementFromPoint(x, y);
 globalThis.__sqListenersKey = listenerKey;
 class SQShadowRoot extends SQFragment {
   constructor(host, mode) {

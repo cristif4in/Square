@@ -287,6 +287,7 @@ JSValue js_get_title_fn(JSContext* ctx, JSValueConst t, int argc, JSValueConst* 
 JSValue js_set_title_fn(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_rect_of(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_perf_now(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
+JSValue js_scroll_set(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_start_view_transition(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_navigate_to(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_history_url(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
