@@ -76,7 +76,7 @@ done
 for p in $pids; do wait $p || exit $?; done
 pids=""
 for f in $BROTLI/c/dec/bit_reader.c $BROTLI/c/dec/decode.c $BROTLI/c/dec/dec_static_init.c $BROTLI/c/dec/huffman.c $BROTLI/c/dec/prefix.c $BROTLI/c/dec/state.c $BROTLI/c/common/constants.c $BROTLI/c/common/context.c $BROTLI/c/common/dictionary.c $BROTLI/c/common/platform.c $BROTLI/c/common/shared_dictionary.c $BROTLI/c/common/transform.c; do
-  $CC -c -O2 $PIC -I$BROTLI/c/include -Wno-sign-compare -Wno-unused-function $f -o $OUT/brotli_$(basename $f .c).o &
+  $CC -c -O2 $PIC -I$BROTLI/c/include -I$BROTLI/c -Wno-sign-compare -Wno-unused-function $f -o $OUT/brotli_$(basename $f .c).o &
   pids="$pids $!"
 done
 for p in $pids; do wait $p || exit $?; done

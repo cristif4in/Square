@@ -8,7 +8,6 @@ library (`libsquare.so` on Linux, `square.dll` on Windows).
 ## google.com in our browser - 06/12/2026
 <img width="1298" height="560" alt="image" src="https://github.com/user-attachments/assets/a08b0775-ee43-41e9-813a-6ad81adcfb7a" />
 
-
 ## Youtube.com in our browser (doesn't load because of many missing standard browser stuff).
 <img width="1919" height="1010" alt="2" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" />
 
@@ -25,17 +24,20 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
 - **Renderer** - software rasterizer: might not run as fast as chromium.
-- **SVG** - LunaSVG + PlutoVG (vendored under `thirdparty/svg`, compiled
-  from source by the build scripts) rasterize inline `<svg>`, CSS
-  background SVGs and SVG images. The HTML parser switches to an SVG
-  foreign-content context inside `<svg>` (canonical tag/attribute casing,
-  self-closing elements, integration points).
+- **SVG** - LunaSVG + PlutoVG (vendored under `thirdparty/svg')
 - **JavaScript** - embedded QuickJS + a API layers and additions.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
   static + with automatic HTTP/1.1 fallback.
   **TLS 1.2/1.3 via OpenSSL** (Linux) or **Schannel** (Windows), certificate
   verification.
 - **JIT Engine** - Flame is our own JIT engine, a tiered JIT for QuickJS. ARM64 is currently not fully tested and verified yet.
+
+## Todo
+Multi-process/sandbox architecture — site isolation and crash recovery;
+Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering;
+Text shaping upgrade - Using harfbuzz, replacing the hand-rolled Arabic/bidi approximation;
+<dialog>, Popover API, Fullscreen API — showModal(), popover attribute, requestFullscreen() are all absent; modals/menus/tooltips on real pages increasingly use them instead of hand-rolled divs.
+CSS gaps: position: sticky, multi-column layout, container queries, content-visibility. Each is self-contained in layout/style.
 
 
 ## Usage
@@ -79,5 +81,4 @@ Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
 bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.
 
 Licensed: project code MIT. Vendored: QuickJS (MIT), stb (public domain),
-Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT),
-Brotli (MIT).
+Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT).
