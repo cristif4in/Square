@@ -143,13 +143,15 @@ JSValue js_perf_now(JSContext* ctx, JSValueConst, int, JSValueConst*) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   return JS_NewFloat64(ctx, now_ms() - inst->js_epoch);
 }
+static void apply_scroll(Instance* inst, int y); /* defined below */
+
 /* window.scrollTo/scrollBy backend: vertical page scroll, clamped by
- * square_set_scroll to the laid-out page height */
+ * apply_scroll to the laid-out page height */
 JSValue js_scroll_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (inst && argc > 0) {
     double y = 0;
-    if (JS_ToFloat64(ctx, &y, argv[0]) == 0) square_set_scroll(inst, (int)y);
+    if (JS_ToFloat64(ctx, &y, argv[0]) == 0) apply_scroll(inst, (int)y);
   }
   return JS_UNDEFINED;
 }
