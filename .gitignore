@@ -10,6 +10,7 @@ build-win/
 *.lib
 *.def
 page.png
+test.txt
 
 
 # misc
