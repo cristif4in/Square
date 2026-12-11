@@ -143,15 +143,13 @@ JSValue js_perf_now(JSContext* ctx, JSValueConst, int, JSValueConst*) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   return JS_NewFloat64(ctx, now_ms() - inst->js_epoch);
 }
-static void apply_scroll(Instance* inst, int y); /* defined below */
-
 /* window.scrollTo/scrollBy backend: vertical page scroll, clamped by
- * apply_scroll to the laid-out page height */
+ * square_set_scroll to the laid-out page height */
 JSValue js_scroll_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (inst && argc > 0) {
     double y = 0;
-    if (JS_ToFloat64(ctx, &y, argv[0]) == 0) apply_scroll(inst, (int)y);
+    if (JS_ToFloat64(ctx, &y, argv[0]) == 0) square_set_scroll((square_instance*)inst, (int)y);
   }
   return JS_UNDEFINED;
 }
@@ -863,15 +861,26 @@ SQRL_API void square_send_mouse_leave(square_instance* p) {
   }
 }
 
-/* ev.preventDefault(), sets defaultPrevented on the event object (this) */
+/* ev.preventDefault(), sets defaultPrevented on the event object (this);
+ * a no-op while a passive listener is being invoked (set by dispatch) */
 namespace sqrl {
 static JSValue js_ev_prevent_default(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
-  JS_SetPropertyStr(ctx, this_val, "defaultPrevented", JS_TRUE);
+  JSValue p = JS_GetPropertyStr(ctx, this_val, "_passiveNow");
+  bool passive = JS_ToBool(ctx, p) > 0;
+  JS_FreeValue(ctx, p);
+  if (!passive) JS_SetPropertyStr(ctx, this_val, "defaultPrevented", JS_TRUE);
   return JS_UNDEFINED;
 }
-/* ev.stopPropagation(), marks the event so the bubbling loop stops */
+/* ev.stopPropagation(), marks the event so propagation stops after the
+ * current node's listeners finish */
 static JSValue js_ev_stop_propagation(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
   JS_SetPropertyStr(ctx, this_val, "_propagationStopped", JS_TRUE);
+  return JS_UNDEFINED;
+}
+/* ev.stopImmediatePropagation(), also skips this node's remaining listeners */
+static JSValue js_ev_stop_immediate_propagation(JSContext* ctx, JSValueConst this_val, int, JSValueConst*) {
+  JS_SetPropertyStr(ctx, this_val, "_propagationStopped", JS_TRUE);
+  JS_SetPropertyStr(ctx, this_val, "_immediateStopped", JS_TRUE);
   return JS_UNDEFINED;
 }
 } /* namespace sqrl */
@@ -906,38 +915,33 @@ void fire_queued_clicks(Instance* inst) {
     }
     bool prevented = false;
     if (!JS_IsUndefined(fn) && !JS_IsException(fn)) {
-      for (Node* cur = n; cur && !prevented; cur = cur->parent) {
-        JSValue ev = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, ev, "type", JS_NewString(ctx, "click"));
-        JS_SetPropertyStr(ctx, ev, "clientX", JS_NewFloat64(ctx, c.x));
-        JS_SetPropertyStr(ctx, ev, "clientY", JS_NewFloat64(ctx, c.y));
-        JS_SetPropertyStr(ctx, ev, "button", JS_NewInt32(ctx, 0));
-        JS_SetPropertyStr(ctx, ev, "defaultPrevented", JS_FALSE);
-        JS_SetPropertyStr(ctx, ev, "preventDefault",
-                          JS_NewCFunction(ctx, js_ev_prevent_default, "preventDefault", 0));
-        JS_SetPropertyStr(ctx, ev, "stopPropagation",
-                          JS_NewCFunction(ctx, js_ev_stop_propagation, "stopPropagation", 0));
-        /* SetPropertyStr consumes its value; dup the refs we also keep */
-        JSValue target = wrap_node(ctx, n);
-        JS_SetPropertyStr(ctx, ev, "target", target); /* consumed */
-        JSValue current = wrap_node(ctx, cur);
-        JS_SetPropertyStr(ctx, ev, "currentTarget", JS_DupValue(ctx, current));
-        JSValue ev_borrow = JS_DupValue(ctx, ev);
-        JSValue args[2] = {current, ev_borrow};
-        JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
-        JS_FreeValue(ctx, current);
-        JS_FreeValue(ctx, ev_borrow);
-        if (JS_IsException(r)) report_js_exception(inst);
-        else JS_FreeValue(ctx, r);
-        JSValue dp = JS_GetPropertyStr(ctx, ev, "defaultPrevented");
-        prevented = JS_ToBool(ctx, dp) > 0;
-        JS_FreeValue(ctx, dp);
-        JSValue sp = JS_GetPropertyStr(ctx, ev, "_propagationStopped");
-        bool stopped = JS_ToBool(ctx, sp) > 0;
-        JS_FreeValue(ctx, sp);
-        JS_FreeValue(ctx, ev); /* single owner free */
-        if (stopped) break;
-      }
+      /* one dispatch at the target; the JS dispatcher runs the capture,
+       * target and bubble phases itself */
+      JSValue ev = JS_NewObject(ctx);
+      JS_SetPropertyStr(ctx, ev, "type", JS_NewString(ctx, "click"));
+      JS_SetPropertyStr(ctx, ev, "clientX", JS_NewFloat64(ctx, c.x));
+      JS_SetPropertyStr(ctx, ev, "clientY", JS_NewFloat64(ctx, c.y));
+      JS_SetPropertyStr(ctx, ev, "button", JS_NewInt32(ctx, 0));
+      JS_SetPropertyStr(ctx, ev, "bubbles", JS_TRUE);
+      JS_SetPropertyStr(ctx, ev, "cancelable", JS_TRUE);
+      JS_SetPropertyStr(ctx, ev, "composed", JS_TRUE);
+      JS_SetPropertyStr(ctx, ev, "defaultPrevented", JS_FALSE);
+      JS_SetPropertyStr(ctx, ev, "preventDefault",
+                        JS_NewCFunction(ctx, js_ev_prevent_default, "preventDefault", 0));
+      JS_SetPropertyStr(ctx, ev, "stopPropagation",
+                        JS_NewCFunction(ctx, js_ev_stop_propagation, "stopPropagation", 0));
+      JS_SetPropertyStr(ctx, ev, "stopImmediatePropagation",
+                        JS_NewCFunction(ctx, js_ev_stop_immediate_propagation, "stopImmediatePropagation", 0));
+      JSValue target = wrap_node(ctx, n);
+      JSValue args[2] = {target, ev}; /* JS_Call borrows its arguments */
+      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+      JS_FreeValue(ctx, target);
+      if (JS_IsException(r)) report_js_exception(inst);
+      else JS_FreeValue(ctx, r);
+      JSValue dp = JS_GetPropertyStr(ctx, ev, "defaultPrevented");
+      prevented = JS_ToBool(ctx, dp) > 0;
+      JS_FreeValue(ctx, dp);
+      JS_FreeValue(ctx, ev);
     }
     JS_FreeValue(ctx, fn);
     fn = JS_UNDEFINED;

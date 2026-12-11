@@ -808,41 +808,146 @@ function listenerKey(node, type) {
   try { k = String(p); } catch (e) { k = 'obj#' + (node && node.__uid ? node.__uid : Math.random()); }
   return k + '\u0000' + type;
 }
+function __sqCaptureOf(opts) {
+  return typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
+}
+function __sqListenerEntry(fn, opts) {
+  const o = opts && typeof opts === 'object' ? opts : null;
+  return { fn: fn, capture: __sqCaptureOf(opts), once: !!(o && o.once), passive: !!(o && o.passive) };
+}
+function __sqRemoveListenerEntry(current, type, entry) {
+  if (current === globalThis) {
+    const s = listeners.get(type);
+    if (s) s.delete(entry);
+    return;
+  }
+  if (current && current._listeners instanceof Map) {
+    const s = current._listeners.get(type);
+    if (s) s.delete(entry);
+    return;
+  }
+  const s = eventListeners.get(listenerKey(current, type));
+  if (s) s.delete(entry);
+}
 function addEventListenerImpl(node, type, fn, opts) {
+  if (typeof fn !== 'function') return;
+  const e = __sqListenerEntry(fn, opts);
   const k = listenerKey(node, type);
   if (!eventListeners.has(k)) eventListeners.set(k, new Set());
-  eventListeners.get(k).add(fn);
+  const s = eventListeners.get(k);
+  for (const x of s) if (x.fn === fn && x.capture === e.capture) return; /* duplicate */
+  s.add(e);
 }
-function removeEventListenerImpl(node, type, fn) {
+function removeEventListenerImpl(node, type, fn, opts) {
   const k = listenerKey(node, type);
   const s = eventListeners.get(k);
-  if (s) s.delete(fn);
+  if (!s) return;
+  const cap = __sqCaptureOf(opts);
+  for (const x of [...s]) if (x.fn === fn && x.capture === cap) s.delete(x);
 }
+/* Full propagation dispatch: capture (window..parent), target, then bubble
+ * (parent..window) when ev.bubbles. Works for SQEvent instances and for the
+ * plain event objects built by the native click dispatcher. */
 function dispatchImpl(node, ev) {
-  const k = listenerKey(node, ev.type);
-  const s = eventListeners.get(k);
-  if (s) for (const fn of [...s]) fn.call(node, ev);
-  return true;
+  if (!node || !ev || !ev.type) return true;
+  if (!ev.target) ev.target = node;
+  const tgt = ev.target;
+  if (typeof ev.composedPath !== 'function')
+    ev.composedPath = function () { return (ev._path || []).slice(); };
+  const path = [];
+  const seen = new Set();
+  let cur = tgt;
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    path.push(cur);
+    if (cur === globalThis) break;
+    cur = cur.parentNode || null;
+  }
+  const top = path[path.length - 1];
+  if (top && top !== globalThis && top.nodeType === 9) path.push(globalThis);
+  ev._path = path.slice();
+  const stopped = () => !!(ev._propagationStopped || ev._immediateStopped);
+  const invokeAt = (current, phase) => {
+    ev.currentTarget = current;
+    ev.eventPhase = phase;
+    let entries = [];
+    if (current === globalThis) {
+      const s = listeners.get(ev.type);
+      if (s) entries = [...s];
+    } else if (current && current._listeners instanceof Map) {
+      const s = current._listeners.get(ev.type);
+      if (s) entries = [...s];
+    } else {
+      const s = eventListeners.get(listenerKey(current, ev.type));
+      if (s) entries = [...s];
+    }
+    for (const e of entries) {
+      if (ev._immediateStopped) return true;
+      if (phase === 1 && !e.capture) continue;
+      if (phase === 3 && e.capture) continue;
+      if (e.once) __sqRemoveListenerEntry(current, ev.type, e);
+      if (e.passive) ev._passiveNow = true;
+      try { e.fn.call(current, ev); } catch (err) { try { console.error(err && err.stack || err); } catch (_) {} }
+      ev._passiveNow = false;
+      if (ev._immediateStopped) return true;
+    }
+    if (phase !== 1 && current) {
+      let prop = null;
+      try { prop = current['on' + ev.type]; } catch (err) { prop = null; }
+      if (typeof prop === 'function') {
+        try { prop.call(current, ev); } catch (err) { try { console.error(err && err.stack || err); } catch (_) {} }
+      }
+    }
+    return !!ev._immediateStopped;
+  };
+  let halted = false;
+  for (let i = path.length - 1; i >= 1 && !halted; i--) {
+    halted = invokeAt(path[i], 1);
+    if (stopped()) halted = true;
+  }
+  if (!halted) halted = invokeAt(tgt, 2);
+  if (!halted && ev.bubbles) {
+    for (let i = 1; i < path.length; i++) {
+      halted = invokeAt(path[i], 3);
+      if (stopped()) { halted = true; break; }
+    }
+  }
+  ev.currentTarget = null;
+  ev.eventPhase = 0;
+  return !(ev.cancelable && ev.defaultPrevented);
 }
 
 class SQEvent {
   constructor(type, init) {
-    this.type = type;
-    this.detail = init && init.detail;
-    this.bubbles = !!(init && init.bubbles);
-    this.cancelable = !!(init && init.cancelable);
+    init = init || {};
+    this.type = String(type === undefined ? '' : type);
+    this.detail = init.detail !== undefined ? init.detail : null;
+    this.bubbles = !!init.bubbles;
+    this.cancelable = !!init.cancelable;
+    this.composed = !!init.composed;
     this.defaultPrevented = false;
     this.target = null;
     this.currentTarget = null;
+    this.eventPhase = 0;
+    this.timeStamp = Date.now();
+    this.isTrusted = false;
+    this._propagationStopped = false;
+    this._immediateStopped = false;
+    this._passiveNow = false;
+    this._path = [];
   }
-  preventDefault() { this.defaultPrevented = true; }
-  stopPropagation() {}
-  stopImmediatePropagation() {}
+  preventDefault() { if (this.cancelable && !this._passiveNow) this.defaultPrevented = true; }
+  stopPropagation() { this._propagationStopped = true; }
+  stopImmediatePropagation() { this._propagationStopped = true; this._immediateStopped = true; }
+  composedPath() { return this._path ? this._path.slice() : (this.target ? [this.target] : []); }
   /* legacy init-style constructors, still used by polyfills */
   initEvent(type, bubbles, cancelable) {
     this.type = String(type);
     this.bubbles = !!bubbles;
     this.cancelable = !!cancelable;
+    this.defaultPrevented = false;
+    this._propagationStopped = false;
+    this._immediateStopped = false;
     return this;
   }
   initCustomEvent(type, bubbles, cancelable, detail) {
@@ -854,6 +959,72 @@ class SQEvent {
 class SQCustomEvent extends SQEvent {
   constructor(type, init) { super(type, init); }
 }
+function __sqModState(init, key) {
+  return { Alt: !!init.altKey, Control: !!init.ctrlKey, Meta: !!init.metaKey, Shift: !!init.shiftKey }[key] || false;
+}
+class SQMouseEvent extends SQEvent {
+  constructor(type, init) {
+    init = init || {};
+    super(type, init);
+    this.clientX = init.clientX || 0; this.clientY = init.clientY || 0;
+    this.screenX = init.screenX || 0; this.screenY = init.screenY || 0;
+    this.button = init.button || 0; this.buttons = init.buttons || 0;
+    this.altKey = !!init.altKey; this.ctrlKey = !!init.ctrlKey;
+    this.shiftKey = !!init.shiftKey; this.metaKey = !!init.metaKey;
+    this.relatedTarget = init.relatedTarget || null;
+    this.movementX = init.movementX || 0; this.movementY = init.movementY || 0;
+  }
+  getModifierState(key) { return __sqModState(this, key); }
+}
+class SQPointerEvent extends SQMouseEvent {
+  constructor(type, init) {
+    init = init || {};
+    super(type, init);
+    this.pointerId = init.pointerId || 0;
+    this.pointerType = init.pointerType || 'mouse';
+    this.isPrimary = init.isPrimary !== undefined ? !!init.isPrimary : true;
+    this.width = init.width || 0; this.height = init.height || 0;
+    this.pressure = init.pressure || 0;
+  }
+}
+class SQKeyboardEvent extends SQEvent {
+  constructor(type, init) {
+    init = init || {};
+    super(type, init);
+    this.key = init.key !== undefined ? String(init.key) : '';
+    this.code = init.code !== undefined ? String(init.code) : '';
+    this.location = init.location || 0;
+    this.repeat = !!init.repeat;
+    this.isComposing = false;
+    this.altKey = !!init.altKey; this.ctrlKey = !!init.ctrlKey;
+    this.shiftKey = !!init.shiftKey; this.metaKey = !!init.metaKey;
+  }
+  getModifierState(key) { return __sqModState(this, key); }
+}
+class SQFocusEvent extends SQEvent {
+  constructor(type, init) {
+    init = init || {};
+    super(type, init);
+    this.relatedTarget = init.relatedTarget || null;
+  }
+}
+class SQInputEvent extends SQEvent {
+  constructor(type, init) {
+    init = init || {};
+    super(type, init);
+    this.data = init.data !== undefined ? init.data : null;
+    this.inputType = init.inputType || '';
+    this.isComposing = false;
+  }
+}
+globalThis.Event = SQEvent;
+globalThis.CustomEvent = SQCustomEvent;
+globalThis.UIEvent = SQEvent;
+globalThis.MouseEvent = SQMouseEvent;
+globalThis.PointerEvent = SQPointerEvent;
+globalThis.KeyboardEvent = SQKeyboardEvent;
+globalThis.FocusEvent = SQFocusEvent;
+globalThis.InputEvent = SQInputEvent;
 
 // ---- document ----
 class SQDocument extends SQNode {
@@ -1194,9 +1365,19 @@ class SQMediaQueryList {
 const listeners = new Map();
 function winListeners() { return listeners; }
 
-function addEventListenerImpl2(type, fn) {
+function addEventListenerImpl2(type, fn, opts) {
+  if (typeof fn !== 'function') return;
+  const e = __sqListenerEntry(fn, opts);
   if (!listeners.has(type)) listeners.set(type, new Set());
-  listeners.get(type).add(fn);
+  const s = listeners.get(type);
+  for (const x of s) if (x.fn === fn && x.capture === e.capture) return;
+  s.add(e);
+}
+function removeEventListenerImpl2(type, fn, opts) {
+  const s = listeners.get(type);
+  if (!s) return;
+  const cap = __sqCaptureOf(opts);
+  for (const x of [...s]) if (x.fn === fn && x.capture === cap) s.delete(x);
 }
 
 // navigator
@@ -1729,13 +1910,30 @@ globalThis.performance = {
   timing: { navigationStart: 0, loadEventEnd: 0, domContentLoadedEventEnd: 0, fetchStart: 0, responseEnd: 0 },
   navigation: { type: 0, redirectCount: 0 }
 };
-globalThis.EventTarget = class { addEventListener(t, f) { addEventListenerImpl2(t, f); } removeEventListener() {} dispatchEvent() { return true; } };
+globalThis.EventTarget = class {
+  constructor() { this._listeners = new Map(); }
+  addEventListener(t, f, o) {
+    if (typeof f !== 'function') return;
+    const e = __sqListenerEntry(f, o);
+    if (!this._listeners.has(t)) this._listeners.set(t, new Set());
+    const s = this._listeners.get(t);
+    for (const x of s) if (x.fn === f && x.capture === e.capture) return;
+    s.add(e);
+  }
+  removeEventListener(t, f, o) {
+    const s = this._listeners.get(t);
+    if (!s) return;
+    const cap = __sqCaptureOf(o);
+    for (const x of [...s]) if (x.fn === f && x.capture === cap) s.delete(x);
+  }
+  dispatchEvent(ev) { return dispatchImpl(this, ev); }
+};
 /* prototype-only alias: polyfills patch Window.prototype */
 globalThis.Window = globalThis.Window || function Window() {};
 globalThis.Window.prototype = globalThis;
-globalThis.addEventListener = (t, f) => addEventListenerImpl2(t, f);
-globalThis.removeEventListener = () => {};
-globalThis.dispatchEvent = () => true;
+globalThis.addEventListener = (t, f, o) => addEventListenerImpl2(t, f, o);
+globalThis.removeEventListener = (t, f, o) => removeEventListenerImpl2(t, f, o);
+globalThis.dispatchEvent = (ev) => dispatchImpl(globalThis, ev);
 globalThis.innerWidth = globalThis.__sq_vw;
 globalThis.innerHeight = globalThis.__sq_vh;
 globalThis.outerWidth = globalThis.__sq_vw;
@@ -1860,7 +2058,7 @@ globalThis.postMessage = (msg) => {
     ev.origin = globalThis.location ? globalThis.location.origin : '';
     ev.source = globalThis;
     const ls = listeners.get('message');
-    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+    if (ls) for (const e of [...ls]) { try { e.fn.call(globalThis, ev); } catch (err) {} }
     if (typeof globalThis.onmessage === 'function') { try { globalThis.onmessage(ev); } catch (e) {} }
   } catch (e) {}
 };
@@ -2049,20 +2247,13 @@ try {
 globalThis.__sq_dom_content_loaded = function() {
   globalThis.__sq_ready_state = 'interactive';
   try {
-    const ev = new SQEvent('DOMContentLoaded');
-    dispatchImpl(document, ev);
-    const ls = listeners.get('DOMContentLoaded');
-    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) { console.error(e && e.stack || e); } }
-    const dls = eventListeners.get('__document__' + '\u0000DOMContentLoaded');
-    if (dls) for (const fn of [...dls]) { try { fn.call(document, ev); } catch (e) { console.error(e && e.stack || e); } }
+    dispatchImpl(document, new SQEvent('DOMContentLoaded', { bubbles: true, cancelable: false }));
   } catch (e) { console.error(e && e.stack || e); }
 };
 globalThis.__sq_window_load = function() {
   globalThis.__sq_ready_state = 'complete';
   try {
-    const ev = new SQEvent('load');
-    const ls = listeners.get('load');
-    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) { console.error(e && e.stack || e); } }
+    dispatchImpl(globalThis, new SQEvent('load'));
   } catch (e) { console.error(e && e.stack || e); }
 };
 /* uncaught JS exceptions and unhandled promise rejections reach page
@@ -2082,7 +2273,7 @@ globalThis.__sq_dispatch_error = function(exc) {
       try { globalThis.onerror(ev.message, ev.filename, ev.lineno, ev.colno, exc); } catch (e) {}
     }
     const ls = listeners.get('error');
-    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+    if (ls) for (const e of [...ls]) { try { e.fn.call(globalThis, ev); } catch (err) {} }
   } catch (e) {}
   globalThis.__sq_err_dispatching = false;
 };
@@ -2093,7 +2284,7 @@ globalThis.__sq_dispatch_unhandled_rejection = function(reason) {
     ev.reason = reason;
     ev.promise = null;
     const ls = listeners.get('unhandledrejection');
-    if (ls) for (const fn of [...ls]) { try { fn.call(globalThis, ev); } catch (e) {} }
+    if (ls) for (const e of [...ls]) { try { e.fn.call(globalThis, ev); } catch (err) {} }
     if (typeof globalThis.onunhandledrejection === 'function') {
       try { globalThis.onunhandledrejection(ev); } catch (e) {}
     }
@@ -2101,8 +2292,14 @@ globalThis.__sq_dispatch_unhandled_rejection = function(reason) {
 };
 /* expose internals for the C click dispatcher */
 globalThis.__sqDispatch = function(node, ev) {
-  const r = dispatchImpl(node, ev);
-  try { __sqClickDefault(node, ev); } catch (e) { console.error(e && e.stack || e); }
+  let el = node;
+  try {
+    /* the native dispatcher passes a raw node handle; normalize it to the
+     * cached JS wrapper so ancestor traversal works */
+    if (el && el._ptr !== undefined && typeof el.parentNode === 'undefined') el = wrap(el);
+  } catch (e) {}
+  const r = dispatchImpl(el, ev);
+  try { __sqClickDefault(el, ev); } catch (e) { console.error(e && e.stack || e); }
   return r;
 };
 
