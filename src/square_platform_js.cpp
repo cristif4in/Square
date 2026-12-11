@@ -3182,6 +3182,8 @@ JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
         JS_FreeValue(ctx, stack);
         continue;
       }
+      JSValue stray = JS_GetException(ctx); /* conversion threw: clear it */
+      JS_FreeValue(ctx, stray);
     }
     JS_FreeValue(ctx, stack);
     const char* s = JS_ToCString(ctx, argv[i]);
@@ -3189,11 +3191,17 @@ JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
       out += s;
       JS_FreeCString(ctx, s);
     } else {
+      JSValue stray = JS_GetException(ctx); /* conversion threw: clear it */
+      JS_FreeValue(ctx, stray);
       JSValue j = JS_JSONStringify(ctx, argv[i], JS_UNDEFINED, JS_UNDEFINED);
       if (!JS_IsException(j)) {
         const char* s2 = JS_ToCString(ctx, j);
         if (s2) out += s2;
+        else { JSValue stray2 = JS_GetException(ctx); JS_FreeValue(ctx, stray2); }
         JS_FreeCString(ctx, s2);
+      } else {
+        JSValue stray2 = JS_GetException(ctx);
+        JS_FreeValue(ctx, stray2);
       }
       JS_FreeValue(ctx, j);
     }
@@ -3205,15 +3213,45 @@ JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 
 void report_js_exception(Instance* inst) {
   JSContext* ctx = inst->jctx;
+  if (!ctx) return;
   JSValue exc = JS_GetException(ctx);
+  std::string m;
   const char* msg = JS_ToCString(ctx, exc);
-  std::string m = msg ? msg : "(exception)";
-  if (msg) JS_FreeCString(ctx, msg);
-  JSValue stack = JS_GetPropertyStr(ctx, exc, "stack");
-  const char* st = JS_ToCString(ctx, stack);
-  engine_log(3, "[js error] %s%s", m.c_str(), st ? st : "");
-  if (st) JS_FreeCString(ctx, st);
-  JS_FreeValue(ctx, stack);
+  if (msg) {
+    m = msg;
+    JS_FreeCString(ctx, msg);
+  } else {
+    /* string conversion itself threw (Symbol, throwing toString, ...):
+     * clear that pending exception so it does not leak to the caller,
+     * then fall back to the exception's .message property */
+    JSValue stray = JS_GetException(ctx);
+    JS_FreeValue(ctx, stray);
+    JSValue mv = JS_GetPropertyStr(ctx, exc, "message");
+    if (!JS_IsException(mv)) {
+      const char* ms = JS_ToCString(ctx, mv);
+      if (ms) { m = ms; JS_FreeCString(ctx, ms); }
+      else { JSValue stray2 = JS_GetException(ctx); JS_FreeValue(ctx, stray2); }
+    } else {
+      JSValue stray2 = JS_GetException(ctx);
+      JS_FreeValue(ctx, stray2);
+    }
+    JS_FreeValue(ctx, mv);
+  }
+  if (m.empty()) m = "(exception)";
+  std::string st_str;
+  {
+    JSValue stack = JS_GetPropertyStr(ctx, exc, "stack");
+    if (JS_IsException(stack)) {
+      JSValue stray = JS_GetException(ctx);
+      JS_FreeValue(ctx, stray);
+    } else if (!JS_IsUndefined(stack)) {
+      const char* st = JS_ToCString(ctx, stack);
+      if (st) { st_str = st; JS_FreeCString(ctx, st); }
+      else { JSValue stray = JS_GetException(ctx); JS_FreeValue(ctx, stray); }
+    }
+    JS_FreeValue(ctx, stack);
+  }
+  engine_log(3, "[js error] %s%s", m.c_str(), st_str.c_str());
   /* notify page error handlers (the prelude dispatcher never throws and
    * guards re-entry; anything escaping it is discarded, not re-reported) */
   {

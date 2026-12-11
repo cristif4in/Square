@@ -1100,6 +1100,10 @@ void page_main(Instance* inst, std::string url) {
           (void)promise;
           if (is_handled) return; /* a handler was attached after all: not a leak */
           const char* msg = JS_ToCString(ctx, reason);
+          if (!msg) { /* conversion threw: clear the pending exception */
+            JSValue stray = JS_GetException(ctx);
+            JS_FreeValue(ctx, stray);
+          }
           engine_log(2, "[promise rejection] %s", msg ? msg : "(unknown)");
           if (msg) JS_FreeCString(ctx, msg);
           JSValue stack = JS_GetPropertyStr(ctx, reason, "stack");
@@ -1107,6 +1111,10 @@ void page_main(Instance* inst, std::string url) {
             const char* st = JS_ToCString(ctx, stack);
             engine_log(2, "[promise rejection stack] %s", st ? st : "");
             if (st) JS_FreeCString(ctx, st);
+            else { JSValue stray = JS_GetException(ctx); JS_FreeValue(ctx, stray); }
+          } else if (JS_IsException(stack)) {
+            JSValue stray = JS_GetException(ctx);
+            JS_FreeValue(ctx, stray);
           }
           JS_FreeValue(ctx, stack);
           /* queue for dispatch to page 'unhandledrejection' listeners from
