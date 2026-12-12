@@ -27,9 +27,7 @@ static void measure_text_item(InlineItem* it, const ComputedStyle* cs, LayoutCtx
 static void push_text_items(const std::string& data, const ComputedStyle* cs, Node* tn,
                             std::vector<InlineItem>* items, LayoutCtx& lc, bool pre) {
   if (data.empty()) return;
-  std::string shaped = data;
-  arabic_shape(shaped);
-  std::string bidi_data = bidi_visual_reorder(shaped);
+  std::string bidi_data = bidi_visual_reorder(data);
   const std::string& src = bidi_data;
   if (pre) {
     size_t st = 0;

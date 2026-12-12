@@ -653,9 +653,9 @@ void* font_resolve(const std::vector<std::string>& families, int weight, bool it
 void font_register_webface(const std::string& family, int weight, bool italic,
                            std::vector<uint8_t> data);
 /* logical -> visual reordering for bidi text (simple UAX#9 approximation:
- * reverse RTL+neutral runs as a whole, keep embedded LTR runs readable) */
+ * reverse RTL+neutral runs as a whole, keep embedded LTR runs readable).
+ * Arabic contextual shaping itself is done by HarfBuzz in font_shape(). */
 std::string bidi_visual_reorder(const std::string& text);
-void arabic_shape(std::string& text);
 float font_measure_text(void* font, const char* utf8, float letter_spacing, float word_spacing = 0);
 float font_shape(void* font, const char* utf8, float letter_spacing, std::vector<GlyphPos>* out,
                float word_spacing = 0);

@@ -8,6 +8,7 @@ OUT=build
 QJS=thirdparty/quickjs
 ZLIB=thirdparty/zlib
 WEBP=thirdparty/libwebp
+HARFBUZZ=thirdparty/harfbuzz
 QVER=$(cat $QJS/VERSION)
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
@@ -19,7 +20,7 @@ case "$(uname -s)" in
 esac
 PIC=""; [ "$WINDOWS" = "0" ] && PIC="-fPIC"
 
-echo "[1/7] QuickJS (C)"
+echo "[1/8] QuickJS (C)"
 pids=""
 for f in quickjs libregexp libunicode cutils dtoa; do
   $CC -c -O2 $PIC -I$QJS -D_GNU_SOURCE -DCONFIG_VERSION="\"$QVER\"" $QJS/$f.c -o $OUT/qjs_$f.o &
@@ -27,11 +28,11 @@ for f in quickjs libregexp libunicode cutils dtoa; do
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[2/7] Embedded fonts"
+echo "[2/8] Embedded fonts"
 $CC -c -O2 $PIC thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 if [ "$WINDOWS" = "1" ]; then
-  echo "[3/7] zlib (vendored)"
+  echo "[3/8] zlib (vendored)"
   pids=""
   for f in adler32 crc32 inflate inffast inftrees zutil deflate trees; do
     $CC -c -O2 $PIC -I$ZLIB $ZLIB/$f.c -o $OUT/z/$f.o &
@@ -39,10 +40,10 @@ if [ "$WINDOWS" = "1" ]; then
   done
   for p in $pids; do wait $p || exit $?; done
 else
-  echo "[3/7] zlib (system)"
+  echo "[3/8] zlib (system)"
 fi
 
-echo "[4/7] libwebp (vendored decoder)"
+echo "[4/8] libwebp (vendored decoder)"
 WP_SRCS=""
 for f in $WEBP/src/dec/*.c $WEBP/src/utils/*.c $WEBP/src/dsp/*.c; do
   b=$(basename $f .c)
@@ -58,7 +59,7 @@ for f in $WP_SRCS; do
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[5/7] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
+echo "[5/8] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
 PLUTO=$SVG/plutovg
 BROTLI=thirdparty/brotli
@@ -81,7 +82,10 @@ for f in $BROTLI/c/dec/bit_reader.c $BROTLI/c/dec/decode.c $BROTLI/c/dec/dec_sta
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[6/7] Engine modules (C++)"
+echo "[6/8] HarfBuzz (vendored shaping core)"
+$CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
+
+echo "[7/8] Engine modules (C++)"
 CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include"
 if [ "$WINDOWS" = "1" ]; then
   # engine includes <zlib.h> → use the vendored zlib headers
@@ -94,10 +98,10 @@ for f in square_content square_css square_style square_layout_common square_layo
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[7/7] Link"
+echo "[8/8] Link"
 if [ "$WINDOWS" = "1" ]; then
   $CXX -shared -o $OUT/square.dll \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
@@ -111,7 +115,7 @@ if [ "$WINDOWS" = "1" ]; then
   echo "Done: $OUT/square.dll $OUT/square_browser.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -lz -lssl -lcrypto -lpthread -ldl -lm
