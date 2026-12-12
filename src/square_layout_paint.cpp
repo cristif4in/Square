@@ -2,11 +2,14 @@
 #include "square_layout_internal.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 
 namespace sqrl {
 
 static int g_painted_boxes = 0, g_painted_frags = 0, g_painted_images = 0;
+/* image paint logging is off unless SQRL_DBG_IMG is set */
+static const bool g_img_dbg = getenv("SQRL_DBG_IMG") != nullptr;
 void paint_debug_counts(int* boxes, int* frags, int* imgs) {
   *boxes = g_painted_boxes; *frags = g_painted_frags; *imgs = g_painted_images;
 }
@@ -250,8 +253,11 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
         continue;
       }
       ImageInfo ii = src && ctx.lc->images ? ctx.lc->images->find(*src) : ImageInfo{};
-      engine_log(1, "[paint-img] src=%.50s decoded=%d id=%d rect=%.0f,%.0f %.0fx%.0f",
-                 src ? src->c_str() : "", (int)ii.decoded, ii.gfx_id, r.x, r.y, r.w, r.h);
+      /* per-paint image logging is only useful while debugging: formatting a
+       * line for every image on every frame is wasted work */
+      if (g_img_dbg)
+        engine_log(1, "[paint-img] src=%.50s decoded=%d id=%d rect=%.0f,%.0f %.0fx%.0f",
+                   src ? src->c_str() : "", (int)ii.decoded, ii.gfx_id, r.x, r.y, r.w, r.h);
       if (ii.decoded && ii.gfx_id > 0) {
         uint8_t fit = ics ? (uint8_t)ics->object_fit : 0;
         float rad[4] = {0, 0, 0, 0};
@@ -672,9 +678,10 @@ static void paint_box(Box* b, PaintCtx& ctx) {
     } else if (b->node->tag == "img") {
       const std::string* src = b->node->attr("src");
       ImageInfo ii = src && lc.images ? lc.images->find(*src) : ImageInfo{};
-      engine_log(1, "[block-img] src=%.50s decoded=%d id=%d rect=%.0f,%.0f %.0fx%.0f",
-                 src ? src->c_str() : "", (int)ii.decoded, ii.gfx_id, content.x, content.y,
-                 content.w, content.h);
+      if (g_img_dbg)
+        engine_log(1, "[block-img] src=%.50s decoded=%d id=%d rect=%.0f,%.0f %.0fx%.0f",
+                   src ? src->c_str() : "", (int)ii.decoded, ii.gfx_id, content.x, content.y,
+                   content.w, content.h);
       if (ii.decoded && ii.gfx_id > 0) {
         gfx_draw_image(ts, ii.gfx_id, content, nullptr, (uint8_t)cs->object_fit,
                        &target.clip, has_r ? &own_rc : (target.rc.active ? &target.rc : nullptr),

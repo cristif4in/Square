@@ -391,29 +391,57 @@ bool brotli_decompress(const uint8_t* in, size_t n, std::vector<uint8_t>* out) {
   return ok;
 }
 
-void CookieJar::store(const std::string& host, const std::string& set_cookie_value) {
+void CookieJar::store(const std::string& host, const std::string& set_cookie_value, bool from_js) {
+  if (host.empty()) return;
   std::string pair = set_cookie_value;
   size_t semi = pair.find(';');
+  std::string attrs = semi == std::string::npos ? std::string() : pair.substr(semi + 1);
   if (semi != std::string::npos) pair = pair.substr(0, semi);
   size_t eq = pair.find('=');
   if (eq == std::string::npos) return;
   std::string name = trim_copy(pair.substr(0, eq));
   std::string value = trim_copy(pair.substr(eq + 1));
   if (name.empty()) return;
+  /* cap size: a server must not be able to fill memory with cookie data */
+  if (name.size() + value.size() > 4096) return;
+  bool secure = false, http_only = false;
+  {
+    size_t p = 0;
+    while (p < attrs.size()) {
+      size_t e = attrs.find(';', p);
+      std::string a = lower_copy(trim_copy(
+          attrs.substr(p, e == std::string::npos ? std::string::npos : e - p)));
+      if (a == "secure") secure = true;
+      else if (a == "httponly") http_only = true;
+      if (e == std::string::npos) break;
+      p = e + 1;
+    }
+  }
   std::lock_guard<std::mutex> lk(mtx);
   for (auto& c : cookies)
-    if (c.host == host && c.name == name) { c.value = value; return; }
-  cookies.push_back(Cookie{host, name, value});
+    if (c.host == host && c.name == name) {
+      /* an HttpOnly cookie is invisible to scripts, so script must not be
+       * able to replace it (that would drop the flag and expose the value) */
+      if (from_js && c.http_only) return;
+      c.value = value;
+      c.secure = secure;
+      c.http_only = http_only;
+      return;
+    }
+  if (cookies.size() >= 2048) return; /* jar full: drop the new cookie */
+  cookies.push_back(Cookie{host, name, value, secure, http_only});
 }
-std::string CookieJar::get(const std::string& host) const {
+std::string CookieJar::get(const std::string& host, bool https, bool for_js) const {
   std::string out;
   std::lock_guard<std::mutex> lk(mtx);
   for (auto& c : cookies) {
-    if (c.host == host || (host.size() > c.host.size() + 1 &&
-        host.compare(host.size() - c.host.size() - 1, c.host.size() + 1, "." + c.host) == 0)) {
-      if (!out.empty()) out += "; ";
-      out += c.name + "=" + c.value;
-    }
+    /* host-only cookie: an exact host match only, so a cookie set on
+     * example.com is never sent to attacker.example.com */
+    if (c.host != host) continue;
+    if (c.secure && !https) continue;
+    if (for_js && c.http_only) continue;
+    if (!out.empty()) out += "; ";
+    out += c.name + "=" + c.value;
   }
   return out;
 }
@@ -1021,7 +1049,7 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
   hdrs.push_back({":scheme", scheme});
   hdrs.push_back({":path", pq.empty() ? "/" : pq});
   hdrs.push_back({":authority", host});
-  std::string cookie_str = jar ? jar->get(host) : "";
+  std::string cookie_str = jar ? jar->get(host, scheme == "https", false) : "";
   bool have_ua = false, have_accept = false, have_ae = false;
   for (auto& h : extra_headers) {
     std::string ln = lower_copy(h.name);
@@ -1394,7 +1422,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
     if (!have_conn) req += "Connection: keep-alive\r\n";
     req += "Upgrade-Insecure-Requests: 1\r\n";
     if (jar) {
-      std::string ck = jar->get(host);
+      std::string ck = jar->get(host, scheme == "https", false);
       if (!ck.empty()) req += "Cookie: " + ck + "\r\n";
     }
     req += "\r\n";

@@ -912,13 +912,24 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       if (!g_ui.tabs.empty()) {
         const std::string& ti = cur_tab().title;
-        char buf[600];
-        snprintf(buf, sizeof(buf), "%s — Square", ti.c_str());
-        static wchar_t wtitle[600];
-        MultiByteToWideChar(CP_UTF8, 0, buf, -1, wtitle, 600);
-        SetWindowTextW(hwnd, wtitle);
+        /* SetWindowTextW repaints the caption; only call it when the text
+         * really changed instead of every 90 ms */
+        static std::string last_title;
+        if (ti != last_title) {
+          last_title = ti;
+          char buf[600];
+          snprintf(buf, sizeof(buf), "%s — Square", ti.c_str());
+          static wchar_t wtitle[600];
+          MultiByteToWideChar(CP_UTF8, 0, buf, -1, wtitle, 600);
+          SetWindowTextW(hwnd, wtitle);
+        }
       }
-      ui_apply_scale(hwnd);
+      /* the setting rarely changes: read it about once a second */
+      static int scale_poll = 0;
+      if (++scale_poll >= 10) {
+        scale_poll = 0;
+        ui_apply_scale(hwnd);
+      }
       /* page: the engine repaints in the background (assets, timers, JS), so
        * poll it; the back buffer keeps the redraw from flashing. */
       RECT rc = {0, TOOLBAR_H, g_ui.vw, TOOLBAR_H + g_ui.vh};

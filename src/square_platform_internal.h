@@ -210,6 +210,11 @@ std::string plat_lc(std::string s);
 extern std::mutex g_log_mtx;
 extern square_log_fn g_log_fn;
 extern void* g_log_ud;
+/* scheme://host[:port] with default ports normalized; "file://" for file
+ * URLs; empty for data:/about:/browser: (opaque origins) */
+std::string url_origin(const std::string& url);
+/* loopback / RFC1918 / link-local / .local host names */
+bool url_is_private_host(const std::string& host);
 HttpResult fetch_sync(Instance* inst, std::string url, const char* dest);
 HttpResult fetch_sync(Instance* inst, const std::string& url);
 double now_ms();

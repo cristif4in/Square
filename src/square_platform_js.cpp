@@ -166,7 +166,7 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
     if (it != g_module_cache.end()) code = it->second;
   }
   if (code.empty()) {
-    HttpResult r = fetch_sync(inst, url);
+    HttpResult r = fetch_sync(inst, url, "script");
     if (!r.ok || r.status >= 400) {
       JS_ThrowReferenceError(ctx, "could not load module %s: %s", url.c_str(), r.err.c_str());
       return nullptr;
@@ -2243,9 +2243,10 @@ function __sqSetHistoryUrl(url) {
   if (url === undefined || url === null) return;
   let abs = '';
   try { abs = globalThis.__sq_history_url ? globalThis.__sq_history_url(String(url)) : ''; } catch (e) {}
-  if (typeof abs !== 'string' || !abs) {
-    try { abs = new URLShim(String(url), globalThis.location ? globalThis.location.href : '').href; } catch (e) { return; }
-  }
+  /* The engine decides; an empty answer means the new URL is another origin
+   * (or a forbidden scheme). Keep the current URL instead of trusting the
+   * page's own string, which could spoof the location. */
+  if (typeof abs !== 'string' || !abs) return;
   globalThis.__sq_url = abs;
   const loc = globalThis.location;
   if (loc) {
@@ -3206,6 +3207,8 @@ JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
       JS_FreeValue(ctx, j);
     }
   }
+  /* a page must not grow the retained log without bound */
+  if (out.size() > 8192) out.resize(8192);
   if (inst->console_log.size() < 400) inst->console_log.push_back(out);
   engine_log(1, "[js] %s", out.c_str());
   return JS_UNDEFINED;

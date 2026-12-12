@@ -599,10 +599,17 @@ struct HttpResult {
 };
 
 struct CookieJar {
-  struct Cookie { std::string host, name, value; };
+  struct Cookie {
+    std::string host, name, value;
+    bool secure = false;    /* only sent over https */
+    bool http_only = false; /* hidden from document.cookie */
+  };
   std::vector<Cookie> cookies;
-  void store(const std::string& host, const std::string& set_cookie_value);
-  std::string get(const std::string& host) const;
+  /* from_js: document.cookie writes cannot touch an HttpOnly cookie */
+  void store(const std::string& host, const std::string& set_cookie_value, bool from_js = false);
+  /* Host-only jar: no Domain attribute support, so the match is exact.
+   * secure cookies are skipped on plain http; http_only are hidden from JS. */
+  std::string get(const std::string& host, bool https, bool for_js) const;
  private:
   mutable std::mutex mtx;
 };

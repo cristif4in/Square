@@ -655,7 +655,8 @@ float font_shape(void* font, const char* utf8, float letter_spacing, std::vector
       return it->second.first;
     }
     float xw = font_shape_uncached(font, utf8, letter_spacing, out, word_spacing);
-    if (g_shape_cache.size() > 1024) g_shape_cache.clear();
+    /* clear rarely: wiping a full cache mid-scroll costs a burst of reshapes */
+    if (g_shape_cache.size() > 4096) g_shape_cache.clear();
     g_shape_cache.emplace(std::move(key), std::make_pair(xw, *out));
     return xw;
   }

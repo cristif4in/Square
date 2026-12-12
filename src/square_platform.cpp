@@ -46,6 +46,9 @@ double now_ms() {
       .count();
 }
 
+/* per-resource network logging only while debugging */
+static const bool g_net_dbg = getenv("SQRL_DBG_NET") != nullptr;
+
 static bool read_file_bytes(const std::string& path, std::vector<uint8_t>* out) {
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) return false;
@@ -328,6 +331,43 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
       std::string resolved = url_resolve(base_url, url);
       std::string sch, host, port, pq;
       if (url_split(resolved, &sch, &host, &port, &pq)) url = resolved;
+    }
+  }
+  /* Reject control characters before they reach the request builder: a raw
+   * CR/LF in the URL (from a tag attribute or a script) would inject extra
+   * HTTP headers. */
+  for (unsigned char ch : url) {
+    if (ch < 0x20 || ch == 0x7f) {
+      HttpResult bad;
+      bad.err = "invalid character in URL";
+      return bad;
+    }
+  }
+  /* Local-file and loopback rules cover every subresource load (images, CSS,
+   * fonts, frames, scripts), not just fetch(): a web page must not read local
+   * files or scan the user's network through a tag. */
+  {
+    std::string sch, host, port, pq;
+    if (url_split(url, &sch, &host, &port, &pq)) {
+      for (auto& c : sch) c = (char)tolower((unsigned char)c);
+      bool is_doc = dest && std::string(dest) == "document";
+      std::string dsch, dhost, dport, dpq;
+      bool have_doc = !base_url.empty() && url_split(base_url, &dsch, &dhost, &dport, &dpq);
+      for (auto& c : dsch) c = (char)tolower((unsigned char)c);
+      bool doc_is_file = have_doc && dsch == "file";
+      bool doc_is_private = have_doc && url_is_private_host(dhost);
+      if (sch == "file" && !is_doc && !doc_is_file) {
+        HttpResult bad;
+        bad.err = "local file access is blocked for web pages";
+        return bad;
+      }
+      if (!is_doc && !doc_is_file && !doc_is_private && have_doc &&
+          (dsch == "http" || dsch == "https") && (sch == "http" || sch == "https") &&
+          url_origin(url) != url_origin(base_url) && url_is_private_host(host)) {
+        HttpResult bad;
+        bad.err = "request to a local address is blocked";
+        return bad;
+      }
     }
   }
   if (url.rfind("file://", 0) == 0) {
@@ -1018,7 +1058,7 @@ void page_main(Instance* inst, std::string url) {
     std::atomic<int> ifr_left{(int)iframe_urls.size()};
     for (auto& iu : iframe_urls) {
       inst->pool.submit([inst, iu, &ifr_left]() {
-        HttpResult r = fetch_sync(inst, iu);
+        HttpResult r = fetch_sync(inst, iu, "iframe");
         if (r.ok && r.status < 400 && !r.body.empty()) {
           std::string body(r.body.begin(), r.body.end());
           iframe_cache_put(iu, std::move(body));
@@ -1032,10 +1072,11 @@ void page_main(Instance* inst, std::string url) {
     engine_log(1, "images to load: %d", (int)img_urls.size());
     for (const auto& iu : img_urls) {
       inst->pool.submit([inst, iu]() {
-        engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
+        if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
         HttpResult r = fetch_sync(inst, iu, "image");
-        engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
-                   r.body.size(), r.err.c_str());
+        if (g_net_dbg)
+          engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
+                     r.body.size(), r.err.c_str());
         if (r.ok && r.status < 400) {
           ImageInfo info;
           info.url = iu;
@@ -1438,10 +1479,16 @@ js_done:;
         if (jobs > 0) activity = true;
       } while (jobs > 0);
       pump_raf(inst);
-      /* queued clicks dispatch on the JS thread */
+      /* queued clicks dispatch on the JS thread. Do NOT hold js_mtx here: the
+       * page's click handler may call setTimeout/fetch/rAF, which take the
+       * same lock, and a non-recursive mutex would deadlock the browser. */
       {
-        std::lock_guard<std::mutex> lk(inst->js_mtx);
-        if (!inst->click_queue.empty()) {
+        bool have_clicks = false;
+        {
+          std::lock_guard<std::mutex> lk(inst->js_mtx);
+          have_clicks = !inst->click_queue.empty();
+        }
+        if (have_clicks) {
           fire_queued_clicks(inst);
           activity = true;
         }
@@ -1517,11 +1564,10 @@ js_done:;
         refresh_page(inst);
         set_state(inst, SQ_STATE_READY, 1.f, "ready");
       }
-    } else {
-      /* stay responsive: keep repainting on dirty, timers already handled */
-      if (now - last_frame > 100) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(8));
-      }
+    } else if (now - last_frame > 100) {
+      /* idle: one 8 ms sleep instead of 8 ms plus an extra 2 ms wake-up */
+      std::this_thread::sleep_for(std::chrono::milliseconds(8));
+      continue;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
