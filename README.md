@@ -33,11 +33,12 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 - **JIT Engine** - Flame is our own JIT engine, a tiered JIT for QuickJS. ARM64 is currently not fully tested and verified yet.
 
 ## Todo
-Multi-process/sandbox architecture — site isolation and crash recovery;
-Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering;
-Text shaping upgrade - Using harfbuzz, replacing the hand-rolled Arabic/bidi approximation;
-<dialog>, Popover API, Fullscreen API — showModal(), popover attribute, requestFullscreen() are all absent; modals/menus/tooltips on real pages increasingly use them instead of hand-rolled divs.
-CSS gaps: position: sticky, multi-column layout, container queries, content-visibility. Each is self-contained in layout/style.
+
+1. Multi-process/sandbox architecture — site isolation and crash recovery.
+2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
+3. Text shaping upgrade — use HarfBuzz, replacing the hand-rolled Arabic/bidi approximation.
+4. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
+5. CSS gaps: `position: sticky`, multi-column layout, container queries, `content-visibility`. Each is self-contained in layout/style.
 
 
 ## Usage
