@@ -84,6 +84,12 @@ struct BrowserUI {
   HBITMAP dib = nullptr;
   uint8_t* dib_bits = nullptr;
   int dib_w = 0, dib_h = 0;
+  /* off-screen back buffer: the whole window is drawn here, then one
+   * BitBlt puts it on screen, so nothing is ever painted twice */
+  HDC back_dc = nullptr;
+  HBITMAP back_bmp = nullptr;
+  int back_w = 0, back_h = 0;
+  bool last_caret_on = false; /* last drawn caret phase (blink sync) */
   int vw = 0, vh = 0;
   double ui_scale = 1.0;
   int last_state = -1;
@@ -238,6 +244,25 @@ static size_t addr_index_from_x(HWND hwnd, int px) {
   ReleaseDC(hwnd, dc);
   if (best <= 0) return 0;
   return (size_t)WideCharToMultiByte(CP_UTF8, 0, wt.c_str(), best, nullptr, 0, nullptr, nullptr);
+}
+
+/* off-screen window buffer, recreated only when the client size changes */
+static bool ui_ensure_back(HDC dc, int w, int h) {
+  if (g_ui.back_dc && g_ui.back_bmp && g_ui.back_w == w && g_ui.back_h == h) return true;
+  if (g_ui.back_dc) { DeleteDC(g_ui.back_dc); g_ui.back_dc = nullptr; }
+  if (g_ui.back_bmp) { DeleteObject(g_ui.back_bmp); g_ui.back_bmp = nullptr; }
+  g_ui.back_dc = CreateCompatibleDC(dc);
+  if (!g_ui.back_dc) return false;
+  g_ui.back_bmp = CreateCompatibleBitmap(dc, w, h);
+  if (!g_ui.back_bmp) {
+    DeleteDC(g_ui.back_dc);
+    g_ui.back_dc = nullptr;
+    return false;
+  }
+  SelectObject(g_ui.back_dc, g_ui.back_bmp);
+  g_ui.back_w = w;
+  g_ui.back_h = h;
+  return true;
 }
 
 static void ui_ensure_dib(int w, int h) {
@@ -636,7 +661,9 @@ static void ui_draw_address(HDC dc) {
 
   HRGN rgn = CreateRoundRectRgn(field.left, field.top, field.right + 1, field.bottom + 1,
                                 ADDR_H, ADDR_H);
-  FillRgn(dc, rgn, CreateSolidBrush(fill));
+  HBRUSH fill_br = CreateSolidBrush(fill);
+  FillRgn(dc, rgn, fill_br);
+  DeleteObject(fill_br);
   DeleteObject(rgn);
   HPEN pen = CreatePen(PS_SOLID, std::max(1, ui_px(1)), edge);
   HGDIOBJ old_pen = SelectObject(dc, pen);
@@ -704,7 +731,11 @@ static void ui_draw_address(HDC dc) {
     sx1 = x + cum[(size_t)w1];
     RECT selr = {std::max(sx0, tx), field.top + ui_px(4), std::min(sx1, (int)inner.right),
                  field.bottom - ui_px(4)};
-    if (selr.right > selr.left) FillRect(dc, &selr, CreateSolidBrush(RGB(0x2b, 0x5c, 0xa8)));
+    if (selr.right > selr.left) {
+      HBRUSH sb = CreateSolidBrush(RGB(0x2b, 0x5c, 0xa8));
+      FillRect(dc, &selr, sb);
+      DeleteObject(sb);
+    }
   }
 
   RECT clip = {tx, field.top + ui_px(2), field.right - ui_px(8), field.bottom - ui_px(2)};
@@ -719,7 +750,9 @@ static void ui_draw_address(HDC dc) {
     int cx = x + cum[(size_t)widx] + 1;
     if (cx > inner.right) cx = inner.right;
     RECT caret = {cx, field.top + ui_px(7), cx + std::max(1, ui_px(2)), field.bottom - ui_px(7)};
-    FillRect(dc, &caret, CreateSolidBrush(RGB(0xe6, 0xed, 0xf3)));
+    HBRUSH cb = CreateSolidBrush(RGB(0xe6, 0xed, 0xf3));
+    FillRect(dc, &caret, cb);
+    DeleteObject(cb);
   }
 }
 
@@ -757,7 +790,9 @@ static void ui_draw_tabs(HDC dc) {
     if (act) {
       HRGN rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1,
                                     ui_px(8), ui_px(8));
-      FillRgn(dc, rgn, CreateSolidBrush(RGB(0x1e, 0x2a, 0x38)));
+      HBRUSH tab_br = CreateSolidBrush(RGB(0x1e, 0x2a, 0x38));
+      FillRgn(dc, rgn, tab_br);
+      DeleteObject(tab_br);
       DeleteObject(rgn);
     }
     bool loading = tab_is_loading(g_ui.tabs[i].inst);
@@ -807,22 +842,36 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: {
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
-      RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
-      FillRect(dc, &tb, g_ui.bg_brush);
-      ui_draw_tabs(dc);
-      ui_draw_nav(dc);
-      ui_draw_address(dc);
-      ui_draw_gear(dc);
-      /* engine frame: render straight into the DIB, then blit once */
-      if (g_ui.vw > 0 && g_ui.vh > 0 && cur_inst()) {
-        ui_ensure_dib(g_ui.vw, g_ui.vh);
-        if (square_render_bgra(cur_inst(), g_ui.dib_bits, g_ui.vw * 4, g_ui.vh)) {
-          HDC mem = CreateCompatibleDC(dc);
-          HBITMAP old = (HBITMAP)SelectObject(mem, g_ui.dib);
-          BitBlt(dc, 0, TOOLBAR_H, g_ui.vw, g_ui.vh, mem, 0, 0, SRCCOPY);
-          SelectObject(mem, old);
-          DeleteDC(mem);
+      RECT cr;
+      GetClientRect(hwnd, &cr);
+      int w = cr.right, h = cr.bottom;
+      /* Everything is composed off screen and blitted once. Drawing the
+       * toolbar straight to the window (as before) made the address bar and
+       * the page flash on every timer tick. */
+      if (w > 0 && h > 0 && ui_ensure_back(dc, w, h)) {
+        HDC mdc = g_ui.back_dc;
+        RECT all = {0, 0, w, h};
+        FillRect(mdc, &all, g_ui.bg_brush);
+        ui_draw_tabs(mdc);
+        ui_draw_nav(mdc);
+        ui_draw_address(mdc);
+        ui_draw_gear(mdc);
+        /* engine frame: render straight into the DIB, then blit once */
+        if (g_ui.vw > 0 && g_ui.vh > 0 && cur_inst()) {
+          ui_ensure_dib(g_ui.vw, g_ui.vh);
+          if (square_render_bgra(cur_inst(), g_ui.dib_bits, g_ui.vw * 4, g_ui.vh)) {
+            HDC mem = CreateCompatibleDC(dc);
+            HBITMAP old = (HBITMAP)SelectObject(mem, g_ui.dib);
+            BitBlt(mdc, 0, TOOLBAR_H, g_ui.vw, g_ui.vh, mem, 0, 0, SRCCOPY);
+            SelectObject(mem, old);
+            DeleteDC(mem);
+          }
         }
+        BitBlt(dc, 0, 0, w, h, mdc, 0, 0, SRCCOPY);
+        /* only record the caret phase when the toolbar was really blitted */
+        if (ps.rcPaint.top < TOOLBAR_H)
+          g_ui.last_caret_on = g_ui.addr_focused && !addr_has_sel() &&
+                               (GetTickCount() / 530) % 2 == 0;
       }
       EndPaint(hwnd, &ps);
       return 0;
@@ -832,11 +881,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
        * loading, on link clicks, JS navigation and history.pushState(), none
        * of which necessarily coincides with a READY transition. Syncing only
        * on READY left the field stuck on the originally typed address. */
+      bool tb_dirty = false;
       for (size_t i = 0; i < g_ui.tabs.size(); i++) {
         Tab& t = g_ui.tabs[i];
         int st = square_get_state(t.inst);
         bool state_changed = (st != t.last_state);
-        if (state_changed) t.last_state = st;
+        if (state_changed) { t.last_state = st; tb_dirty = true; }
         const char* cur = square_get_url(t.inst);
         std::string cu = (cur && *cur) ? cur : "";
         if (!cu.empty() && cu != t.url && cu != t.stale_url) {
@@ -857,6 +907,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_ui.address != t.url) {
           g_ui.address = t.url;
           addr_caret_end();
+          tb_dirty = true;
         }
       }
       if (!g_ui.tabs.empty()) {
@@ -868,10 +919,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowTextW(hwnd, wtitle);
       }
       ui_apply_scale(hwnd);
+      /* page: the engine repaints in the background (assets, timers, JS), so
+       * poll it; the back buffer keeps the redraw from flashing. */
       RECT rc = {0, TOOLBAR_H, g_ui.vw, TOOLBAR_H + g_ui.vh};
       InvalidateRect(hwnd, &rc, FALSE);
-      RECT tb = {0, 0, g_ui.vw, TOOLBAR_H}; /* caret blink + field state */
-      InvalidateRect(hwnd, &tb, FALSE);
+      /* toolbar: only when its pixels can change (caret blink, loading
+       * spinner, new state or the address text changed) */
+      bool caret_on = g_ui.addr_focused && !addr_has_sel() &&
+                      (GetTickCount() / 530) % 2 == 0;
+      bool loading = false;
+      for (auto& t : g_ui.tabs) if (tab_is_loading(t.inst)) loading = true;
+      if (tb_dirty || loading || caret_on != g_ui.last_caret_on) {
+        RECT tb = {0, 0, g_ui.vw, TOOLBAR_H};
+        InvalidateRect(hwnd, &tb, FALSE);
+      }
       return 0;
     }
     case WM_MOUSEWHEEL: {
