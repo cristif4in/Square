@@ -5,6 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Least-privilege GITHUB_TOKEN for the build jobs (checkout + artifacts
+# only); the release job below overrides this with contents: write.
+permissions:
+  contents: read
+
 jobs:
   linux:
     name: Linux build
