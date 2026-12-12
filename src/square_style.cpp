@@ -1826,8 +1826,12 @@ struct TransVal {
   std::string timing;
 };
 static std::unordered_map<Node*, std::map<std::string, TransVal>> g_transitions;
+static std::mutex g_trans_mtx; /* guards g_transitions (parallel styling) */
 
-void transitions_reset() { g_transitions.clear(); }
+void transitions_reset() {
+  std::lock_guard<std::mutex> lk(g_trans_mtx);
+  g_transitions.clear();
+}
 
 /* drop every global cache that holds pointers into a document being torn
  * down, so a new document can't inherit stale rule matches or transitions */
@@ -1850,7 +1854,6 @@ static Color transition_lerp_color(const Color& a, const Color& b, float t) {
   return r;
 }
 
-static std::mutex g_trans_mtx;
 static void apply_transitions(Node* el, ComputedStyle* cs) {
   if (!el || !cs || cs->trans_props == 0 || cs->trans_dur <= 0) return;
   double now = anim_time_s();
