@@ -96,8 +96,17 @@ bool node_invisible(const ComputedStyle* cs) {
 }
 
 void* font_for(const ComputedStyle* cs) {
-  std::vector<std::string> fams = cs->font_family;
-  if (fams.empty()) fams = {"Inter"};
+  if (!cs) return nullptr;
+  /* Layout must never copy an unbounded family name: that allocation can
+   * throw std::bad_alloc and terminate the process. Clamp any value that
+   * made it past the CSS parser before handing it to the resolver. */
+  std::vector<std::string> fams;
+  fams.reserve(std::min(cs->font_family.size(), (size_t)16));
+  for (const auto& f : cs->font_family) {
+    if (f.empty()) continue;
+    fams.push_back(f.size() > kMaxFontFamilyName ? f.substr(0, kMaxFontFamilyName) : f);
+  }
+  if (fams.empty()) fams.push_back("Inter");
   return font_resolve(fams, cs->font_weight, cs->italic, cs->font_size);
 }
 

@@ -644,6 +644,10 @@ struct Surface {
   uint32_t* row32(int y) const { return (uint32_t*)(pix + (size_t)y * stride); }
 };
 
+/* Font family names are untrusted CSS input. Keep a hard ceiling so a
+ * malformed value cannot turn into a huge allocation during style/layout. */
+constexpr size_t kMaxFontFamilyName = 256;
+
 /* font request to cached handle. families in preference order ("Inter", "sans-serif"...) */
 void* font_resolve(const std::vector<std::string>& families, int weight, bool italic, float size_px);
 void font_register_webface(const std::string& family, int weight, bool italic,

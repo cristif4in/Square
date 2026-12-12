@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cctype>
 #include <cstdlib>
+#include <utility>
 
 namespace sqrl {
 
@@ -439,7 +440,10 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     }
     for (auto& f : fams) {
       std::string t = trim(f);
-      if (!t.empty()) cs->font_family.push_back(t);
+      if (t.empty()) continue;
+      /* Untrusted CSS must not plant an unbounded string in computed style. */
+      if (t.size() > kMaxFontFamilyName) t.resize(kMaxFontFamilyName);
+      cs->font_family.push_back(std::move(t));
     }
     return true;
   }
@@ -1031,7 +1035,12 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
         }
         fams.push_back(trim(cur));
         cs->font_family.clear();
-        for (auto& f2 : fams) if (!f2.empty()) cs->font_family.push_back(f2);
+        for (auto& f2 : fams) {
+          if (f2.empty()) continue;
+          std::string t = f2;
+          if (t.size() > kMaxFontFamilyName) t.resize(kMaxFontFamilyName);
+          cs->font_family.push_back(std::move(t));
+        }
       }
     }
     return true;

@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <exception>
 #include <functional>
+#include <new>
 #include <unordered_map>
+#include <utility>
 
 namespace sqrl {
 
@@ -540,6 +543,23 @@ static void run_with_big_stack(std::function<void()> fn, std::thread& out) {
 }
 #endif
 
+/* An allocation failure (or any other escaping C++ exception) on the page
+ * thread used to reach terminate() and kill the whole process. Report it as
+ * a failed load instead. */
+static void run_page_thread(Instance* inst, std::function<void()> fn, std::thread& out) {
+  run_with_big_stack([inst, fn = std::move(fn)]() {
+    try {
+      fn();
+    } catch (const std::bad_alloc&) {
+      engine_log(3, "[engine] out of memory while loading a page");
+      set_state_public(inst, SQ_STATE_ERROR, 0, "out of memory");
+    } catch (const std::exception& e) {
+      engine_log(3, "[engine] page thread exception: %s", e.what());
+      set_state_public(inst, SQ_STATE_ERROR, 0, e.what());
+    }
+  }, out);
+}
+
 static void show_loading_placeholder(Instance* inst);
 
 static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
@@ -762,7 +782,7 @@ void square_load_url(square_instance* p, const char* url) {
   if (!inst || !url) return;
   std::string u = normalize_input_url(url);
   navigate_begin(inst, [inst, u]() {
-    run_with_big_stack([inst, u]() { page_thread_entry(inst, u, false); }, inst->page_thread);
+    run_page_thread(inst, [inst, u]() { page_thread_entry(inst, u, false); }, inst->page_thread);
   });
 }
 
@@ -1119,7 +1139,7 @@ void square_load_html(square_instance* p, const char* html_utf8, const char* bas
   inst->pending_html = html_utf8;
   std::string base = base_url ? base_url : "";
   navigate_begin(inst, [inst, base]() {
-    run_with_big_stack([inst, base]() { page_thread_entry(inst, base, true); }, inst->page_thread);
+    run_page_thread(inst, [inst, base]() { page_thread_entry(inst, base, true); }, inst->page_thread);
   });
 }
 
