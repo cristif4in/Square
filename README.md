@@ -14,6 +14,8 @@ library (`libsquare.so` on Linux, `square.dll` on Windows).
 ## Ai disclaimer
 This project may use the usage of AI in the code but also screenshots and relative stuff to this project.
 
+## SUPPORTED VERSIONS CAN BE FOUND AT THE "Supported Versions" SECTION IN SECURITY.MD, USEFUL FOR WHEN YOU FIND ISSUES BUT AREN'T SURE IF YOUR VERSION IS SUPPORTED SO THAT WAY YOUR ISSUE IS VALID.
+
 ## Versioning
 
 Each release adds +11 patch number to the patch section: 1.a.0001 → 1.a.0012 → 1.a.0023 → …
