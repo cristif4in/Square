@@ -310,6 +310,11 @@ static void cache_store(const std::string& url, const std::vector<uint8_t>& body
 
 HttpResult fetch_sync(Instance* inst, const std::string& url) { return fetch_sync(inst, url, "document"); }
 HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
+  /* Snapshot the document URL under its lock: fetch_sync also runs on pool
+   * threads while the page thread may reassign final_url on navigation —
+   * an unlocked read could copy a torn (pointer,length) pair. */
+  std::string base_url;
+  { std::lock_guard<std::mutex> lk(inst->mtx); base_url = inst->final_url; }
   /* Last-resort relative resolution: no caller may hand the network layer a
    * relative reference (for example a beacon path whose query happens to
    * contain "://"). A reference with a scheme (a ':' before any '/', '?'
@@ -319,8 +324,8 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
     size_t seg = url.find_first_of("/?#");
     bool has_scheme = colon != std::string::npos && colon > 0 &&
                       (seg == std::string::npos || colon < seg);
-    if (!has_scheme && !inst->final_url.empty()) {
-      std::string resolved = url_resolve(inst->final_url, url);
+    if (!has_scheme && !base_url.empty()) {
+      std::string resolved = url_resolve(base_url, url);
       std::string sch, host, port, pq;
       if (url_split(resolved, &sch, &host, &port, &pq)) url = resolved;
     }
@@ -533,7 +538,7 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
       return url_split(u, &sch, &host, &port, &pq) ? host : std::string();
     };
     std::string uhost = host_of(url);
-    std::string bhost = host_of(inst->final_url.empty() ? url : inst->final_url);
+    std::string bhost = host_of(base_url.empty() ? url : base_url);
     hdrs.push_back({"Sec-Fetch-Site",
                     uhost.empty() || bhost.empty() ? "none" : (uhost == bhost ? "same-origin" : "cross-site")});
   }
@@ -798,7 +803,8 @@ void page_main(Instance* inst, std::string url) {
     set_state(inst, SQ_STATE_ERROR, 0, res.err.c_str());
     return;
   }
-  inst->final_url = res.final_url.empty() ? url : res.final_url;
+  { std::lock_guard<std::mutex> lk(inst->mtx);
+    inst->final_url = res.final_url.empty() ? url : res.final_url; }
   std::string html(res.body.begin(), res.body.end());
   set_state(inst, SQ_STATE_DOCUMENT, 0.15f, "parsing");
 
@@ -835,7 +841,7 @@ void page_main(Instance* inst, std::string url) {
       inst->loading--;
     });
   };
-  inst->page_title = inst->doc->title;
+  { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
   engine_log(1, "parsed: %d bytes, title='%s'", (int)html.size(), inst->doc->title.c_str());
 
   /* --- stylesheets --- */

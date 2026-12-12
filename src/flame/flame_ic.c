@@ -76,11 +76,15 @@ int flame_ic_get_field(JSContext *ctx, JSFunctionBytecode *b,
     if (!site)
         return 0;
 
-    if (site->cached && site->shape == p->shape &&
+    if (site->cached && site->shape == p->shape && p->prop &&
+        p->class_id != JS_CLASS_PROXY &&
         site->epoch == ctx->rt->flame_shape_epoch &&
         site->prop_idx < (uint32_t)p->shape->prop_count) {
         prs = &get_shape_prop(p->shape)[site->prop_idx];
-        if (prs->atom == atom && !(prs->flags & JS_PROP_TMASK)) {
+        /* JS_PROP_LENGTH (array/function length) is maintained outside the
+         * prop array value in some paths; never serve it from the cache */
+        if (prs->atom == atom && !(prs->flags & JS_PROP_TMASK) &&
+            !(prs->flags & JS_PROP_LENGTH)) {
             *out = JS_DupValue(ctx, p->prop[site->prop_idx].u.value);
             site->hits++;
             flame_stat_ic_hits++;
@@ -111,8 +115,10 @@ void flame_ic_record_field(JSContext *ctx, JSFunctionBytecode *b,
     if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
         return;
     p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id == JS_CLASS_PROXY)
+        return; /* exotic objects are never IC-cached */
     prs = find_own_property(&pr, p, atom);
-    if (!prs || (prs->flags & JS_PROP_TMASK))
+    if (!prs || (prs->flags & JS_PROP_TMASK) || (prs->flags & JS_PROP_LENGTH))
         return; /* only cache plain own data properties */
     site = ic_site(ctx, prof, pc_off, FLAME_IC_FIELD);
     if (!site)

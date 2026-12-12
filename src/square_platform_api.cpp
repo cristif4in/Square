@@ -134,7 +134,7 @@ JSValue js_set_title_fn(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* t = argc > 0 ? JS_ToCString(ctx, argv[0]) : "";
   if (t) {
-    inst->page_title = t;
+    { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = t; }
     JS_FreeCString(ctx, t);
   }
   return JS_UNDEFINED;
@@ -332,7 +332,7 @@ JSValue js_history_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   }
   std::string resolved = url_resolve(inst->final_url, u);
   JS_FreeCString(ctx, u);
-  inst->final_url = resolved;
+  { std::lock_guard<std::mutex> lk(inst->mtx); inst->final_url = resolved; }
   if (inst->doc) inst->doc->base_url = resolved;
   return JS_NewStringLen(ctx, resolved.c_str(), resolved.size());
 }
@@ -546,11 +546,12 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   g_focus_node = nullptr; /* new document: drop :focus */
   if (as_html) {
     /* build a fake document from html string */
-    inst->final_url = url.empty() ? "file:///local.html" : url;
+    { std::lock_guard<std::mutex> lk(inst->mtx);
+      inst->final_url = url.empty() ? "file:///local.html" : url; }
     inst->doc = html_parse_document(inst->pending_html);
     inst->doc->base_url = inst->final_url;
     inst->images.base_url = inst->final_url;
-    inst->page_title = inst->doc->title;
+    { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
     set_state_public(inst, SQ_STATE_DOCUMENT, 0.2f, "parsed");
     /* styles inline only */
     std::function<void(Node*)> scan = [&](Node* n) {
@@ -1146,14 +1147,26 @@ void square_wait_state(square_instance* p, int state, int timeout_ms) {
   }
 }
 
+/* Borrowed-string getters: snapshot under the instance lock into a
+ * thread-local buffer (valid until the next call on the same thread).
+ * Returning inst->page_title.c_str() directly raced with the page thread
+ * reassigning the string on navigation/title changes. */
 const char* square_get_title(square_instance* p) {
   Instance* inst = as_inst(p);
-  return inst ? inst->page_title.c_str() : "";
+  if (!inst) return "";
+  thread_local std::string copy;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  copy = inst->page_title;
+  return copy.c_str();
 }
 
 const char* square_get_url(square_instance* p) {
   Instance* inst = as_inst(p);
-  return inst ? inst->final_url.c_str() : "";
+  if (!inst) return "";
+  thread_local std::string copy;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  copy = inst->final_url;
+  return copy.c_str();
 }
 
 int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
