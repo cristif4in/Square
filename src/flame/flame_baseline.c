@@ -2274,16 +2274,6 @@ static int osr_has_prop_store(JSFunctionBytecode *b)
 int flame_osr_run(JSContext *ctx, JSFunctionBytecode *b, FlameOsrEntry *oe,
                   JSValue *sp, JSValue *out)
 {
-    /* OSR entry is disabled by default: transferring a live interpreter
-     * activation into tier-2 code by aliasing its frame let JIT helpers
-     * consume stack values whose ownership was not preserved across the
-     * transfer, crashing in JS_GetPropertyInternal on a freed object
-     * (access violation in a promise-callback loop right after load).
-     * Returning 0 keeps the interpreter running the loop; entry-time
-     * tier-2 compilation is unaffected. Set FLAME_FORCE_OSR=1 only to
-     * experiment with re-enabling it. */
-    if (!getenv("FLAME_FORCE_OSR"))
-        return 0;
     if (osr_has_prop_store(b))
         return 0;
     JSRuntime *rt = ctx->rt;
