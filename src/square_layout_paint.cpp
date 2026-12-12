@@ -953,21 +953,38 @@ void paint_document(Document* doc, Box* root, Surface* s, ImageCacheView* images
   if (doc->html && doc->html->cs && doc->html->cs->bg_color.a > 0) canvas = doc->html->cs->bg_color;
   if (doc->body && doc->body->cs && doc->body->cs->bg_color.a > 0) canvas = doc->body->cs->bg_color;
   gfx_fill_rect(*s, ctx.clip, canvas, nullptr, nullptr, nullptr);
-  /* sticky: collect boxes pinned by top/bottom against the viewport */
+  /* sticky: collect boxes pinned by top/bottom against the viewport. The
+   * offsets are computed from the un-shifted page geometry; the containing
+   * block clamps how far a sticky box may travel. */
   std::vector<std::pair<Box*, float>> sticky;
   if (root) {
     std::function<void(Box*)> collect = [&](Box* bx) {
       if (bx->cs && bx->cs->position == P_STICKY) {
         float em = bx->cs->font_size;
+        float vh = (float)s->h;
+        /* containing block edges (content box of the parent box) */
+        float cb_top = -1e30f, cb_bottom = 1e30f;
+        if (bx->parent) {
+          cb_top = bx->parent->y + bx->parent->bor_t + bx->parent->pad_t;
+          cb_bottom = bx->parent->y + bx->parent->h - bx->parent->pad_b - bx->parent->bor_b;
+        }
         float delta = 0;
         if (bx->cs->top.unit != L_AUTO && bx->cs->top.unit != L_NORMAL) {
-          float desired = scroll_y + res_l(bx->cs->top, 0, em, lc);
+          float desired = scroll_y + res_l(bx->cs->top, vh, em, lc);
           delta = desired - bx->y;
           if (delta < 0) delta = 0;
+          /* never move below the containing block's bottom edge */
+          float max_delta = cb_bottom - (bx->y + bx->h);
+          if (max_delta < 0) max_delta = 0;
+          if (delta > max_delta) delta = max_delta;
         } else if (bx->cs->bottom.unit != L_AUTO && bx->cs->bottom.unit != L_NORMAL) {
-          float desired_bottom = scroll_y + (float)s->h - res_l(bx->cs->bottom, 0, em, lc);
+          float desired_bottom = scroll_y + vh - res_l(bx->cs->bottom, vh, em, lc);
           delta = desired_bottom - (bx->y + bx->h);
           if (delta > 0) delta = 0;
+          /* never move above the containing block's top edge */
+          float min_delta = cb_top - bx->y;
+          if (min_delta > 0) min_delta = 0;
+          if (delta < min_delta) delta = min_delta;
         }
         if (delta != 0) sticky.push_back({bx, delta});
       }

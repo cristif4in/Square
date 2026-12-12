@@ -782,8 +782,12 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
       }
     }
     if (prop == "contain-intrinsic-size") {
-      if (wset) { cs->contain_intrinsic_w = w; cs->contain_intrinsic_set = true; }
-      if (hset) { cs->contain_intrinsic_h = h; cs->contain_intrinsic_set = true; }
+      /* one value applies to both axes; two values are width then height */
+      if (wset) {
+        cs->contain_intrinsic_w = w;
+        cs->contain_intrinsic_h = hset ? h : w;
+        cs->contain_intrinsic_set = true;
+      }
     } else if (prop == "contain-intrinsic-width") {
       if (wset) { cs->contain_intrinsic_w = w; cs->contain_intrinsic_set = true; }
     } else { /* height */
@@ -1175,17 +1179,36 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     return true;
   }
   if (prop == "columns") {
-    /* shorthand: <column-count> || <column-width>; count only supported */
+    /* shorthand: <column-count> || <column-width> (resets unspecified parts) */
+    cs->column_count = 0;
+    cs->column_width = Length{};
     std::vector<std::string> toks;
     split_values(lc(trim(substitute_vars(v, rc))), &toks);
-    for (auto& t : toks) {
-      if (!t.empty() && (isdigit((unsigned char)t[0]))) cs->column_count = atoi(t.c_str());
+    for (auto& t0 : toks) {
+      std::string t = trim(t0);
+      if (t.empty() || t == "auto") continue;
+      bool all_digits = true;
+      for (char c : t)
+        if (!isdigit((unsigned char)c)) { all_digits = false; break; }
+      if (all_digits) {
+        cs->column_count = atoi(t.c_str());
+      } else {
+        Length L;
+        parse_length(t, &L, rc);
+        if (L.unit != L_AUTO && L.unit != L_NORMAL) cs->column_width = L;
+      }
     }
     return true;
   }
   if (prop == "column-count") {
     std::string s2 = lc(trim(substitute_vars(v, rc)));
     cs->column_count = s2 == "auto" ? 0 : atoi(s2.c_str());
+    return true;
+  }
+  if (prop == "column-width") {
+    parse_length(substitute_vars(v, rc), &cs->column_width, rc);
+    if (cs->column_width.unit == L_AUTO || cs->column_width.unit == L_NORMAL)
+      cs->column_width = Length{};
     return true;
   }
   if (prop == "column-gap") {
@@ -1489,25 +1512,37 @@ static void build_rule_index(const StyleSheet& sheet) {
 }
 
 /* Find the nearest ancestor element of `el` that is a CSS container (has
- * container_type != 0) and whose container_name matches `name_filter` (empty
- * filter = any container, including unnamed ones). Returns the computed style
- * of the container element (which carries container_w / container_h populated
- * by the previous layout pass) or nullptr when no eligible container exists.
+ * container_type != 0) and whose container-name tokens include `name_filter`
+ * (empty filter = any container, including unnamed ones). Returns the
+ * container node (whose cq_w / cq_h carry the size measured by the previous
+ * layout pass) or nullptr when no eligible container exists.
  *
  * The spec query context for an element's own @container rules is the nearest
  * *ancestor* container, not the element itself, so we skip el and start at
  * el->parent. */
-static const ComputedStyle* find_container_for(const Node* el, const std::string& name_filter) {
+static bool container_name_matches(const std::string& names, const std::string& filter) {
+  size_t p = 0;
+  while (p < names.size()) {
+    while (p < names.size() && isspace((unsigned char)names[p])) p++;
+    size_t e = p;
+    while (e < names.size() && !isspace((unsigned char)names[e])) e++;
+    if (e > p && names.compare(p, e - p, filter) == 0) return true;
+    p = e;
+  }
+  return false;
+}
+
+static const Node* find_container_for(const Node* el, const std::string& name_filter) {
   for (const Node* p = el->parent; p; p = p->parent) {
     if (p->type != N_ELEMENT) continue;
     const ComputedStyle* pcs = p->cs;
     if (!pcs || pcs->container_type == 0) continue;
-    /* name filter: empty = any container; else container_name must equal it
-     * (or container_name empty meaning "no name set, matches only unnamed") */
+    /* name filter: empty = any container; else one of the space-separated
+     * container-name tokens must equal it. */
     if (!name_filter.empty()) {
-      if (pcs->container_name != name_filter) continue;
+      if (!container_name_matches(pcs->container_name, name_filter)) continue;
     }
-    return pcs;
+    return p;
   }
   return nullptr;
 }
@@ -1533,9 +1568,9 @@ static void collect_rules_for(const Node* el, const StyleSheet& sheet, std::vect
          * against that container's last-known size. If no eligible container,
          * the rule does not apply. */
         if (r->container_query) {
-          const ComputedStyle* ctr = find_container_for(el, r->container_name_filter);
+          const Node* ctr = find_container_for(el, r->container_name_filter);
           if (!ctr) continue;
-          bool ok = r->container_query->eval((int)ctr->container_w, (int)ctr->container_h);
+          bool ok = r->container_query->eval((int)ctr->cq_w, (int)ctr->cq_h);
           if (!ok) continue;
         }
         if (selector_matches(el, *sel)) {
@@ -1550,9 +1585,9 @@ static void collect_rules_for(const Node* el, const StyleSheet& sheet, std::vect
   for (const Rule& r : sheet.rules) {
     if (r.starting && !css_starting_active()) continue;
     if (r.container_query) {
-      const ComputedStyle* ctr = find_container_for(el, r.container_name_filter);
+      const Node* ctr = find_container_for(el, r.container_name_filter);
       if (!ctr) continue;
-      bool ok = r.container_query->eval((int)ctr->container_w, (int)ctr->container_h);
+      bool ok = r.container_query->eval((int)ctr->cq_w, (int)ctr->cq_h);
       if (!ok) continue;
     }
     for (const Selector& sel : r.sels) {

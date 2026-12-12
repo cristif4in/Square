@@ -104,6 +104,10 @@ struct Node {
   Box* box = nullptr;            /* generated box */
   bool needs_style = true;
   bool in_svg = false;           /* inside <svg> subtree */
+  /* container-query size measured by the previous layout pass. Stored on the
+   * node (not the computed style) so it survives a restyle and lets the next
+   * cascade evaluate @container rules against a real size. */
+  float cq_w = 0, cq_h = 0;
 
   const std::string* attr(const char* name) const {
     for (auto& a : attrs) if (a.name == name) return &a.value;
@@ -428,7 +432,8 @@ struct ComputedStyle {
   uint8_t clear = 0;                     /* 0 none, 1 left, 2 right, 3 both */
   /* CSS multicol */
   int column_count = 0;                  /* 0 = auto (no columns) */
-  Length column_gap;                     /* length; default 16px */
+  Length column_width;                   /* preferred column width (auto = unset) */
+  Length column_gap;                     /* length; normal = 1em */
   uint8_t column_rule_style = 0;         /* 0 none, else like border styles */
   float column_rule_w = 1;
   Color column_rule_color{255, 28, 34, 48}; /* currentColor-ish default */
@@ -758,8 +763,11 @@ struct LayoutCtx {
   std::unordered_map<std::string, float> counters;
 };
 
-/* full layout pass: returns root box (caller frees via free_box_tree) */
-Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images);
+/* full layout pass: returns root box (caller frees via free_box_tree).
+ * When resolve_containers is true, a second style+layout pass resolves
+ * @container size queries against the sizes measured by the first pass. */
+Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images,
+                     bool resolve_containers = false);
 float layout_page_height(Box* root);
 void free_box_tree(Box* b);
 void offset_box_recursive(Box* b, float dx, float dy);

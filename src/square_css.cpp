@@ -228,8 +228,9 @@ static bool parse_media_query(const std::string& q, MediaQuery* mq) {
   if (first == "screen" || first == "all" || first == "print" || first.find("screen") != std::string::npos) {
     if (pos == std::string::npos) return true; /* bare media type: match */
   }
-  /* parse feature list */
-  size_t i = pos;
+  /* parse feature list (start at the beginning so a leading
+   * "(min-width: ...)" group is not skipped when there is no "and") */
+  size_t i = 0;
   while (i != std::string::npos && i < s.size()) {
     size_t a = s.find('(', i);
     if (a == std::string::npos) break;

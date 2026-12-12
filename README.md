@@ -25,6 +25,10 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 â
 
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
+- **CSS layout extras** - `position: sticky`, multi-column
+  (`column-count`/`column-width`/`column-rule`), container queries
+  (`@container` with `container-type`/`container-name`) and
+  `content-visibility` (`hidden` with `contain-intrinsic-size` placeholders).
 - **Renderer** - software rasterizer: might not run as fast as chromium.
 - **JavaScript** - embedded QuickJS + a API layers and additions.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
@@ -38,7 +42,6 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 â
 1. Multi-process/sandbox architecture â€” site isolation and crash recovery.
 2. Form completeness â€” FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
 3. `<dialog>`, Popover API, Fullscreen API â€” `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
-4. CSS gaps: `position: sticky`, multi-column layout, container queries, `content-visibility`. Each is self-contained in layout/style.
 
 
 ## Usage
