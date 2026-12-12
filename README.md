@@ -24,11 +24,7 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 â
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
 - **Renderer** - software rasterizer: might not run as fast as chromium.
-- **SVG** - LunaSVG + PlutoVG (vendored under `thirdparty/svg`)
 - **JavaScript** - embedded QuickJS + a API layers and additions.
-- **Text shaping** - HarfBuzz (vendored under `thirdparty/harfbuzz`): Arabic
-  joining, ligatures and other complex scripts, replacing the hand-rolled
-  presentation-form approximation.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
   static + with automatic HTTP/1.1 fallback.
   **TLS 1.2/1.3 via OpenSSL** (Linux) or **Schannel** (Windows), certificate
