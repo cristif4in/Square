@@ -631,7 +631,7 @@ Surface* iframe_render(const std::string& url, int w, int h) {
   if (d->frame_w == w && d->frame_h == h && d->frame.pix && d->root) return &d->frame;
   if (d->root) free_box_tree(d->root);
   style_tree(d->doc, w, h);
-  d->root = layout_document(d->doc, w, h, nullptr);
+  d->root = layout_document(d->doc, w, h, nullptr, true);
   d->frame.free_pix();
   d->frame.alloc(w, h);
   paint_document(d->doc, d->root, &d->frame, nullptr, 0.f);
@@ -743,7 +743,7 @@ void refresh_page(Instance* inst) {
   if (getenv("SQRL_NO_LAYOUT")) return;
   if (inst->root_box) free_box_tree(inst->root_box);
   inst->root_box = nullptr;
-  inst->root_box = layout_document(inst->doc, vw, vh, &inst->images);
+  inst->root_box = layout_document(inst->doc, vw, vh, &inst->images, true);
   inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : vh;
   /* keep the scroll position valid after relayout (resize / DOM change) */
   int scroll_max = inst->page_h - vh;

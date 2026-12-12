@@ -14,6 +14,8 @@ library (`libsquare.so` on Linux, `square.dll` on Windows).
 ## Ai disclaimer
 This project may use the usage of AI in the code but also screenshots and relative stuff to this project.
 
+## SUPPORTED VERSIONS CAN BE FOUND AT THE "Supported Versions" SECTION IN SECURITY.MD, USEFUL FOR WHEN YOU FIND ISSUES BUT AREN'T SURE IF YOUR VERSION IS SUPPORTED SO THAT WAY YOUR ISSUE IS VALID.
+
 ## Versioning
 
 Each release adds +11 patch number to the patch section: 1.a.0001 → 1.a.0012 → 1.a.0023 → …
@@ -23,6 +25,10 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
+- **CSS layout extras** - `position: sticky`, multi-column
+  (`column-count`/`column-width`/`column-rule`), container queries
+  (`@container` with `container-type`/`container-name`) and
+  `content-visibility` (`hidden` with `contain-intrinsic-size` placeholders).
 - **Renderer** - software rasterizer: might not run as fast as chromium.
 - **JavaScript** - embedded QuickJS + a API layers and additions.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
@@ -36,7 +42,6 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 1. Multi-process/sandbox architecture — site isolation and crash recovery.
 2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
 3. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
-4. CSS gaps: `position: sticky`, multi-column layout, container queries, `content-visibility`. Each is self-contained in layout/style.
 
 
 ## Usage

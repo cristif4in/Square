@@ -1390,7 +1390,7 @@ int square_save_png(square_instance* p, const char* path, int full_page) {
   /* ensure layout fresh */
   style_tree(inst->doc, inst->vw, inst->vh);
   if (inst->root_box) free_box_tree(inst->root_box);
-  inst->root_box = layout_document(inst->doc, inst->vw, inst->vh, &inst->images);
+  inst->root_box = layout_document(inst->doc, inst->vw, inst->vh, &inst->images, true);
   inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : h;
   if (full_page) h = std::max(std::min(inst->page_h, 30000), inst->vh);
   engine_log(1, "[save] root=%p kids=%zu h=%.0f page_h=%d", (void*)inst->root_box,

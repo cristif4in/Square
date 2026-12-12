@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 
 namespace sqrl {
@@ -296,8 +297,9 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
         total_h = std::min(total_h, res_l(ccs->max_h, hbasis, em, lc));
       cb->h = total_h;
 
-      /* relative offset */
-      if (ccs->position == P_RELATIVE || ccs->position == P_STICKY) {
+      /* relative offset. position:sticky stays in normal flow at layout time;
+       * its insets are applied during paint so it can pin to the viewport. */
+      if (ccs->position == P_RELATIVE) {
         float dx = 0, dy = 0;
         if (ccs->left.unit != L_AUTO) dx = res_l(ccs->left, avail_w, em, lc);
         else if (ccs->right.unit != L_AUTO) dx = -res_l(ccs->right, avail_w, em, lc);
@@ -389,11 +391,21 @@ static float layout_block_columns(Box* b, Node* el, LayoutCtx& lc) {
   ComputedStyle* cs = b->cs;
   float avail_w = b->cw;
   float em = cs->font_size;
-  int ncols = std::max(1, cs->column_count);
+  /* column-gap: normal computes to 1em for multicol */
   float gap = cs->column_gap.unit != L_AUTO && cs->column_gap.unit != L_NORMAL
                   ? res_l(cs->column_gap, avail_w, em, lc)
-                  : 16.f;
-  if (gap <= 0) gap = 0;
+                  : em;
+  if (gap < 0) gap = 0;
+  int ncols = cs->column_count;
+  /* column-count: auto -> derive the count from column-width. When both are
+   * given the count is authoritative (spec). */
+  if (ncols <= 0 && cs->column_width.unit != L_AUTO && cs->column_width.unit != L_NORMAL) {
+    float want = res_l(cs->column_width, avail_w, em, lc);
+    if (want > 1) {
+      ncols = (int)floorf((avail_w + gap) / (want + gap));
+    }
+  }
+  if (ncols < 1) ncols = 1;
   float colw = (avail_w - gap * (float)(ncols - 1)) / (float)ncols;
   if (colw < 1) { colw = avail_w; ncols = 1; }
   float x0 = b->x + b->pad_l + b->bor_l;
@@ -458,7 +470,7 @@ static float layout_block_columns(Box* b, Node* el, LayoutCtx& lc) {
       cb->x = 0;
       cb->y = 0;
       float ch = layout_element(cb, it.el, lc);
-      it.h = ch + cb->pad_t + cb->pad_b + cb->bor_t + cb->bor_b;
+      it.h = ch; /* layout_element returns the border-box height */
       it.mt = res_l(ics->margin[0], colw, ics->font_size, lc);
       it.mb = res_l(ics->margin[2], colw, ics->font_size, lc);
     } else {
@@ -514,13 +526,12 @@ float layout_element(Box* b, Node* el, LayoutCtx& lc) {
    * retains its specified size, falling back to contain-intrinsic-size if
    * width/height are auto.
    *
-   * content-visibility: auto, same as hidden when the element is far from
-   * the viewport (more than 4 viewport heights below the top of the page);
-   * behaves normally otherwise. This is the spec's "rendering is skipped
-   * when not relevant to the user". */
-  if (cs->content_visibility == 2 ||
-      (cs->content_visibility == 1 &&
-       b->y > (float)lc.vh * 4.f /* approximate: skip if far below viewport */)) {
+   * content-visibility: auto is treated as visible here: the engine only
+   * relayouts on DOM/style changes, not on scroll, so skipping off-screen
+   * subtrees would leave holes that never fill in once scrolled into view.
+   * Rendering them (the conservative, spec-allowed behaviour) keeps content
+   * correct; `hidden` still skips the subtree and uses the placeholder size. */
+  if (cs->content_visibility == 2) {
     /* free any previous layout content */
     for (auto* k : b->kids) free_box_tree(k);
     for (auto* o : b->out_of_flow) free_box_tree(o);
@@ -539,7 +550,21 @@ float layout_element(Box* b, Node* el, LayoutCtx& lc) {
     b->ch = std::max(0.f, h - b->pad_t - b->pad_b - b->bor_t - b->bor_b);
     return b->h;
   }
-  if (cs->column_count > 1) return layout_block_columns(b, el, lc);
+  /* multicol container: explicit column-count > 1, or column-width with an
+   * auto count (the layout helper derives the count from the width). An
+   * explicit column-count:1 wins over column-width and lays out normally. */
+  bool multicol = cs->column_count > 1 ||
+                  (cs->column_count == 0 && cs->column_width.unit != L_AUTO &&
+                   cs->column_width.unit != L_NORMAL);
+  if (multicol) {
+    float mh = layout_block_columns(b, el, lc);
+    if (cs->container_type != 0) {
+      cs->container_w = b->cw;
+      cs->container_h = b->ch;
+      if (el) { el->cq_w = b->cw; el->cq_h = b->ch; }
+    }
+    return mh;
+  }
   float content_h = 0;
   /* definite height for percentage children: percentages resolve against
    * the parent's definite content height (viewport height for the root) */
@@ -652,6 +677,7 @@ float layout_element(Box* b, Node* el, LayoutCtx& lc) {
   if (cs->container_type != 0) {
     cs->container_w = b->cw;
     cs->container_h = b->ch;
+    if (el) { el->cq_w = b->cw; el->cq_h = b->ch; }
   }
   return b->h;
 }
@@ -883,7 +909,7 @@ static void layout_out_of_flow_children(Box* b, Node* el, LayoutCtx& lc) {
   }
 }
 
-Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images) {
+static Box* layout_document_once(Document* doc, int vw, int vh, ImageCacheView* images) {
   LayoutCtx lc;
   lc.doc = doc;
   lc.vw = vw;
@@ -927,6 +953,30 @@ Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images) {
   root->cw = body_declared;
   float ch = layout_element(root, doc->body, lc);
   (void)ch;
+  return root;
+}
+
+/* True when the stylesheet contains any @container rule. Used to decide
+ * whether a second style+layout pass is needed to resolve size queries. */
+static bool layout_has_container_queries(const Document* doc) {
+  if (!doc) return false;
+  for (const Rule& r : doc->sheet.rules)
+    if (r.container_query) return true;
+  return false;
+}
+
+Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images,
+                     bool resolve_containers) {
+  if (!doc) return nullptr;
+  Box* root = layout_document_once(doc, vw, vh, images);
+  /* @container size queries need the container sizes, which only exist after
+   * a layout pass. The first pass measures them (stored on the nodes); re-run
+   * the cascade so the queries see those sizes, then lay out once more. */
+  if (resolve_containers && layout_has_container_queries(doc)) {
+    if (root) free_box_tree(root);
+    style_tree(doc, vw, vh);
+    root = layout_document_once(doc, vw, vh, images);
+  }
   return root;
 }
 
