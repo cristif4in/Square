@@ -24,7 +24,6 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 - **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
   `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
 - **Renderer** - software rasterizer: might not run as fast as chromium.
-- **SVG** - LunaSVG + PlutoVG (vendored under `thirdparty/svg')
 - **JavaScript** - embedded QuickJS + a API layers and additions.
 - **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
   static + with automatic HTTP/1.1 fallback.
@@ -36,9 +35,8 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 
 1. Multi-process/sandbox architecture — site isolation and crash recovery.
 2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
-3. Text shaping upgrade — use HarfBuzz, replacing the hand-rolled Arabic/bidi approximation.
-4. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
-5. CSS gaps: `position: sticky`, multi-column layout, container queries, `content-visibility`. Each is self-contained in layout/style.
+3. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
+4. CSS gaps: `position: sticky`, multi-column layout, container queries, `content-visibility`. Each is self-contained in layout/style.
 
 
 ## Usage
@@ -81,5 +79,6 @@ Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
 **With MinGW-w64:** `build.bat mingw` (needs zlib dev + pthreads shim is
 bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.
 
-Licensed: project code MIT. Vendored: QuickJS (MIT), stb (public domain),
-Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG + PlutoVG (MIT).
+Licensed: project code MIT. Vendored: QuickJS (MIT), HarfBuzz (MIT), stb
+(public domain), Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG +
+PlutoVG (MIT).

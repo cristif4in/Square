@@ -13,11 +13,13 @@
 #define STBTT_STATIC
 #include "../thirdparty/stb_truetype.h"
 #include "../thirdparty/fonts_embed.h"
+#include "../thirdparty/harfbuzz/src/hb.h"
 
 namespace sqrl {
 
 struct FontEntry {
   stbtt_fontinfo info;
+  hb_font_t* hb_font = nullptr; /* HarfBuzz shaping handle over the same bytes */
   float size;
   float scale;
   float ascent, descent;   /* px, descent positive */
@@ -25,6 +27,32 @@ struct FontEntry {
   bool italic;
   std::vector<uint8_t> data; /* owned font bytes (system fonts) */
 };
+
+/* HarfBuzz keeps the blob alive; the blob references bytes owned by the
+ * FontEntry (or embedded static data), so no copy is made. Positions come
+ * back in font units and are scaled by FontEntry::scale. */
+static hb_font_t* make_hb_font(const unsigned char* data, size_t len) {
+  if (!data || len == 0) return nullptr;
+  unsigned blen = len > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)len;
+  hb_blob_t* blob = hb_blob_create((const char*)data, blen, HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+  if (!blob || blob == hb_blob_get_empty()) {
+    if (blob) hb_blob_destroy(blob);
+    return nullptr;
+  }
+  hb_face_t* face = hb_face_create(blob, 0);
+  hb_blob_destroy(blob);
+  if (!face || face == hb_face_get_empty()) {
+    if (face) hb_face_destroy(face);
+    return nullptr;
+  }
+  hb_font_t* font = hb_font_create(face);
+  hb_face_destroy(face);
+  if (!font || font == hb_font_get_empty()) {
+    if (font) hb_font_destroy(font);
+    return nullptr;
+  }
+  return font;
+}
 static std::deque<FontEntry*> g_fonts;
 static std::mutex g_font_mtx;
 static std::unordered_map<std::string, FontEntry*> g_font_cache;
@@ -155,7 +183,7 @@ static void scan_fallback_fonts() {
   g_fallbacks_scanned = true;
   scan_system_fonts();
   static const struct { ScriptCat cat; int probe; } probes[] = {
-    {SC_ARABIC, 0xFEDF}, /* presentation form: ensures the font maps shaped glyphs */ {SC_HEBREW, 0x05D0}, {SC_CJK, 0x4E2D}, {SC_KANA, 0x3042},
+    {SC_ARABIC, 0x0628}, /* base letter: HarfBuzz shapes from base codepoints */ {SC_HEBREW, 0x05D0}, {SC_CJK, 0x4E2D}, {SC_KANA, 0x3042},
     {SC_HANGUL, 0xAC00}, {SC_THAI, 0x0E01}, {SC_DEVANAGARI, 0x0928},
     {SC_CYRILLIC, 0x0416}, {SC_GREEK, 0x0391},
   };
@@ -261,6 +289,7 @@ static FontEntry* fallback_entry_path(const std::string& path, float size_px, in
   fe->data = std::move(buf);
   fe->size = size_px;
   fe->scale = stbtt_ScaleForMappingEmToPixels(&fe->info, size_px);
+  fe->hb_font = make_hb_font(fe->data.data(), fe->data.size());
   int ascent, descent, gap;
   stbtt_GetFontVMetrics(&fe->info, &ascent, &descent, &gap);
   fe->ascent = ascent * fe->scale;
@@ -306,57 +335,6 @@ static FontEntry* fallback_glyph(FontEntry* primary, int cp, uint32_t* gi_out) {
   return nullptr;
 }
 
-/* ============================ Arabic contextual shaping ============================
- * Maps Arabic letters to their Presentation Forms-B codepoints based on joining
- * context (isolated/initial/medial/final), including the lam-alef ligatures. */
-struct ArabicLetter {
-  uint16_t cp;      /* base letter 0x06xx */
-  uint16_t iso, fin, ini, med;
-  uint8_t join;     /* 0 = none, 1 = dual (both sides), 2 = right-only */
-};
-static const ArabicLetter kArabic[] = {
-  {0x621, 0xFE80, 0, 0, 0, 0},
-  {0x622, 0xFE81, 0xFE82, 0, 0, 2},
-  {0x623, 0xFE83, 0xFE84, 0, 0, 2},
-  {0x624, 0xFE85, 0xFE86, 0, 0, 2},
-  {0x625, 0xFE87, 0xFE88, 0, 0, 2},
-  {0x626, 0xFE89, 0xFE8A, 0xFE8B, 0xFE8C, 1},
-  {0x627, 0xFE8D, 0xFE8E, 0, 0, 2},
-  {0x628, 0xFE8F, 0xFE90, 0xFE91, 0xFE92, 1},
-  {0x629, 0xFE93, 0xFE94, 0, 0, 2},
-  {0x62A, 0xFE95, 0xFE96, 0xFE97, 0xFE98, 1},
-  {0x62B, 0xFE99, 0xFE9A, 0xFE9B, 0xFE9C, 1},
-  {0x62C, 0xFE9D, 0xFE9E, 0xFE9F, 0xFEA0, 1},
-  {0x62D, 0xFEA1, 0xFEA2, 0xFEA3, 0xFEA4, 1},
-  {0x62E, 0xFEA5, 0xFEA6, 0xFEA7, 0xFEA8, 1},
-  {0x62F, 0xFEA9, 0xFEAA, 0, 0, 2},
-  {0x630, 0xFEAB, 0xFEAC, 0, 0, 2},
-  {0x631, 0xFEAD, 0xFEAE, 0, 0, 2},
-  {0x632, 0xFEAF, 0xFEB0, 0, 0, 2},
-  {0x633, 0xFEB1, 0xFEB2, 0xFEB3, 0xFEB4, 1},
-  {0x634, 0xFEB5, 0xFEB6, 0xFEB7, 0xFEB8, 1},
-  {0x635, 0xFEB9, 0xFEBA, 0xFEBB, 0xFEBC, 1},
-  {0x636, 0xFEBD, 0xFEBE, 0xFEBF, 0xFEC0, 1},
-  {0x637, 0xFEC1, 0xFEC2, 0xFEC3, 0xFEC4, 1},
-  {0x638, 0xFEC5, 0xFEC6, 0xFEC7, 0xFEC8, 1},
-  {0x639, 0xFEC9, 0xFECA, 0xFECB, 0xFECC, 1},
-  {0x63A, 0xFECD, 0xFECE, 0xFECF, 0xFED0, 1},
-  {0x641, 0xFED1, 0xFED2, 0xFED3, 0xFED4, 1},
-  {0x642, 0xFED5, 0xFED6, 0xFED7, 0xFED8, 1},
-  {0x643, 0xFED9, 0xFEDA, 0xFEDB, 0xFEDC, 1},
-  {0x644, 0xFEDD, 0xFEDE, 0xFEDF, 0xFEE0, 1},
-  {0x645, 0xFEE1, 0xFEE2, 0xFEE3, 0xFEE4, 1},
-  {0x646, 0xFEE5, 0xFEE6, 0xFEE7, 0xFEE8, 1},
-  {0x647, 0xFEE9, 0xFEEA, 0xFEEB, 0xFEEC, 1},
-  {0x648, 0xFEED, 0xFEEE, 0, 0, 2},
-  {0x649, 0xFEEF, 0xFEF0, 0, 0, 2},
-  {0x64A, 0xFEF1, 0xFEF2, 0xFEF3, 0xFEF4, 1},
-};
-static const ArabicLetter* arabic_letter(int cp) {
-  for (auto& a : kArabic)
-    if (a.cp == cp) return &a;
-  return nullptr;
-}
 static void utf8_append(std::string& s, int cp) {
   if (cp < 0x80) s += (char)cp;
   else if (cp < 0x800) { s += (char)(0xC0 | (cp >> 6)); s += (char)(0x80 | (cp & 0x3F)); }
@@ -372,141 +350,27 @@ static void utf8_append(std::string& s, int cp) {
   }
 }
 
-/* rewrite Arabic letters in-place to presentation forms */
-void arabic_shape(std::string& text) {
-  /* decode to codepoints with byte offsets */
-  std::vector<int> cps;
-  std::vector<size_t> off;
-  size_t i = 0, n = text.size();
-  int cp;
-  while (i < n) {
-    size_t st = i;
-    int c2 = 0;
-    utf8_next(text.c_str(), n, &i, &c2);
-    off.push_back(st);
-    cps.push_back(c2);
-  }
-  bool has_arabic = false;
-  for (int c : cps)
-    if ((c >= 0x0621 && c <= 0x064A) || c == 0x0640) has_arabic = true;
-  if (!has_arabic) return;
-
-  auto join_class = [&](size_t idx) -> int {
-    if (idx >= cps.size()) return 0;
-    const ArabicLetter* a = arabic_letter(cps[idx]);
-    if (cps[idx] == 0x640) return 1; /* tatweel: dual */
-    if (!a) {
-      /* diacritics are transparent; other chars do not join */
-      if (cps[idx] >= 0x64B && cps[idx] <= 0x652) return -1;
-      return 0;
-    }
-    return a->join;
-  };
-  auto next_significant = [&](size_t idx) -> int {
-    /* join class of the next non-transparent char (or 0 at end) */
-    size_t j = idx + 1;
-    while (j < cps.size()) {
-      int jc = join_class(j);
-      if (jc != -1) return jc;
-      j++;
-    }
-    return 0;
-  };
-  auto prev_can_join = [&](size_t idx) -> bool {
-    /* whether the previous significant letter connects forward (dual) */
-    size_t j = idx;
-    while (j > 0) {
-      j--;
-      int jc = join_class(j);
-      if (jc == -1) continue;
-      return jc == 1;
-    }
-    return false;
-  };
-
-  std::string out;
-  /* track pending lam for lam-alef ligatures */
-  for (size_t k = 0; k < cps.size(); k++) {
-    int c = cps[k];
-    const ArabicLetter* a = arabic_letter(c);
-    if (!a && c != 0x640) {
-      /* pass through; encode original bytes */
-      size_t st = off[k];
-      size_t en = k + 1 < cps.size() ? off[k + 1] : n;
-      out += text.substr(st, en - st);
-      continue;
-    }
-    /* lam + alef ligature */
-    if (c == 0x644 && k + 1 < cps.size()) {
-      int nx = cps[k + 1];
-      int lig = 0;
-      if (nx == 0x622) lig = 0xFEF5;
-      else if (nx == 0x623) lig = 0xFEF7;
-      else if (nx == 0x625) lig = 0xFEF9;
-      else if (nx == 0x627) lig = 0xFEFB;
-      if (lig && prev_can_join(k)) lig += 1; /* final form */
-      if (lig) {
-        utf8_append(out, lig);
-        /* emit any diacritics between lam and alef */
-        for (size_t j = k + 1; j < cps.size() && cps[j] >= 0x64B && cps[j] <= 0x652; j++) {
-          size_t st = off[j];
-          size_t en = j + 1 < cps.size() ? off[j + 1] : n;
-          out += text.substr(st, en - st);
-        }
-        /* skip the alef itself (consumed) */
-        size_t j = k + 1;
-        while (j < cps.size() && cps[j] >= 0x64B && cps[j] <= 0x652) j++;
-        if (j < cps.size() && (arabic_letter(cps[j]) || cps[j] == 0x640) &&
-            (cps[j] == 0x622 || cps[j] == 0x623 || cps[j] == 0x625 || cps[j] == 0x627))
-          k = j;
-        continue;
-      }
-    }
-    int jc_next = next_significant(k);           /* class of next char (0 = none/end) */
-    bool joins_prev = prev_can_join(k) && a;     /* a == nullptr only for tatweel handled above */
-    bool joins_next = false;
-    if (c == 0x640) {
-      joins_prev = prev_can_join(k);
-      joins_next = jc_next != 0;
-      (void)a;
-    } else {
-      joins_next = a->join == 1 && jc_next != 0;
-    }
-    uint32_t form;
-    if (c == 0x640) form = 0x640; /* tatweel stays */
-    else if (joins_prev && joins_next && a->med) form = a->med;
-    else if (joins_prev && a->fin) form = a->fin;
-    else if (joins_next && a->ini) form = a->ini;
-    else form = a->iso;
-    utf8_append(out, (int)form);
-  }
-  if (getenv("SQRL_DBG_SHAPE")) {
-    std::string msg = std::string("[shape] in_bytes=") + std::to_string(n) +
-                      " out_bytes=" + std::to_string(out.size()) + " out_cps=" +
-                      std::to_string(cps.size());
-    engine_log(1, "%s", msg.c_str());
-  }
-  text = out;
+/* Direction buckets used for run splitting. HarfBuzz shapes each run; these
+ * helpers only decide run order, mirroring the visual reorder above. */
+static bool ltr_codepoint(int c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+         (c >= 0xC0 && c <= 0x24F) || (c >= 0x370 && c <= 0x3FF) || (c >= 0x400 && c <= 0x4FF);
+}
+static bool rtl_codepoint(int c) {
+  return (c >= 0x0590 && c <= 0x05FF) || (c >= 0x0600 && c <= 0x06FF) ||
+         (c >= 0x0700 && c <= 0x074F) || (c >= 0xFB50 && c <= 0xFDFF) ||
+         (c >= 0xFE70 && c <= 0xFEFF);
 }
 
 /* logical -> visual bidi reordering (simple UAX#9 approximation):
  * reverse the whole string, then restore embedded LTR segments (latin,
  * digits); neutral characters ride with the RTL side. */
 std::string bidi_visual_reorder(const std::string& text) {
-  auto is_ltr_cp = [](int c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-           (c >= 0xC0 && c <= 0x24F) || (c >= 0x370 && c <= 0x3FF) || (c >= 0x400 && c <= 0x4FF);
-  };
-  auto is_rtl_cp = [](int c) {
-    return (c >= 0x0590 && c <= 0x05FF) || (c >= 0x0600 && c <= 0x06FF) ||
-           (c >= 0x0700 && c <= 0x074F) || (c >= 0xFB50 && c <= 0xFDFF) ||
-           (c >= 0xFE70 && c <= 0xFEFF);
-  };
   bool has_rtl = false;
   size_t i = 0, n = text.size();
   int cp;
   while (utf8_next(text.c_str(), n, &i, &cp))
-    if (is_rtl_cp(cp)) has_rtl = true;
+    if (rtl_codepoint(cp)) has_rtl = true;
   if (!has_rtl) return text;
   /* segment: LTR runs vs everything else */
   struct Seg {
@@ -522,7 +386,7 @@ std::string bidi_visual_reorder(const std::string& text) {
     size_t st = i;
     int c2 = 0;
     utf8_next(text.c_str(), n, &i, &c2);
-    bool ltr = is_ltr_cp(c2);
+    bool ltr = ltr_codepoint(c2);
     if (have_cur && ltr != cur_ltr) {
       segs.push_back({cur, cur_ltr});
       cur.clear();
@@ -651,6 +515,7 @@ void* font_resolve(const std::vector<std::string>& families, int weight, bool it
   if (it != g_font_cache.end()) return it->second;
 
   FontSource* src = nullptr;
+  FontSource web_src; /* function scope: `src` must outlive the goto below */
   /* @font-face fonts win over fallbacks for their exact family */
   {
     WebFontFace* best = nullptr;
@@ -666,14 +531,13 @@ void* font_resolve(const std::vector<std::string>& families, int weight, bool it
       }
     }
     if (best) {
-      /* FontSource view over the shared bytes; font_resolve copies owned bytes
-       * into the FontEntry, so a stack-local source is safe here */
-      FontSource wsrc;
-      wsrc.owned = *best->data;
-      wsrc.data = wsrc.owned.data();
-      wsrc.len = wsrc.owned.size();
-      wsrc.weight = best->weight;
-      src = &wsrc;
+      /* FontSource view over the shared bytes; font_resolve copies the bytes
+       * into the FontEntry, so this function-scope source stays valid. */
+      web_src.owned = *best->data;
+      web_src.data = web_src.owned.data();
+      web_src.len = web_src.owned.size();
+      web_src.weight = best->weight;
+      src = &web_src;
       goto have_src;
     }
   }
@@ -709,6 +573,7 @@ have_src:
   /* CSS font-size is the EM size, ScaleForMappingEmToPixels maps em to px.
    * (ScaleForPixelHeight scales by ascent+descent, rendering Inter ~25% small.) */
   fe->scale = stbtt_ScaleForMappingEmToPixels(info, size_px);
+  fe->hb_font = make_hb_font(fdata, !src->owned.empty() ? fe->data.size() : src->len);
   int ascent, descent, gap;
   stbtt_GetFontVMetrics(info, &ascent, &descent, &gap);
   fe->ascent = ascent * fe->scale;
@@ -743,36 +608,10 @@ static inline int utf8_next(const char* s, size_t len, size_t* i, int* cp) {
 
 float font_measure_text(void* font, const char* utf8, float letter_spacing, float word_spacing) {
   if (!font || !utf8) return 0;
-  FontEntry* fe = (FontEntry*)font;
-  size_t i = 0, len = strlen(utf8);
-  int prev = 0;
-  float x = 0;
-  bool first = true;
-  int cp;
-  while (utf8_next(utf8, len, &i, &cp)) {
-    uint32_t gi = (uint32_t)stbtt_FindGlyphIndex(&fe->info, cp);
-    FontEntry* use = fe;
-    if (!gi) {
-      /* glyph missing from the primary font: try script fallback */
-      uint32_t fgi = 0;
-      FontEntry* ffe = fallback_glyph(fe, cp, &fgi);
-      if (ffe) {
-        use = ffe;
-        gi = fgi;
-      }
-    }
-    if (!first && use == fe && fe->scale > 0) {
-      float kern = stbtt_GetCodepointKernAdvance(&fe->info, prev, cp) * fe->scale;
-      x += kern;
-    }
-    int aw, lsb;
-    stbtt_GetGlyphHMetrics(&use->info, (int)gi, &aw, &lsb);
-    x += aw * use->scale + letter_spacing;
-    if (cp == ' ' && !first) x += word_spacing;
-    prev = cp;
-    first = false;
-  }
-  return x;
+  /* Measure through the same (cached) shaping path so line breaking and
+   * painting can never disagree (kerning, ligatures and RTL runs included). */
+  std::vector<GlyphPos> glyphs;
+  return font_shape(font, utf8, letter_spacing, &glyphs, word_spacing);
 }
 
 /* shaped-run cache: (font, text, spacing) -> glyph list. Avoids re-shaping
@@ -820,51 +659,145 @@ float font_shape(void* font, const char* utf8, float letter_spacing, std::vector
   return font_shape_uncached(font, utf8, letter_spacing, out, word_spacing);
 }
 
-static float font_shape_uncached(void* font, const char* utf8, float letter_spacing,
-                                 std::vector<GlyphPos>* out, float word_spacing) {
-  if (!font) return 0;
-  {
-    static const bool dbg_on = getenv("SQRL_DBG_SHAPE") != nullptr;
-    static int dbg = 3;
-    if (dbg_on && dbg > 0 && utf8 && strlen(utf8) > 0 && (unsigned char)utf8[0] > 0x7F) {
-      dbg--;
-      std::string msg = "[bytes]";
-      for (size_t q = 0; q < strlen(utf8) && q < 20; q++) {
-        char b[8];
-        snprintf(b, sizeof(b), " %02X", (unsigned char)utf8[q]);
-        msg += b;
-      }
-      engine_log(2, "%s", msg.c_str());
-    }
+static bool hb_covers(FontEntry* fe, uint32_t cp) {
+  if (!fe) return false;
+  if (fe->hb_font) {
+    hb_codepoint_t gid = 0;
+    return hb_font_get_nominal_glyph(fe->hb_font, cp, &gid) && gid != 0;
   }
-  FontEntry* fe = (FontEntry*)font;
-  size_t i = 0, len = utf8 ? strlen(utf8) : 0;
-  int prev = 0;
-  float x = 0;
+  return stbtt_FindGlyphIndex(&fe->info, (int)cp) != 0;
+}
+
+/* Primary font when it has the glyph, otherwise the ranked script fallback. */
+static FontEntry* font_for_codepoint(FontEntry* primary, uint32_t cp) {
+  if (hb_covers(primary, cp)) return primary;
+  uint32_t fgi = 0;
+  FontEntry* ffe = fallback_glyph(primary, (int)cp, &fgi);
+  return ffe ? ffe : primary;
+}
+
+/* Shape one logical-order run with HarfBuzz. Output is in visual order and
+ * advances are in pixels (font units scaled by the entry's em scale). */
+static void shape_hb_run(FontEntry* primary, FontEntry* use, const std::string& text,
+                         bool rtl, float letter_spacing, float word_spacing,
+                         std::vector<GlyphPos>* out, float* pen) {
+  hb_buffer_t* buf = hb_buffer_create();
+  if (!buf || buf == hb_buffer_get_empty()) {
+    if (buf) hb_buffer_destroy(buf);
+    return;
+  }
+  int len = (int)std::min<size_t>(text.size(), 0x7FFFFFFF);
+  hb_buffer_add_utf8(buf, text.data(), len, 0, len);
+  hb_buffer_guess_segment_properties(buf);
+  hb_buffer_set_direction(buf, rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+  hb_shape(use->hb_font, buf, nullptr, 0);
+  unsigned count = 0;
+  hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buf, &count);
+  hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buf, &count);
+  for (unsigned k = 0; k < count; k++) {
+    if (out)
+      out->push_back(GlyphPos{info[k].codepoint,
+                              *pen + (float)pos[k].x_offset * use->scale,
+                              use == primary ? nullptr : (void*)use});
+    *pen += (float)pos[k].x_advance * use->scale;
+    if (word_spacing != 0 && (int)info[k].cluster < len && text[info[k].cluster] == ' ')
+      *pen += word_spacing;
+    *pen += letter_spacing;
+  }
+  hb_buffer_destroy(buf);
+}
+
+/* Emergency path for fonts HarfBuzz could not open (never expected for a
+ * font stb_truetype accepted). Keeps the old per-codepoint metrics. */
+static void shape_stb_run(FontEntry* primary, FontEntry* use, const std::string& text,
+                          float letter_spacing, float word_spacing,
+                          std::vector<GlyphPos>* out, float* pen) {
+  size_t i = 0, len = text.size();
+  int prev = 0, cp;
   bool first = true;
-  int cp;
-  if (out) out->clear();
-  while (utf8_next(utf8, len, &i, &cp)) {
-    uint32_t gi = (uint32_t)stbtt_FindGlyphIndex(&fe->info, cp);
-    FontEntry* use = fe;
-    if (!gi) {
-      uint32_t fgi = 0;
-      FontEntry* ffe = fallback_glyph(fe, cp, &fgi);
-      if (ffe) {
-        use = ffe;
-        gi = fgi;
-      }
-    }
-    if (!first && use == fe) x += stbtt_GetCodepointKernAdvance(&fe->info, prev, cp) * fe->scale;
-    if (out) out->push_back(GlyphPos{gi, x, use == fe ? nullptr : use});
+  while (utf8_next(text.c_str(), len, &i, &cp)) {
+    uint32_t gi = (uint32_t)stbtt_FindGlyphIndex(&use->info, cp);
+    if (!first) *pen += stbtt_GetCodepointKernAdvance(&use->info, prev, cp) * use->scale;
+    if (out) out->push_back(GlyphPos{gi, *pen, use == primary ? nullptr : (void*)use});
     int aw, lsb;
     stbtt_GetGlyphHMetrics(&use->info, (int)gi, &aw, &lsb);
-    x += aw * use->scale + letter_spacing;
-    if (cp == ' ' && !first) x += word_spacing;
+    *pen += aw * use->scale + letter_spacing;
+    if (cp == ' ' && !first) *pen += word_spacing;
     prev = cp;
     first = false;
   }
-  return x;
+}
+
+static float font_shape_uncached(void* font, const char* utf8, float letter_spacing,
+                                 std::vector<GlyphPos>* out, float word_spacing) {
+  if (!font) return 0;
+  if (out) out->clear();
+  FontEntry* fe = (FontEntry*)font;
+  if (!utf8) return 0;
+  size_t len = strlen(utf8);
+  if (len == 0) return 0;
+
+  struct Decoded {
+    int cp;
+    size_t off, end;
+  };
+  std::vector<Decoded> cps;
+  size_t i = 0;
+  int cp;
+  while (i < len) {
+    size_t st = i;
+    utf8_next(utf8, len, &i, &cp);
+    cps.push_back({cp, st, i});
+  }
+  if (cps.empty()) return 0;
+
+  float pen = 0;
+  i = 0;
+  while (i < cps.size()) {
+    /* Group by the font that supplies the glyph (HarfBuzz shapes per font). */
+    FontEntry* use = font_for_codepoint(fe, (uint32_t)cps[i].cp);
+    size_t j = i + 1;
+    while (j < cps.size() && font_for_codepoint(fe, (uint32_t)cps[j].cp) == use) j++;
+
+    /* Text arrives in visual order (bidi_visual_reorder). Within each font
+     * run, reverse RTL segments back to logical so HarfBuzz can apply the
+     * Arabic joining model; HarfBuzz then returns visual-order glyphs. */
+    size_t k = i;
+    bool last_dir = false;
+    while (k < j) {
+      bool strong_rtl = rtl_codepoint(cps[k].cp);
+      bool strong_ltr = ltr_codepoint(cps[k].cp);
+      bool rtl = strong_rtl ? true : (strong_ltr ? false : last_dir);
+      size_t m = k + 1;
+      while (m < j) {
+        int c = cps[m].cp;
+        if (rtl_codepoint(c)) {
+          if (!rtl) break;
+        } else if (ltr_codepoint(c)) {
+          if (rtl) break;
+        } /* neutrals ride with the run */
+        m++;
+      }
+      size_t b = cps[k].off;
+      size_t e = (m < cps.size()) ? cps[m].off : len;
+      std::string seg(utf8 + b, e - b);
+      if (rtl) {
+        std::string logical;
+        logical.reserve(seg.size());
+        for (size_t q = m; q-- > k;)
+          logical.append(utf8 + cps[q].off, cps[q].end - cps[q].off);
+        seg.swap(logical);
+      }
+      if (use->hb_font)
+        shape_hb_run(fe, use, seg, rtl, letter_spacing, word_spacing, out, &pen);
+      else
+        shape_stb_run(fe, use, seg, letter_spacing, word_spacing, out, &pen);
+      last_dir = rtl;
+      k = m;
+    }
+    i = j;
+  }
+  return pen;
 }
 
 /* glyph bitmap cache */
