@@ -194,6 +194,71 @@ static void h_get_field2(FlameJitState *st)
     *st->sp++ = val;
 }
 
+/* Stack shuffles (swap/rot/perm/insert/nip): done in C with a real temp,
+ * mirroring the interpreter exactly. The previous inline machine-code
+ * permutations copied slots in an order that read already-overwritten
+ * slots (losing and duplicating values), and the insert forms copied the
+ * top value without the DupValue the interpreter performs — leaving two
+ * slots owning one reference, which double-freed live objects and crashed
+ * later in JS_GetPropertyInternal/JS_CreateProperty. */
+static void h_shuffle(FlameJitState *st)
+{
+    JSValue *sp = st->sp;
+    h_set_pc(st);
+    switch ((int)st->param) {
+    case 0: { /* swap: a b -> b a */
+        JSValue t = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t;
+        break; }
+    case 1: { /* swap2: a b c d -> c d a b */
+        JSValue t1 = sp[-4], t2 = sp[-3];
+        sp[-4] = sp[-2]; sp[-3] = sp[-1]; sp[-2] = t1; sp[-1] = t2;
+        break; }
+    case 2: { /* rot3l: x a b -> a b x */
+        JSValue t = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t;
+        break; }
+    case 3: { /* rot3r: a b x -> x a b */
+        JSValue t = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = t;
+        break; }
+    case 4: { /* rot4l: x a b c -> a b c x */
+        JSValue t = sp[-4]; sp[-4] = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t;
+        break; }
+    case 5: { /* rot5l: x a b c d -> a b c d x */
+        JSValue t = sp[-5]; sp[-5] = sp[-4]; sp[-4] = sp[-3]; sp[-3] = sp[-2]; sp[-2] = sp[-1]; sp[-1] = t;
+        break; }
+    case 6: { /* perm3: obj a b -> a obj b */
+        JSValue t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = t;
+        break; }
+    case 7: { /* perm4: obj prop a b -> a obj prop b */
+        JSValue t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = t;
+        break; }
+    case 8: { /* perm5: this obj prop a b -> a this obj prop b */
+        JSValue t = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = sp[-5]; sp[-5] = t;
+        break; }
+    case 9: /* insert2: obj a -> a obj a (fresh ref on the copy) */
+        sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = JS_DupValue(st->ctx, sp[0]);
+        st->sp++;
+        break;
+    case 10: /* insert3: obj prop a -> a obj prop a */
+        sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = JS_DupValue(st->ctx, sp[0]);
+        st->sp++;
+        break;
+    case 11: /* insert4: this obj prop a -> a this obj prop a */
+        sp[0] = sp[-1]; sp[-1] = sp[-2]; sp[-2] = sp[-3]; sp[-3] = sp[-4]; sp[-4] = JS_DupValue(st->ctx, sp[0]);
+        st->sp++;
+        break;
+    case 12: /* nip: a b -> b */
+        JS_FreeValue(st->ctx, sp[-2]);
+        sp[-2] = sp[-1]; st->sp--;
+        break;
+    case 13: /* nip1: a b c -> b c */
+        JS_FreeValue(st->ctx, sp[-3]);
+        sp[-3] = sp[-2]; sp[-2] = sp[-1]; st->sp--;
+        break;
+    default:
+        break;
+    }
+}
+
 static void h_put_field(FlameJitState *st)
 {
     JSAtom atom = (JSAtom)st->param;
@@ -1569,80 +1634,60 @@ static void emit_one(FlameCmp *c, const uint8_t *pc, uint8_t op,
         fl_add_ri(e, FL_RSP, 3 * FL_SZ_VALUE);
         break;
     case OP_nip: /* a b -> b */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fl_sub_ri(e, FL_RSP, FL_SZ_VALUE);
+        fc_set_param(c, 12, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_nip1: /* a b c -> b c */
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fl_sub_ri(e, FL_RSP, FL_SZ_VALUE);
+        fc_set_param(c, 13, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_swap:
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
+        fc_set_param(c, 0, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_swap2: /* a b c d -> c d a b */
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
+        fc_set_param(c, 1, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_rot3l: /* x a b -> a b x */
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
+        fc_set_param(c, 2, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_rot3r: /* a b x -> x a b */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
+        fc_set_param(c, 3, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_rot4l:
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
+        fc_set_param(c, 4, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_rot5l:
-        fc_copy_slot(c, FL_RSP, -5 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -5 * FL_SZ_VALUE);
+        fc_set_param(c, 5, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_insert2: /* obj a -> a obj a */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, 0);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fl_add_ri(e, FL_RSP, FL_SZ_VALUE);
+        fc_set_param(c, 9, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_insert3: /* obj prop a -> a obj prop a */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, 0);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fl_add_ri(e, FL_RSP, FL_SZ_VALUE);
+        fc_set_param(c, 10, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_insert4: /* this obj prop a -> a this obj prop a */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, 0);
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fl_add_ri(e, FL_RSP, FL_SZ_VALUE);
+        fc_set_param(c, 11, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_perm3: /* obj a b -> a obj b */
-        fc_copy_slot(c, FL_RSP, -FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -FL_SZ_VALUE);
+        fc_set_param(c, 6, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_perm4: /* obj prop a b -> a obj prop b */
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
+        fc_set_param(c, 7, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
     case OP_perm5: /* this obj prop a b -> a this obj prop b */
-        fc_copy_slot(c, FL_RSP, -2 * FL_SZ_VALUE, FL_RSP, -5 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -5 * FL_SZ_VALUE, FL_RSP, -4 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -4 * FL_SZ_VALUE, FL_RSP, -3 * FL_SZ_VALUE);
-        fc_copy_slot(c, FL_RSP, -3 * FL_SZ_VALUE, FL_RSP, -2 * FL_SZ_VALUE);
+        fc_set_param(c, 8, bc_off);
+        fc_call(c, (void *)h_shuffle);
         break;
 
     case OP_get_loc_check: case OP_get_loc_checkthis:
