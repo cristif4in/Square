@@ -127,7 +127,7 @@ static void utf8_append(std::string& s, int cp);
 
 /* Unicode script buckets for glyph-missing fallback (Arabic, CJK, ...) */
 enum ScriptCat { SC_NONE = 0, SC_ARABIC, SC_HEBREW, SC_CJK, SC_KANA, SC_HANGUL, SC_THAI,
-                 SC_DEVANAGARI, SC_CYRILLIC, SC_GREEK };
+                 SC_DEVANAGARI, SC_BENGALI, SC_CYRILLIC, SC_GREEK };
 static ScriptCat script_category(int cp) {
   if ((cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0750 && cp <= 0x077F) ||
       (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF))
@@ -146,6 +146,8 @@ static ScriptCat script_category(int cp) {
     return SC_HANGUL;
   if (cp >= 0x0E00 && cp <= 0x0E7F) return SC_THAI;
   if (cp >= 0x0900 && cp <= 0x097F) return SC_DEVANAGARI;
+  /* Bengali script (Wikipedia's line pairs Bengali with Assamese) */
+  if (cp >= 0x0980 && cp <= 0x09FF) return SC_BENGALI;
   if (cp >= 0x0400 && cp <= 0x04FF) return SC_CYRILLIC;
   if (cp >= 0x0370 && cp <= 0x03FF) return SC_GREEK;
   return SC_NONE;
@@ -185,7 +187,7 @@ static void scan_fallback_fonts() {
   static const struct { ScriptCat cat; int probe; } probes[] = {
     {SC_ARABIC, 0x0628}, /* base letter: HarfBuzz shapes from base codepoints */ {SC_HEBREW, 0x05D0}, {SC_CJK, 0x4E2D}, {SC_KANA, 0x3042},
     {SC_HANGUL, 0xAC00}, {SC_THAI, 0x0E01}, {SC_DEVANAGARI, 0x0928},
-    {SC_CYRILLIC, 0x0416}, {SC_GREEK, 0x0391},
+    {SC_BENGALI, 0x0985}, {SC_CYRILLIC, 0x0416}, {SC_GREEK, 0x0391},
   };
   /* Preferred filename hints per script, best first. A font covering the
    * probe does not cover the whole script (malgun.ttf covers the CJK probe
@@ -204,6 +206,7 @@ static void scan_fallback_fonts() {
       case SC_HEBREW: v = {"arial", "tahoma", "noto"}; break;
       case SC_THAI: v = {"tahoma", "leela", "noto", "arial"}; break;
       case SC_DEVANAGARI: v = {"nirmala", "mangal", "noto", "devanagari"}; break;
+      case SC_BENGALI: v = {"nirmala", "vrinda", "shruti", "noto", "bengali"}; break;
       case SC_CYRILLIC: v = {"arial", "tahoma", "noto", "verdana"}; break;
       case SC_GREEK: v = {"arial", "tahoma", "noto", "georgia"}; break;
       default: break;

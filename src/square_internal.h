@@ -789,6 +789,8 @@ void style_set_scroll_anim_ctx(int scroll_y, int viewport_h, int page_h);
 void transitions_reset();
 void style_reset_global_state();
 bool css_has_transitions();
+/* a keyframe animation is still advancing (finite animations stop) */
+bool css_has_animations();
 bool css_starting_active();
 /* scrollbar geometry shared by the painter and the drag API: returns the
  * effective scrollbar width (0 = hidden/not scrollable); fills thumb_y /

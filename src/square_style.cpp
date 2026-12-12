@@ -14,7 +14,17 @@ namespace sqrl {
 
 static float anim_time_s(); /* defined below; used by css_starting_active */
 
+/* g_any_transitions: some style in the current document declares a
+ * transition. That alone must NOT drive the animation frame loop: nearly
+ * every site declares transitions, and a declaration with no change never
+ * finishes, so the loop would relayout and repaint the whole page forever
+ * (the Wikipedia freeze). g_trans_running means a transition is actually in
+ * flight right now; it is cleared at the start of each style pass and set by
+ * apply_transitions() while any transition has progress < 1. */
 static std::atomic<bool> g_any_transitions{false};
+static std::atomic<bool> g_trans_running{false};
+/* a keyframe animation is still playing (finite ones stop driving frames) */
+static std::atomic<bool> g_anim_running{false};
 static double g_starting_until = -1;
 bool css_starting_active() { return g_any_transitions && anim_time_s() < g_starting_until; }
 
@@ -1639,6 +1649,8 @@ void style_tree(Document* doc, int vw, int vh) {
    * styled. Rebuild whenever style_tree() is called because the sheet may
    * have grown (new @import resolved, dynamic <style> insertions, etc.). */
   build_rule_index(doc->sheet);
+  g_trans_running = false; /* a fresh cascade decides again what is in flight */
+  g_anim_running = false;
   bool first_pass = !doc->starting_done;
   if (first_pass && !doc->sheet.rules.empty()) {
     bool has_starting = false;
@@ -1792,6 +1804,15 @@ static void evaluate_animation(ComputedStyle* cs, const StyleSheet& sheet, Resol
     t = anim_time_s() - cs->anim_delay;
   }
   if (t < 0) t = 0;
+  /* remember whether this animation still advances, so the frame loop can
+   * stop once finite animations have played out instead of relayouting and
+   * repainting the whole document forever */
+  if (cs->anim_timeline_kind != 0 || cs->anim_infinite) {
+    g_anim_running = true;
+  } else {
+    int iters = cs->anim_iterations > 0 ? cs->anim_iterations : 1;
+    if (t < cs->anim_duration * (float)iters) g_anim_running = true;
+  }
   float prog;
   if (cs->anim_infinite && cs->anim_timeline_kind == 0) {
     prog = fmodf(t, cs->anim_duration) / cs->anim_duration;
@@ -1875,6 +1896,9 @@ static std::mutex g_trans_mtx; /* guards g_transitions (parallel styling) */
 void transitions_reset() {
   std::lock_guard<std::mutex> lk(g_trans_mtx);
   g_transitions.clear();
+  g_any_transitions = false;
+  g_trans_running = false;
+  g_anim_running = false;
 }
 
 /* drop every global cache that holds pointers into a document being torn
@@ -1887,7 +1911,8 @@ void style_reset_global_state() {
   transitions_reset();
   g_starting_until = -1;
 }
-bool css_has_transitions() { return g_any_transitions; }
+bool css_has_transitions() { return g_trans_running; }
+bool css_has_animations() { return g_anim_running; }
 
 static Color transition_lerp_color(const Color& a, const Color& b, float t) {
   Color r;
@@ -1903,6 +1928,7 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
   double now = anim_time_s();
   std::lock_guard<std::mutex> tlk(g_trans_mtx);
   std::map<std::string, TransVal>& st = g_transitions[el];
+  bool running = false;
   auto def_for = [&](const char* prop) -> const ComputedStyle::TransDef* {
     for (auto& d : cs->trans_list)
       if (d.prop == prop) return &d;
@@ -1961,6 +1987,7 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
       tv.to = cs->opacity;
     }
     float p = progress(tv, now);
+    if (p < 1.f) running = true;
     cs->opacity = tv.from + (tv.to - tv.from) * p;
   }
   if (prop_enabled("color", 2)) {
@@ -1981,6 +2008,7 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
       tv.c_valid = true;
     }
     float p = progress(tv, now);
+    if (p < 1.f) running = true;
     cs->color = transition_lerp_color(tv.c_from, tv.c_to, p);
   }
   if (prop_enabled("background-color", 4)) {
@@ -2001,6 +2029,7 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
       tv.c_valid = true;
     }
     float p = progress(tv, now);
+    if (p < 1.f) running = true;
     cs->bg_color = transition_lerp_color(tv.c_from, tv.c_to, p);
   }
   if (prop_enabled("transform", 8)) {
@@ -2023,10 +2052,12 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
       tv.m_valid = true;
     }
     float p = progress(tv, now);
+    if (p < 1.f) running = true;
     for (int i = 0; i < 6; i++) cs->mat[i] = tv.m_from[i] + (tv.m_to[i] - tv.m_from[i]) * p;
     static const float kIdentity[6] = {1, 0, 0, 1, 0, 0};
     if (memcmp(cs->mat, kIdentity, sizeof(kIdentity)) != 0) cs->has_transform = true;
   }
+  if (running) g_trans_running = true;
 }
 
 static void compute_style_for(Node* el, const ComputedStyle* parent, const CustomProps* parent_vars,
@@ -2207,6 +2238,8 @@ bool parse_css_color(const std::string& raw, Color* out) {
 /* animation-only pass: walk the tree and re-apply keyframe values */
 void style_reanimate(Document* doc, int vw, int vh) {
   if (!doc || !doc->root || (doc->sheet.keyframes.empty() && !g_any_transitions)) return;
+  g_trans_running = false; /* set again below while any transition is in flight */
+  g_anim_running = false;
   std::function<void(Node*)> walk = [&](Node* n) {
     if (n->cs) {
       ResolveCtx rc;
