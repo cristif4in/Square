@@ -1253,8 +1253,8 @@ struct VarSizedBinSearchArrayOf
 template <typename COUNT>
 struct CFFIndex
 {
-  unsigned int offset_array_size () const
-  { return offSize * (count + 1); }
+  size_t offset_array_size () const
+  { return static_cast<size_t> (offSize) * (static_cast<size_t> (count) + 1); }
 
   template <typename Iterable,
 	    hb_requires (hb_is_iterable (Iterable))>
@@ -1308,7 +1308,7 @@ struct CFFIndex
     if (!this->count) return_trace (true);
     if (unlikely (!c->extend (this->offSize))) return_trace (false);
     this->offSize = off_size;
-    if (unlikely (!c->allocate_size<HBUINT8> (off_size * (this->count + 1), false)))
+    if (unlikely (!c->allocate_size<HBUINT8> (off_size * (static_cast<size_t> (this->count) + 1), false)))
       return_trace (false);
 
     /* serialize indices */

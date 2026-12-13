@@ -205,7 +205,7 @@ static unsigned add_class_def (uint16_t start_glyph,
   };
 
   start_object ((char*) header, 6, c);
-  for (uint16_t i = 1; i <= count; i++)
+  for (unsigned i = 1; i <= count; i++)
   {
     uint8_t class_value[] = {
       (uint8_t) ((i >> 8) & 0xFF),

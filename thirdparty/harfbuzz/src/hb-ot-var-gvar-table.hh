@@ -366,7 +366,7 @@ struct gvar
     bool long_offset = glyph_var_data_size > 0x1FFFEu || force_long_offsets;
     out->flags = long_offset ? 1 : 0;
 
-    HBUINT8 *glyph_var_data_offsets = c->allocate_size<HBUINT8> ((long_offset ? 4 : 2) * (num_glyphs + 1), false);
+    HBUINT8 *glyph_var_data_offsets = c->allocate_size<HBUINT8> ((long_offset ? 4 : 2) * (static_cast<size_t> (num_glyphs) + 1), false);
     if (!glyph_var_data_offsets) return_trace (false);
 
     /* shared tuples */
@@ -453,7 +453,7 @@ struct gvar
 #endif
     out->flags = long_offset ? 1 : 0;
 
-    HBUINT8 *subset_offsets = c->serializer->allocate_size<HBUINT8> ((long_offset ? 4 : 2) * (num_glyphs + 1), false);
+    HBUINT8 *subset_offsets = c->serializer->allocate_size<HBUINT8> ((long_offset ? 4 : 2) * (static_cast<size_t> (num_glyphs) + 1), false);
     if (!subset_offsets) return_trace (false);
 
     /* shared tuples */
