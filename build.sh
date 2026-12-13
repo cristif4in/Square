@@ -42,7 +42,7 @@ if [ ! -d thirdparty/CUI/src ]; then
   echo "       run: git submodule update --init thirdparty/CUI" >&2
   exit 1
 fi
-CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
 CUI_OBJS=""
 pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do

@@ -38,7 +38,7 @@ for %%f in (%WEBP%\src\dec\*.c %WEBP%\src\utils\*.c %WEBP%\src\dsp\*.c) do (
   if errorlevel 1 gcc -c -O2 -I%WEBP% -I%WEBP%\src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare %%f -o %OUT%\webp_%%~nf.o
 )
 echo [3/6] CUI library (core + software renderer)
-set CUIFLAGS=-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
+set CUIFLAGS=-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
 for %%f in (%CUI%\src\cui_*.c) do (
   set b=%%~nf
   if not "!b!"=="cui_font_data" (

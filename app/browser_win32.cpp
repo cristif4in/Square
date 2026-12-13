@@ -58,6 +58,7 @@ struct Tab {
 
 namespace {
 std::vector<Tab> g_tabs_storage;
+std::vector<std::string> g_closed_urls_storage;
 size_t g_active_storage = 0;
 HWND g_hwnd = nullptr;
 HBRUSH g_bg_brush = nullptr;
@@ -73,6 +74,7 @@ std::string g_startup_url;
 } // namespace
 
 static std::vector<Tab>& g_tabs() { return g_tabs_storage; }
+static std::vector<std::string>& g_closed_urls() { return g_closed_urls_storage; }
 static size_t& g_active() { return g_active_storage; }
 static square_instance* g_cur_inst() { return g_tabs().empty() ? nullptr : g_tabs()[g_active()].inst; }
 
@@ -218,6 +220,14 @@ static void tab_new() {
 
 static void tab_close(size_t i) {
   if (i >= g_tabs().size()) return;
+  {
+    const char* cur = square_get_url(g_tabs()[i].inst);
+    std::string closed_url = (cur && *cur) ? cur : g_tabs()[i].url;
+    if (!closed_url.empty() && closed_url != "about:blank") {
+      g_closed_urls().push_back(closed_url);
+      if (g_closed_urls().size() > 20) g_closed_urls().erase(g_closed_urls().begin());
+    }
+  }
   square_instance* dead = g_tabs()[i].inst;
   std::thread([dead]() { square_destroy(dead); }).detach();
   g_tabs().erase(g_tabs().begin() + (long)i);
@@ -225,6 +235,14 @@ static void tab_close(size_t i) {
   if (g_active() >= g_tabs().size()) g_active() = g_tabs().size() - 1;
   else if (g_active() > i) g_active()--;
   tab_activate(g_active());
+}
+
+static void tab_reopen() {
+  if (g_closed_urls().empty()) return;
+  std::string url = g_closed_urls().back();
+  g_closed_urls().pop_back();
+  tab_new();
+  ui_navigate(url);
 }
 
 static bool ctrl_down() { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
@@ -415,7 +433,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       GetClientRect(hwnd, &rc);
       cui_ui_resize(g_cui, rc.right, rc.bottom);
       g_vw = rc.right;
-      g_vh = std::max(50, rc.bottom - (int)kToolbarHeight);
+      g_vh = std::max(50, (int)rc.bottom - (int)kToolbarHeight);
       ui_navigate(g_startup_url);
       return 0;
     }
