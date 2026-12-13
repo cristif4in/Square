@@ -14,7 +14,7 @@ T=x86_64-windows-gnu
 mkdir -p $OUT/webp
 
 CFLAGS="-O2 -I$QJS -Ithirdparty/winshim -DCONFIG_VERSION=\"\\\"$QVER\\\"\""
-CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
+CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
 echo "[1/8] QuickJS (C)"
 $ZIG cc -target $T -O1 -I$QJS -Ithirdparty/winshim -DCONFIG_VERSION="\"$QVER\"" -c $QJS/quickjs.c -o $OUT/qjs_quickjs.o
 for f in libregexp libunicode cutils dtoa; do
@@ -39,74 +39,20 @@ done
 wait
 
 echo "[4/8] CUI library (core + software renderer)"
-# Explicit CUI source file list (find/glob not available in all CI shells)
-CUI_CORE_FILES="
-  $CUI/src/cui_actions.c
-  $CUI/src/cui_ai.c
-  $CUI/src/cui_bidi.c
-  $CUI/src/cui_canvas.c
-  $CUI/src/cui_charts.c
-  $CUI/src/cui_chrome.c
-  $CUI/src/cui_code.c
-  $CUI/src/cui_controls.c
-  $CUI/src/cui_core.c
-  $CUI/src/cui_creative.c
-  $CUI/src/cui_curves.c
-  $CUI/src/cui_data.c
-  $CUI/src/cui_devpanels.c
-  $CUI/src/cui_devtools.c
-  $CUI/src/cui_devviews.c
-  $CUI/src/cui_dials.c
-  $CUI/src/cui_diff.c
-  $CUI/src/cui_disclosure.c
-  $CUI/src/cui_dock.c
-  $CUI/src/cui_draw.c
-  $CUI/src/cui_editor.c
-  $CUI/src/cui_emoji.c
-  $CUI/src/cui_extras.c
-  $CUI/src/cui_files.c
-  $CUI/src/cui_flame.c
-  $CUI/src/cui_graph.c
-  $CUI/src/cui_grid.c
-  $CUI/src/cui_hex.c
-  $CUI/src/cui_image.c
-  $CUI/src/cui_instrument.c
-  $CUI/src/cui_layout.c
-  $CUI/src/cui_loading.c
-  $CUI/src/cui_markdown.c
-  $CUI/src/cui_media.c
-  $CUI/src/cui_month.c
-  $CUI/src/cui_motion.c
-  $CUI/src/cui_nodes.c
-  $CUI/src/cui_overlay.c
-  $CUI/src/cui_photo.c
-  $CUI/src/cui_pickers.c
-  $CUI/src/cui_planning.c
-  $CUI/src/cui_regex.c
-  $CUI/src/cui_shape.c
-  $CUI/src/cui_social.c
-  $CUI/src/cui_strings.c
-  $CUI/src/cui_terminal.c
-  $CUI/src/cui_text.c
-  $CUI/src/cui_textedit.c
-  $CUI/src/cui_theme.c
-  $CUI/src/cui_timeline.c
-  $CUI/src/cui_tools.c
-  $CUI/src/cui_tour.c
-  $CUI/src/cui_treetable.c
-  $CUI/src/cui_viz.c
-  $CUI/src/cui_voice.c
-  $CUI/src/cui_widgets.c
-"
-for f in $CUI_CORE_FILES; do
-  [ -z "$f" ] && continue
+if [ ! -d "thirdparty/CUI/src" ]; then
+  echo "Error: thirdparty/CUI/src directory not found. CUI library is required."
+  exit 1
+fi
+CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
+for f in $(ls thirdparty/CUI/src/cui_*.c 2>/dev/null); do
   b=$(basename "$f" .c)
-  $ZIG cc -target $T $CUIFLAGS -c "$f" -o $OUT/cui_$b.o &
+  case $b in cui_font_data|cui_inflate) continue;; esac
+  $ZIG cc -target $T $CUIFLAGS -c "thirdparty/CUI/src/$f" -o $OUT/cui_$b.o &
 done
 wait
-$ZIG cc -target $T $CUIFLAGS -c $CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
-$ZIG cc -target $T $CUIFLAGS -c $CUI/src/cui_inflate.c -o $OUT/cui_cui_inflate.o
-$ZIG cc -target $T $CUIFLAGS -c $CUI/src/render/cui_render_sw.c -o $OUT/cui_cui_render_sw.o
+$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
+$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/cui_inflate.c -o $OUT/cui_cui_inflate.o
+$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/render/cui_render_sw.c -o $OUT/cui_cui_render_sw.o
 
 echo "[5/8] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
@@ -126,14 +72,14 @@ echo "[6/8] fonts"
 $ZIG cc -target $T -O2 -c thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 echo "[7/8] engine modules (C++)"
-CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -I$CUI/include"
+CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -Ithirdparty/CUI/include"
 for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api; do
   $ZIG c++ -target $T $CXXFLAGS -c src/$f.cpp -o $OUT/$f.o
 done
 $ZIG c++ -target $T $CXXFLAGS -c app/cui_browser_ui.cpp -o $OUT/cui_browser_ui.o
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -I$CUI/include -c test/engine_main.cpp -o $OUT/engine_main.o
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -I$CUI/include -c app/browser_main.cpp -o $OUT/browser_main.o
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -I$CUI/include -c app/browser_win32.cpp -o $OUT/browser_win32.o
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c test/engine_main.cpp -o $OUT/engine_main.o
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c app/browser_main.cpp -o $OUT/browser_main.o
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c app/browser_win32.cpp -o $OUT/browser_win32.o
 
 echo "[8/8] square.dll + executables"
 $ZIG c++ -target $T -shared -o $OUT/square.dll \
@@ -141,6 +87,6 @@ $ZIG c++ -target $T -shared -o $OUT/square.dll \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d build-win/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -I$CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/cui_*.o $OUT/libsquare.a -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/cui_*.o $OUT/libsquare.a -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
 
 echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_browser.exe"

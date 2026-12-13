@@ -9,8 +9,8 @@ HARFBUZZ=thirdparty/harfbuzz
 CUI=thirdparty/CUI
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
-CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -I$CUI/include"
-CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
+CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -Ithirdparty/CUI/include"
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
 QFLAGS="-I$QJS -D_GNU_SOURCE -DCONFIG_VERSION=\"$(cat $QJS/VERSION)\" -O2 -fPIC"
 WEBPFLAGS="-O2 -fPIC -I$WEBP -I$WEBP/src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare"
 LDFLAGS="-shared -lz -lssl -lcrypto -lpthread -ldl -lm"
@@ -37,75 +37,21 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
-# Explicit CUI source file list (find/glob not available in all CI shells)
-CUI_CORE_FILES="
-  $CUI/src/cui_actions.c
-  $CUI/src/cui_ai.c
-  $CUI/src/cui_bidi.c
-  $CUI/src/cui_canvas.c
-  $CUI/src/cui_charts.c
-  $CUI/src/cui_chrome.c
-  $CUI/src/cui_code.c
-  $CUI/src/cui_controls.c
-  $CUI/src/cui_core.c
-  $CUI/src/cui_creative.c
-  $CUI/src/cui_curves.c
-  $CUI/src/cui_data.c
-  $CUI/src/cui_devpanels.c
-  $CUI/src/cui_devtools.c
-  $CUI/src/cui_devviews.c
-  $CUI/src/cui_dials.c
-  $CUI/src/cui_diff.c
-  $CUI/src/cui_disclosure.c
-  $CUI/src/cui_dock.c
-  $CUI/src/cui_draw.c
-  $CUI/src/cui_editor.c
-  $CUI/src/cui_emoji.c
-  $CUI/src/cui_extras.c
-  $CUI/src/cui_files.c
-  $CUI/src/cui_flame.c
-  $CUI/src/cui_graph.c
-  $CUI/src/cui_grid.c
-  $CUI/src/cui_hex.c
-  $CUI/src/cui_image.c
-  $CUI/src/cui_instrument.c
-  $CUI/src/cui_layout.c
-  $CUI/src/cui_loading.c
-  $CUI/src/cui_markdown.c
-  $CUI/src/cui_media.c
-  $CUI/src/cui_month.c
-  $CUI/src/cui_motion.c
-  $CUI/src/cui_nodes.c
-  $CUI/src/cui_overlay.c
-  $CUI/src/cui_photo.c
-  $CUI/src/cui_pickers.c
-  $CUI/src/cui_planning.c
-  $CUI/src/cui_regex.c
-  $CUI/src/cui_shape.c
-  $CUI/src/cui_social.c
-  $CUI/src/cui_strings.c
-  $CUI/src/cui_terminal.c
-  $CUI/src/cui_text.c
-  $CUI/src/cui_textedit.c
-  $CUI/src/cui_theme.c
-  $CUI/src/cui_timeline.c
-  $CUI/src/cui_tools.c
-  $CUI/src/cui_tour.c
-  $CUI/src/cui_treetable.c
-  $CUI/src/cui_viz.c
-  $CUI/src/cui_voice.c
-  $CUI/src/cui_widgets.c
-"
-N=0
-for f in $CUI_CORE_FILES; do
-  [ -z "$f" ] && continue
-  $CC -c $CFLAGS "$f" -o "$OUT/cui_$(basename "$f" .c).o" &
+if [ ! -d "thirdparty/CUI/src" ]; then
+  echo "Error: thirdparty/CUI/src directory not found. CUI library is required."
+  exit 1
+fi
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
+for f in $(ls thirdparty/CUI/src/cui_*.c 2>/dev/null); do
+  b=$(basename "$f" .c)
+  case $b in cui_font_data|cui_inflate) continue;; esac
+  $CC -c $CFLAGS "thirdparty/CUI/src/$f" -o "$OUT/cui_$b.o" &
   N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
 done
 wait
-$CC -c $CFLAGS "$CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
-$CC -c $CFLAGS "$CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
-$CC -c $CFLAGS "$CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
+$CC -c $CFLAGS "thirdparty/CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
+$CC -c $CFLAGS "thirdparty/CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
+$CC -c $CFLAGS "thirdparty/CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
 
 echo "[4/10] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
@@ -147,7 +93,7 @@ $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
 
 echo "[10/10] square_browser (browser app with CUI)"
-$CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
+$CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
   $OUT/cui_*.o \
   -o $OUT/square_browser \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 -lm

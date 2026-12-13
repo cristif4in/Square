@@ -86,82 +86,23 @@ echo "[6/9] HarfBuzz (vendored shaping core)"
 $CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 
 echo "[7/9] CUI library (core + software renderer)"
-CUI=thirdparty/CUI
-CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
-
-# Explicit CUI source file list (find/glob not available in all CI shells)
-CUI_CORE_FILES="
-  $CUI/src/cui_actions.c
-  $CUI/src/cui_ai.c
-  $CUI/src/cui_bidi.c
-  $CUI/src/cui_canvas.c
-  $CUI/src/cui_charts.c
-  $CUI/src/cui_chrome.c
-  $CUI/src/cui_code.c
-  $CUI/src/cui_controls.c
-  $CUI/src/cui_core.c
-  $CUI/src/cui_creative.c
-  $CUI/src/cui_curves.c
-  $CUI/src/cui_data.c
-  $CUI/src/cui_devpanels.c
-  $CUI/src/cui_devtools.c
-  $CUI/src/cui_devviews.c
-  $CUI/src/cui_dials.c
-  $CUI/src/cui_diff.c
-  $CUI/src/cui_disclosure.c
-  $CUI/src/cui_dock.c
-  $CUI/src/cui_draw.c
-  $CUI/src/cui_editor.c
-  $CUI/src/cui_emoji.c
-  $CUI/src/cui_extras.c
-  $CUI/src/cui_files.c
-  $CUI/src/cui_flame.c
-  $CUI/src/cui_graph.c
-  $CUI/src/cui_grid.c
-  $CUI/src/cui_hex.c
-  $CUI/src/cui_image.c
-  $CUI/src/cui_instrument.c
-  $CUI/src/cui_layout.c
-  $CUI/src/cui_loading.c
-  $CUI/src/cui_markdown.c
-  $CUI/src/cui_media.c
-  $CUI/src/cui_month.c
-  $CUI/src/cui_motion.c
-  $CUI/src/cui_nodes.c
-  $CUI/src/cui_overlay.c
-  $CUI/src/cui_photo.c
-  $CUI/src/cui_pickers.c
-  $CUI/src/cui_planning.c
-  $CUI/src/cui_regex.c
-  $CUI/src/cui_shape.c
-  $CUI/src/cui_social.c
-  $CUI/src/cui_strings.c
-  $CUI/src/cui_terminal.c
-  $CUI/src/cui_text.c
-  $CUI/src/cui_textedit.c
-  $CUI/src/cui_theme.c
-  $CUI/src/cui_timeline.c
-  $CUI/src/cui_tools.c
-  $CUI/src/cui_tour.c
-  $CUI/src/cui_treetable.c
-  $CUI/src/cui_viz.c
-  $CUI/src/cui_voice.c
-  $CUI/src/cui_widgets.c
-"
-pids=""
-for f in $CUI_CORE_FILES; do
-  [ -z "$f" ] && continue
+if [ ! -d "thirdparty/CUI/src" ]; then
+  echo "Error: thirdparty/CUI/src directory not found. CUI library is required."
+  exit 1
+fi
+CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
+for f in $(ls thirdparty/CUI/src/cui_*.c 2>/dev/null); do
   b=$(basename "$f" .c)
-  $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
-  pids="$pids $!"
+  case $b in cui_font_data|cui_inflate) continue;; esac
+  $CC -c $CUIFLAGS "thirdparty/CUI/src/$f" -o "$OUT/cui_$b.o" &
 done
-for p in $pids; do wait $p || exit $?; done
-$CC -c $CUIFLAGS $CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
-$CC -c $CUIFLAGS $CUI/src/cui_inflate.c -o $OUT/cui_cui_inflate.o
-$CC -c $CUIFLAGS $CUI/src/render/cui_render_sw.c -o $OUT/cui_cui_render_sw.o
+wait
+$CC -c $CUIFLAGS "thirdparty/CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
+$CC -c $CUIFLAGS "thirdparty/CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
+$CC -c $CUIFLAGS "thirdparty/CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
 
 echo "[8/9] Engine modules (C++)"
-CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include -I$CUI/include"
+CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include -Ithirdparty/CUI/include"
 if [ "$WINDOWS" = "1" ]; then
   # engine includes <zlib.h> → use the vendored zlib headers
   CXXFLAGS="$CXXFLAGS -I$ZLIB"
@@ -185,7 +126,7 @@ if [ "$WINDOWS" = "1" ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp \
+  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp \
     -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread $OUT/cui_*.o
   echo "Done: $OUT/square.dll $OUT/square_browser.exe"
 else
@@ -198,7 +139,7 @@ else
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
+  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
     -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 $OUT/cui_*.o -lm
   echo "Done: $OUT/libsquare.so $OUT/square_browser"
 fi
