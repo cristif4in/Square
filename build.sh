@@ -37,15 +37,12 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
-if [ ! -d "thirdparty/CUI/src" ]; then
-  echo "Error: thirdparty/CUI/src directory not found. CUI library is required."
-  exit 1
-fi
 CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
-for f in $(ls thirdparty/CUI/src/cui_*.c 2>/dev/null); do
+for f in thirdparty/CUI/src/cui_*.c; do
+  [ -f "$f" ] || continue
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
-  $CC -c $CFLAGS "thirdparty/CUI/src/$f" -o "$OUT/cui_$b.o" &
+  $CC -c $CFLAGS "$f" -o "$OUT/cui_$b.o" &
   N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
 done
 wait

@@ -86,15 +86,12 @@ echo "[6/9] HarfBuzz (vendored shaping core)"
 $CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 
 echo "[7/9] CUI library (core + software renderer)"
-if [ ! -d "thirdparty/CUI/src" ]; then
-  echo "Error: thirdparty/CUI/src directory not found. CUI library is required."
-  exit 1
-fi
 CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
-for f in $(ls thirdparty/CUI/src/cui_*.c 2>/dev/null); do
+for f in thirdparty/CUI/src/cui_*.c; do
+  [ -f "$f" ] || continue
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
-  $CC -c $CUIFLAGS "thirdparty/CUI/src/$f" -o "$OUT/cui_$b.o" &
+  $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
 done
 wait
 $CC -c $CUIFLAGS "thirdparty/CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
