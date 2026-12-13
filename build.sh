@@ -37,14 +37,75 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
-CUI_SRCS=$(find $CUI/src -name "cui_*.c" ! -name "cui_font_data.c" ! -name "cui_inflate.c" | sort)
-CUI_SRCS="$CUI_SRCS $CUI/src/cui_font_data.c $CUI/src/cui_inflate.c $CUI/src/render/cui_render_sw.c"
+# Explicit CUI source file list (find/glob not available in all CI shells)
+CUI_CORE_FILES="
+  $CUI/src/cui_actions.c
+  $CUI/src/cui_ai.c
+  $CUI/src/cui_bidi.c
+  $CUI/src/cui_canvas.c
+  $CUI/src/cui_charts.c
+  $CUI/src/cui_chrome.c
+  $CUI/src/cui_code.c
+  $CUI/src/cui_controls.c
+  $CUI/src/cui_core.c
+  $CUI/src/cui_creative.c
+  $CUI/src/cui_curves.c
+  $CUI/src/cui_data.c
+  $CUI/src/cui_devpanels.c
+  $CUI/src/cui_devtools.c
+  $CUI/src/cui_devviews.c
+  $CUI/src/cui_dials.c
+  $CUI/src/cui_diff.c
+  $CUI/src/cui_disclosure.c
+  $CUI/src/cui_dock.c
+  $CUI/src/cui_draw.c
+  $CUI/src/cui_editor.c
+  $CUI/src/cui_emoji.c
+  $CUI/src/cui_extras.c
+  $CUI/src/cui_files.c
+  $CUI/src/cui_flame.c
+  $CUI/src/cui_graph.c
+  $CUI/src/cui_grid.c
+  $CUI/src/cui_hex.c
+  $CUI/src/cui_image.c
+  $CUI/src/cui_instrument.c
+  $CUI/src/cui_layout.c
+  $CUI/src/cui_loading.c
+  $CUI/src/cui_markdown.c
+  $CUI/src/cui_media.c
+  $CUI/src/cui_month.c
+  $CUI/src/cui_motion.c
+  $CUI/src/cui_nodes.c
+  $CUI/src/cui_overlay.c
+  $CUI/src/cui_photo.c
+  $CUI/src/cui_pickers.c
+  $CUI/src/cui_planning.c
+  $CUI/src/cui_regex.c
+  $CUI/src/cui_shape.c
+  $CUI/src/cui_social.c
+  $CUI/src/cui_strings.c
+  $CUI/src/cui_terminal.c
+  $CUI/src/cui_text.c
+  $CUI/src/cui_textedit.c
+  $CUI/src/cui_theme.c
+  $CUI/src/cui_timeline.c
+  $CUI/src/cui_tools.c
+  $CUI/src/cui_tour.c
+  $CUI/src/cui_treetable.c
+  $CUI/src/cui_viz.c
+  $CUI/src/cui_voice.c
+  $CUI/src/cui_widgets.c
+"
 N=0
-for f in $CUI_SRCS; do
-  $CC -c $CFLAGS $f -o $OUT/cui_$(basename $f .c).o &
+for f in $CUI_CORE_FILES; do
+  [ -z "$f" ] && continue
+  $CC -c $CFLAGS "$f" -o "$OUT/cui_$(basename "$f" .c).o" &
   N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
 done
 wait
+$CC -c $CFLAGS "$CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
+$CC -c $CFLAGS "$CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
+$CC -c $CFLAGS "$CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
 
 echo "[4/10] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg

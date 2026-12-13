@@ -89,10 +89,68 @@ echo "[7/9] CUI library (core + software renderer)"
 CUI=thirdparty/CUI
 CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
 
-# Collect CUI source files (excluding font_data and inflate which are compiled separately)
-CUI_CORE_FILES=$(find $CUI/src -name "cui_*.c" ! -name "cui_font_data.c" ! -name "cui_inflate.c" | sort)
+# Explicit CUI source file list (find/glob not available in all CI shells)
+CUI_CORE_FILES="
+  $CUI/src/cui_actions.c
+  $CUI/src/cui_ai.c
+  $CUI/src/cui_bidi.c
+  $CUI/src/cui_canvas.c
+  $CUI/src/cui_charts.c
+  $CUI/src/cui_chrome.c
+  $CUI/src/cui_code.c
+  $CUI/src/cui_controls.c
+  $CUI/src/cui_core.c
+  $CUI/src/cui_creative.c
+  $CUI/src/cui_curves.c
+  $CUI/src/cui_data.c
+  $CUI/src/cui_devpanels.c
+  $CUI/src/cui_devtools.c
+  $CUI/src/cui_devviews.c
+  $CUI/src/cui_dials.c
+  $CUI/src/cui_diff.c
+  $CUI/src/cui_disclosure.c
+  $CUI/src/cui_dock.c
+  $CUI/src/cui_draw.c
+  $CUI/src/cui_editor.c
+  $CUI/src/cui_emoji.c
+  $CUI/src/cui_extras.c
+  $CUI/src/cui_files.c
+  $CUI/src/cui_flame.c
+  $CUI/src/cui_graph.c
+  $CUI/src/cui_grid.c
+  $CUI/src/cui_hex.c
+  $CUI/src/cui_image.c
+  $CUI/src/cui_instrument.c
+  $CUI/src/cui_layout.c
+  $CUI/src/cui_loading.c
+  $CUI/src/cui_markdown.c
+  $CUI/src/cui_media.c
+  $CUI/src/cui_month.c
+  $CUI/src/cui_motion.c
+  $CUI/src/cui_nodes.c
+  $CUI/src/cui_overlay.c
+  $CUI/src/cui_photo.c
+  $CUI/src/cui_pickers.c
+  $CUI/src/cui_planning.c
+  $CUI/src/cui_regex.c
+  $CUI/src/cui_shape.c
+  $CUI/src/cui_social.c
+  $CUI/src/cui_strings.c
+  $CUI/src/cui_terminal.c
+  $CUI/src/cui_text.c
+  $CUI/src/cui_textedit.c
+  $CUI/src/cui_theme.c
+  $CUI/src/cui_timeline.c
+  $CUI/src/cui_tools.c
+  $CUI/src/cui_tour.c
+  $CUI/src/cui_treetable.c
+  $CUI/src/cui_viz.c
+  $CUI/src/cui_voice.c
+  $CUI/src/cui_widgets.c
+"
 pids=""
 for f in $CUI_CORE_FILES; do
+  [ -z "$f" ] && continue
   b=$(basename "$f" .c)
   $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
   pids="$pids $!"
