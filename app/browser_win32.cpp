@@ -425,6 +425,41 @@ static void render_frame() {
   }
 }
 
+/* Repaint as soon as the pointer moves, at most once every 8 ms. The 90 ms
+   timer alone made the hover highlight lag behind the pointer. */
+static void frame_on_pointer_move() {
+  static ULONGLONG last = 0;
+  ULONGLONG now = GetTickCount64();
+  if (last && now - last < 8) return;
+  last = now;
+  render_frame();
+  InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+/* Cursor for the toolbar: CUI asks for one while it builds the frame. */
+static HCURSOR toolbar_cursor() {
+  switch (g_cui.ui ? cui_get_cursor(g_cui.ui) : CUI_CURSOR_ARROW) {
+    case CUI_CURSOR_HAND: return LoadCursor(nullptr, IDC_HAND);
+    case CUI_CURSOR_TEXT: return LoadCursor(nullptr, IDC_IBEAM);
+    case CUI_CURSOR_RESIZE_EW: return LoadCursor(nullptr, IDC_SIZEWE);
+    case CUI_CURSOR_RESIZE_NS: return LoadCursor(nullptr, IDC_SIZENS);
+    case CUI_CURSOR_MOVE: return LoadCursor(nullptr, IDC_SIZEALL);
+    case CUI_CURSOR_NOT_ALLOWED: return LoadCursor(nullptr, IDC_NO);
+    default: return LoadCursor(nullptr, IDC_ARROW);
+  }
+}
+
+/* Cursor for the page: the engine says arrow, hand or I-beam. */
+static HCURSOR page_cursor(float x, float y) {
+  square_instance* inst = g_cur_inst();
+  if (!inst) return LoadCursor(nullptr, IDC_ARROW);
+  switch (square_cursor_at(inst, x, y)) {
+    case 1: return LoadCursor(nullptr, IDC_HAND);
+    case 2: return LoadCursor(nullptr, IDC_IBEAM);
+    default: return LoadCursor(nullptr, IDC_ARROW);
+  }
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_CREATE: {
@@ -434,6 +469,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetTimer(hwnd, 1, 90, nullptr);
       SetFocus(hwnd);
       cui_ui_init(g_cui);
+      {
+        /* Follow the OS caret blink rate. A field turns into a native feel
+           only when the caret blinks at the rate the user set in Windows. */
+        DWORD ms = GetCaretBlinkTime();
+        double half = (ms > 0 && ms != INFINITE) ? (double)ms / 1000.0 : 0.53;
+        if (half < 0.1 || half > 2.0) half = 0.53;
+        cui_set_caret_blink(g_cui.ui, half);
+      }
       RECT rc;
       GetClientRect(hwnd, &rc);
       cui_ui_resize(g_cui, rc.right, rc.bottom);
@@ -519,7 +562,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       tme.dwFlags = TME_LEAVE;
       tme.hwndTrack = hwnd;
       TrackMouseEvent(&tme);
+      frame_on_pointer_move();
       return 0;
+    }
+    case WM_SETCURSOR: {
+      if (LOWORD(lp) != HTCLIENT) break;   /* not over our content */
+      POINT pt;
+      GetCursorPos(&pt);
+      ScreenToClient(hwnd, &pt);
+      if (pt.y < toolbar_px())
+        SetCursor(toolbar_cursor());
+      else if (pt.y >= 0 && pt.x >= 0 && pt.x < g_vw)
+        SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
+      else
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+      return TRUE;
     }
     case WM_MOUSELEAVE: {
       if (g_pointer_in_page && g_cur_inst()) {

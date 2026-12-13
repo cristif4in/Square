@@ -380,7 +380,7 @@ JSValue js_set_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
       n->data = val ? val : "";
     } else {
       /* replace children with single text node (graveyard, not freed) */
-      for (Node* c : n->children) { c->parent = nullptr; inst->graveyard.push_back(c); }
+      for (Node* c : n->children) { sqrl_forget_nodes(c); c->parent = nullptr; inst->graveyard.push_back(c); }
       n->children.clear();
       if (val && *val) {
         Node* t = new Node();
@@ -414,7 +414,7 @@ JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
   Node* n = argc > 0 ? unwrap_node(argv[0]) : nullptr;
   const char* val = argc > 1 ? JS_ToCString(ctx, argv[1]) : "";
   if (n) {
-    for (Node* c : n->children) { c->parent = nullptr; inst->graveyard.push_back(c); }
+    for (Node* c : n->children) { sqrl_forget_nodes(c); c->parent = nullptr; inst->graveyard.push_back(c); }
     n->children.clear();
     if (val && *val) {
       std::vector<Node*> frag = html_parse_fragment(val);

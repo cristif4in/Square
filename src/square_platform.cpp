@@ -756,6 +756,8 @@ void refresh_page(Instance* inst) {
   if (!dirty.empty() && !getenv("SQRL_NO_INCR") && !inst->doc->sheet.has_animations) {
     if (relayout_dirty(inst, dirty, vw, vh)) {
       inst->dirty = false;
+      /* a layout change under a still pointer can put a new element there */
+      sqrl_refresh_hover(inst);
       return;
     }
   }
@@ -791,6 +793,7 @@ void refresh_page(Instance* inst) {
   if (inst->scroll_y > scroll_max) inst->scroll_y = scroll_max;
   paint_current_frame(inst, vw, vh);
   inst->dirty = false;
+  sqrl_refresh_hover(inst);
 }
 
 static void set_state(Instance* inst, int st, float progress, const char* info) {

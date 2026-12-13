@@ -133,6 +133,9 @@ SQRL_API int  square_save_png(square_instance* inst, const char* path,
 SQRL_API void square_send_mouse_move(square_instance* inst, float x, float y);
 SQRL_API void square_send_mouse_down(square_instance* inst, float x, float y, int button);
 SQRL_API void square_send_mouse_leave(square_instance* inst);
+/* The pointer shape the page wants at viewport x, y: 0 = arrow, 1 = hand
+ * (link, button, select), 2 = I-beam (selectable text, input, textarea). */
+SQRL_API int  square_cursor_at(square_instance* inst, float x, float y);
 SQRL_API int  square_send_click(square_instance* inst, float x, float y, int button);
 
 #ifdef __cplusplus

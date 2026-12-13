@@ -825,6 +825,12 @@ void style_node_single(Document* doc, Node* n, int vw, int vh);
 std::string serialize_html(const Node* n);
 /* free a detached node subtree */
 void node_free(Node* n);
+/* Drop :hover and :focus when they are inside a subtree that leaves the
+ * document, before its memory is freed. */
+void sqrl_forget_nodes(Node* removed);
+/* Re-run the hit test at the last pointer position after a layout change, so
+ * :hover follows the element that is now under a still pointer. */
+void sqrl_refresh_hover(Instance* inst);
 /* selector matching used by JS querySelector */
 bool selector_matches(const Node* el, const Selector& sel);
 bool css_parse_selector_public(const char* text, Selector* out);

@@ -233,7 +233,7 @@ JSValue js_remove_all_children(JSContext* ctx, JSValueConst, int argc, JSValueCo
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   Node* n = argc > 0 ? unwrap_node_ctx(ctx, argv[0]) : nullptr;
   if (n) {
-    for (Node* c : n->children) { c->parent = nullptr; inst->graveyard.push_back(c); }
+    for (Node* c : n->children) { sqrl_forget_nodes(c); c->parent = nullptr; inst->graveyard.push_back(c); }
     n->children.clear();
     mark_dirty(inst);
   }
@@ -1169,6 +1169,72 @@ SQRL_API void square_send_mouse_leave(square_instance* p) {
     g_hover_node = nullptr;
     inst->dirty = true;
   }
+}
+
+/* :hover and :focus must never point at a node that leaves the document:
+ * the next style pass would read freed memory. Walk up from the target, so a
+ * target deeper in the removed subtree is caught too. */
+namespace sqrl {
+void sqrl_forget_nodes(Node* removed) {
+  if (!removed) return;
+  for (Node* a = g_hover_node; a; a = a->parent)
+    if (a == removed) { g_hover_node = nullptr; break; }
+  for (Node* a = g_focus_node; a; a = a->parent)
+    if (a == removed) { g_focus_node = nullptr; break; }
+}
+
+static Instance* g_synth_inst = nullptr;   /* last synthetic pass */
+static float g_synth_x = 0, g_synth_y = 0;
+static int g_synth_hops = 0;
+
+/* The synthetic mouse move: after a layout change under a still pointer, the
+ * element at the pointer can be a different one. Re-run the hit test there and
+ * move :hover, so the newly exposed element gets its hover style at once. */
+void sqrl_refresh_hover(Instance* inst) {
+  if (!inst || !inst->mouse_valid) return;
+  /* A :hover rule that moves the element out from under the pointer can go
+   * back and forth forever. Three hops per pointer position, then stop. */
+  bool same_pos = g_synth_inst == inst && inst->mouse_x == g_synth_x && inst->mouse_y == g_synth_y;
+  if (!same_pos) {
+    g_synth_inst = inst;
+    g_synth_x = inst->mouse_x;
+    g_synth_y = inst->mouse_y;
+    g_synth_hops = 0;
+  }
+  if (g_synth_hops >= 3) return;
+  if (square_scrollbar_hit((square_instance*)inst, (int)inst->mouse_x)) {
+    if (g_hover_node) { g_hover_node = nullptr; inst->dirty = true; }
+    return;
+  }
+  Node* hit = hit_test_page(inst, inst->mouse_x, inst->mouse_y + inst->scroll_y);
+  Node* effective = nullptr;
+  for (Node* n = hit; n; n = n->parent)
+    if (n->type == N_ELEMENT) { effective = n; break; }
+  if (effective != g_hover_node) {
+    g_hover_node = effective;
+    inst->dirty = true;   /* one more frame, now with the right hover */
+    g_synth_hops++;
+  }
+}
+} /* namespace sqrl */
+
+/* The "auto" cursor: I-beam only over text you can select or type into, a
+ * hand over links and controls, an arrow everywhere else. */
+SQRL_API int square_cursor_at(square_instance* p, float x, float y) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 0;
+  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  if (square_scrollbar_hit(p, (int)x)) return 0;
+  Node* hit = hit_test_page(inst, x, y + inst->scroll_y);
+  for (Node* n = hit; n; n = n->parent) {
+    if (n->type != N_ELEMENT) continue;
+    if (n->tag == "a" && n->attr("href")) return 1;
+    if (n->tag == "button" || n->tag == "select" || n->tag == "option" ||
+        n->tag == "label" || n->tag == "summary")
+      return 1;
+    if (n->tag == "input" || n->tag == "textarea") return 2;
+  }
+  return (hit && hit->type == N_TEXT) ? 2 : 0;
 }
 
 /* ev.preventDefault(), sets defaultPrevented on the event object (this);
