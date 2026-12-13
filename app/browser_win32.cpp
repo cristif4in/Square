@@ -469,14 +469,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetTimer(hwnd, 1, 90, nullptr);
       SetFocus(hwnd);
       cui_ui_init(g_cui);
-      {
-        /* Follow the OS caret blink rate. A field turns into a native feel
-           only when the caret blinks at the rate the user set in Windows. */
-        DWORD ms = GetCaretBlinkTime();
-        double half = (ms > 0 && ms != INFINITE) ? (double)ms / 1000.0 : 0.53;
-        if (half < 0.1 || half > 2.0) half = 0.53;
-        cui_set_caret_blink(g_cui.ui, half);
-      }
       RECT rc;
       GetClientRect(hwnd, &rc);
       cui_ui_resize(g_cui, rc.right, rc.bottom);
