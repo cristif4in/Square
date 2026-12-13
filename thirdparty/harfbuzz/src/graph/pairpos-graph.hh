@@ -436,11 +436,11 @@ struct PairPosFormat2 : public OT::Layout::GPOS_impl::PairPosFormat2_4<SmallType
     PairPosFormat2* pair_pos_prime =
         (PairPosFormat2*) split_context.c.graph.object (pair_pos_prime_id).head;
 
-    char* start_addr = ((char*)&values[0]) + start * split_context.class1_record_size;
+    char* start_addr = ((char*)&values[0]) + static_cast<size_t> (start) * split_context.class1_record_size;
     unsigned num_records = end - start;
     hb_memcpy (&pair_pos_prime->values[0],
             start_addr,
-            num_records * split_context.class1_record_size);
+            static_cast<size_t> (num_records) * split_context.class1_record_size);
 
     if (!split_context.format1_device_table_indices
         && !split_context.format2_device_table_indices)

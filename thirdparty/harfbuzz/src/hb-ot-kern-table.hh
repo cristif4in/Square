@@ -81,7 +81,7 @@ struct KernSubTableFormat3
     return_trace (c->check_struct (this) &&
 		  hb_barrier () &&
 		  c->check_range (kernValueZ,
-				  kernValueCount * sizeof (FWORD) +
+				  static_cast<unsigned long> (kernValueCount) * sizeof (FWORD) +
 				  glyphCount * 2 +
 				  leftClassCount * rightClassCount));
   }
