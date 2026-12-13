@@ -27921,11 +27921,13 @@ static char *js_default_module_normalize_name(JSContext *ctx,
         return js_strdup(ctx, name);
     }
 
-    p = strrchr(base_name, '/');
-    if (p)
-        len = p - base_name;
-    else
-        len = 0;
+    {
+        const char *bp = strrchr(base_name, '/');
+        if (bp)
+            len = bp - base_name;
+        else
+            len = 0;
+    }
 
     cap = len + strlen(name) + 1 + 1;
     filename = js_malloc(ctx, cap);

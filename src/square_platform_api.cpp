@@ -126,8 +126,8 @@ bool url_is_private_host(const std::string& host_in) {
       }
       if (ok) {
         unsigned b0 = (v4 >> 24) & 0xff, b1 = (v4 >> 16) & 0xff;
-        if (b0 == 0 || b0 == 10 || b0 == 127 || b0 == 192 && b1 == 168 || b0 == 169 && b1 == 254 ||
-            b0 == 172 && b1 >= 16 && b1 <= 31)
+        if (b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 192 && b1 == 168) ||
+            (b0 == 169 && b1 == 254) || (b0 == 172 && b1 >= 16 && b1 <= 31))
           return true;
       }
       return false;

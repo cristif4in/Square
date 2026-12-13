@@ -37,15 +37,29 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
+if [ ! -d thirdparty/CUI/src ]; then
+  echo "error: thirdparty/CUI sources missing (empty submodule?)" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CUI_OBJS=""
+pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
   [ -f "$f" ] || continue
-  $CC -c $CFLAGS "$f" -o "$OUT/cui_$b.o" &
-  N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
+  obj="$OUT/cui_$b.o"
+  CUI_OBJS="$CUI_OBJS $obj"
+  $CC -c $CFLAGS "$f" -o "$obj" &
+  pids="$pids $!"
 done
-wait
+for p in $pids; do wait $p || exit $?; done
+if [ -z "$CUI_OBJS" ] || ! ls $CUI_OBJS >/dev/null 2>&1; then
+  echo "error: no CUI objects built — thirdparty/CUI sources missing?" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 
 echo "[4/10] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
@@ -65,7 +79,7 @@ done
 wait
 
 echo "[5/10] HarfBuzz (vendored, amalgamated shaping core)"
-$CXX -c -std=c++17 -O2 -fPIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
+$CXX -c -std=c++17 -O2 -fPIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-format -Wno-suggest-attribute=format $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 echo "[6/10] Embedded fonts"
 $CC -c -fPIC thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
@@ -88,7 +102,7 @@ $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
 
 echo "[10/10] square_browser (browser app with CUI)"
 $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
-  $OUT/cui_*.o \
+  $CUI_OBJS \
   -o $OUT/square_browser \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 -lm
 

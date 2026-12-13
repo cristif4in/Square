@@ -39,14 +39,29 @@ done
 wait
 
 echo "[4/8] CUI library (core + software renderer)"
+if [ ! -d thirdparty/CUI/src ]; then
+  echo "error: thirdparty/CUI sources missing (empty submodule?)" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CUI_OBJS=""
+pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
   [ -f "$f" ] || continue
-  $ZIG cc -target $T $CUIFLAGS -c "$f" -o $OUT/cui_$b.o &
+  obj="$OUT/cui_$b.o"
+  CUI_OBJS="$CUI_OBJS $obj"
+  $ZIG cc -target $T $CUIFLAGS -c "$f" -o "$obj" &
+  pids="$pids $!"
 done
-wait
+for p in $pids; do wait $p || exit $?; done
+if [ -z "$CUI_OBJS" ] || ! ls $CUI_OBJS >/dev/null 2>&1; then
+  echo "error: no CUI objects built — thirdparty/CUI sources missing?" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 
 echo "[5/8] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
@@ -81,6 +96,6 @@ $ZIG c++ -target $T -shared -o $OUT/square.dll \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d build-win/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/cui_*.o $OUT/libsquare.a -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $CUI_OBJS $OUT/libsquare.a -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
 
 echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_browser.exe"

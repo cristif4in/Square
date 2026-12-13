@@ -83,17 +83,32 @@ done
 for p in $pids; do wait $p || exit $?; done
 
 echo "[6/9] HarfBuzz (vendored shaping core)"
-$CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
+$CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-format -Wno-suggest-attribute=format $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 
 echo "[7/9] CUI library (core + software renderer)"
+if [ ! -d thirdparty/CUI/src ]; then
+  echo "error: thirdparty/CUI sources missing (empty submodule?)" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CUI_OBJS=""
+pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
   [ -f "$f" ] || continue
-  $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
+  obj="$OUT/cui_$b.o"
+  CUI_OBJS="$CUI_OBJS $obj"
+  $CC -c $CUIFLAGS "$f" -o "$obj" &
+  pids="$pids $!"
 done
-wait
+for p in $pids; do wait $p || exit $?; done
+if [ -z "$CUI_OBJS" ] || ! ls $CUI_OBJS >/dev/null 2>&1; then
+  echo "error: no CUI objects built — thirdparty/CUI sources missing?" >&2
+  echo "       run: git submodule update --init thirdparty/CUI" >&2
+  exit 1
+fi
 
 echo "[8/9] Engine modules (C++)"
 CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include -Ithirdparty/CUI/include"
@@ -111,7 +126,7 @@ for p in $pids; do wait $p || exit $?; done
 echo "[9/9] Link"
 if [ "$WINDOWS" = "1" ]; then
   $CXX -shared -o $OUT/square.dll \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $OUT/cui_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
@@ -121,11 +136,11 @@ if [ "$WINDOWS" = "1" ]; then
       -L$OUT -lsquare -static -lpthread
   fi
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp \
-    -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread $OUT/cui_*.o
+    -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
   echo "Done: $OUT/square.dll $OUT/square_browser.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $OUT/cui_*.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -lz -lssl -lcrypto -lpthread -ldl -lm
@@ -134,6 +149,6 @@ else
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   fi
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
-    -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 $OUT/cui_*.o -lm
+    -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 $CUI_OBJS -lm
   echo "Done: $OUT/libsquare.so $OUT/square_browser"
 fi
