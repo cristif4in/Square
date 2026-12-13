@@ -41,7 +41,7 @@ echo [3/6] CUI library (core + software renderer)
 set CUIFLAGS=-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
 for %%f in (%CUI%\src\cui_*.c) do (
   set b=%%~nf
-  if not "!b!"=="cui_font_data" if not "!b!"=="cui_inflate" (
+  if not "!b!"=="cui_font_data" (
     gcc -c %CUIFLAGS %%f -o %OUT%\cui_!b!.o
   )
 )
@@ -89,7 +89,7 @@ echo [3/6] CUI library (core + software renderer)
 set CUIFLAGS=/O2 /W3 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996 /utf-8 /D_CRT_SECURE_NO_WARNINGS /Iinclude /Isrc /Ithirdparty /I%CUI%\include -DCUI_NO_DEFAULT_FONTS
 for %%f in (%CUI%\src\cui_*.c) do (
   set b=%%~nf
-  if not "!b!"=="cui_font_data" if not "!b!"=="cui_inflate" (
+  if not "!b!"=="cui_font_data" (
     cl /c %CUIFLAGS% %%f /Fo%OUT%\cui_!b!.obj
   )
 )

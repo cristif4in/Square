@@ -49,7 +49,7 @@ CUI_OBJS=""
 pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
-  case $b in cui_font_data|cui_inflate) continue;; esac
+  case $b in cui_font_data) continue;; esac
   [ -f "$f" ] || continue
   obj="$OUT/cui_$b.o"
   CUI_OBJS="$CUI_OBJS $obj"

@@ -47,7 +47,7 @@ CUI_OBJS=""
 pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
-  case $b in cui_font_data|cui_inflate) continue;; esac
+  case $b in cui_font_data) continue;; esac
   [ -f "$f" ] || continue
   obj="$OUT/cui_$b.o"
   CUI_OBJS="$CUI_OBJS $obj"
@@ -79,7 +79,7 @@ done
 wait
 
 echo "[5/10] HarfBuzz (vendored, amalgamated shaping core)"
-$CXX -c -std=c++17 -O2 -fPIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -Wno-format -Wno-suggest-attribute=format $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
+$CXX -c -std=c++17 -O2 -fPIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare -w $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 echo "[6/10] Embedded fonts"
 $CC -c -fPIC thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 

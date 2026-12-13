@@ -252,6 +252,20 @@ static int x11_key_to_cui_key(KeySym sym, const char* buf, int n) {
   return CUI_KEY_NONE;
 }
 
+static void ui_apply_scale(BrowserUI& ui) {
+  const char* v = square_get_setting(nullptr, "ui.scale");
+  double s = v ? std::atof(v) : 1.0;
+  if (!(s >= 1.0)) s = 1.0;
+  if (s > 5.0) s = 5.0;
+  if (std::fabs(s - ui.ui_scale) < 0.001) return;
+  ui.ui_scale = s;
+  ui.cui.ui_scale = (float)s;
+  ui.vw = ui.win_w;
+  ui.vh = std::max(50, ui.win_h - (int)kToolbarHeight);
+  for (auto& t : ui.tabs) square_set_viewport(t.inst, ui.vw, ui.vh);
+  cui_ui_resize(ui.cui, ui.win_w, ui.win_h);
+}
+
 /* Render the engine page frame into the CUI buffer, below the toolbar.
    The caller must have already called cui_ui_render() which drew the
    toolbar into the top of the buffer. */

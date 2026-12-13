@@ -221,7 +221,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_NEW_TAB;
     }
 
-    cui_row_end(cui.ui);
+    cui_box_end(cui.ui);
 
     // Gap between tab strip and address row
     cui_gap(cui.ui, 3);
@@ -276,7 +276,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_SETTINGS;
     }
 
-    cui_row_end(cui.ui);
+    cui_box_end(cui.ui);
 
     cui_box_end(cui.ui);
 
