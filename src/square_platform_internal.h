@@ -229,6 +229,9 @@ void report_js_exception(Instance* inst);
 JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue make_console(Instance* inst);
 void refresh_page(Instance* inst);
+/* Re-run the hit test at the last pointer position after a layout change, so
+ * :hover follows the element that is now under a still pointer. */
+void sqrl_refresh_hover(Instance* inst);
 void page_main(Instance* inst, std::string url);
 void fire_queued_clicks(Instance* inst);
 void set_state_public(Instance* inst, int st, float progress, const char* info);
