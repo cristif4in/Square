@@ -86,17 +86,14 @@ echo "[6/9] HarfBuzz (vendored shaping core)"
 $CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 
 echo "[7/9] CUI library (core + software renderer)"
-CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
-for f in thirdparty/CUI/src/cui_*.c; do
-  [ -f "$f" ] || continue
+CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
+  [ -f "$f" ] || continue
   $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
 done
 wait
-$CC -c $CUIFLAGS "thirdparty/CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
-$CC -c $CUIFLAGS "thirdparty/CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
-$CC -c $CUIFLAGS "thirdparty/CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
 
 echo "[8/9] Engine modules (C++)"
 CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include -Ithirdparty/CUI/include"

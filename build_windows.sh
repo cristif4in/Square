@@ -39,17 +39,14 @@ done
 wait
 
 echo "[4/8] CUI library (core + software renderer)"
-CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
-for f in thirdparty/CUI/src/cui_*.c; do
-  [ -f "$f" ] || continue
+CUIFLAGS="-std=c99 -O2 -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
+  [ -f "$f" ] || continue
   $ZIG cc -target $T $CUIFLAGS -c "$f" -o $OUT/cui_$b.o &
 done
 wait
-$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
-$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/cui_inflate.c -o $OUT/cui_cui_inflate.o
-$ZIG cc -target $T $CUIFLAGS -c thirdparty/CUI/src/render/cui_render_sw.c -o $OUT/cui_cui_render_sw.o
 
 echo "[5/8] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
@@ -69,7 +66,7 @@ echo "[6/8] fonts"
 $ZIG cc -target $T -O2 -c thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 echo "[7/8] engine modules (C++)"
-CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -Ithirdparty/CUI/include"
+CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
 for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api; do
   $ZIG c++ -target $T $CXXFLAGS -c src/$f.cpp -o $OUT/$f.o
 done

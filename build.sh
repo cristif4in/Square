@@ -9,7 +9,7 @@ HARFBUZZ=thirdparty/harfbuzz
 CUI=thirdparty/CUI
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
-CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -Ithirdparty/CUI/include"
+CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
 CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
 QFLAGS="-I$QJS -D_GNU_SOURCE -DCONFIG_VERSION=\"$(cat $QJS/VERSION)\" -O2 -fPIC"
 WEBPFLAGS="-O2 -fPIC -I$WEBP -I$WEBP/src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare"
@@ -37,18 +37,15 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
-CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
-for f in thirdparty/CUI/src/cui_*.c; do
-  [ -f "$f" ] || continue
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
   case $b in cui_font_data|cui_inflate) continue;; esac
+  [ -f "$f" ] || continue
   $CC -c $CFLAGS "$f" -o "$OUT/cui_$b.o" &
   N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
 done
 wait
-$CC -c $CFLAGS "thirdparty/CUI/src/cui_font_data.c" -o "$OUT/cui_cui_font_data.o"
-$CC -c $CFLAGS "thirdparty/CUI/src/cui_inflate.c" -o "$OUT/cui_cui_inflate.o"
-$CC -c $CFLAGS "thirdparty/CUI/src/render/cui_render_sw.c" -o "$OUT/cui_cui_render_sw.o"
 
 echo "[4/10] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
