@@ -2,61 +2,102 @@
 
 [![build](https://github.com/cristif4in/Square/actions/workflows/build.yml/badge.svg)](https://github.com/cristif4in/Square/actions/workflows/build.yml)
 
-Square is a from-scratch browser engine written in C++17. It ships as a shared
-library (`libsquare.so` on Linux, `square.dll` on Windows).
+Square is a from-scratch browser engine written in C++17. It ships as a shared library (`libsquare.so` on Linux, `square.dll` on Windows).
 
-## google.com in our browser - 06/12/2026
-<img width="1298" height="560" alt="image" src="https://github.com/user-attachments/assets/a08b0775-ee43-41e9-813a-6ad81adcfb7a" />
+## Screenshots
 
-## Youtube.com in our browser (doesn't load because of many missing standard browser stuff).
-<img width="1919" height="1010" alt="2" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" />
+<!--
+  To add a screenshot, copy one <td>...</td> block below and paste it into a row.
+  Start a new <tr> after every 2 images. Each image needs:
+    - src:     the image URL (drag an image into a GitHub issue or PR comment to get one)
+    - alt:     a short description
+    - caption: the text shown under it
+-->
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <img width="480" alt="google.com in Square" src="https://github.com/user-attachments/assets/a08b0775-ee43-41e9-813a-6ad81adcfb7a" /><br />
+      <sub><b>google.com (06/12/2026)</b></sub>
+    </td>
+    <td align="center" valign="top">
+      <img width="480" alt="youtube.com in Square" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" /><br />
+      <sub><b>YouTube.com</b>: doesn't load yet because many standard browser features are still missing</sub>
+    </td>
+  </tr>
+  <!-- next row: paste two more <td> blocks here -->
+</table>
 
-## Ai disclaimer
-This project may use the usage of AI in the code but also screenshots and relative stuff to this project.
+## What's Powering This Browser Engine
 
-## SUPPORTED VERSIONS CAN BE FOUND AT THE "Supported Versions" SECTION IN SECURITY.MD, USEFUL FOR WHEN YOU FIND ISSUES BUT AREN'T SURE IF YOUR VERSION IS SUPPORTED SO THAT WAY YOUR ISSUE IS VALID.
+- **CSS engine**: tokenizer, selectors (classes, IDs, attributes, pseudo-classes, `:nth-child`, `:not`), specificity cascade, inheritance, custom properties
+- **CSS layout extras**: `position: sticky`, multi-column (`column-count`, `column-width`, `column-rule`), container queries (`@container` with `container-type` and `container-name`), and `content-visibility: hidden` with `contain-intrinsic-size` placeholders
+- **Renderer**: software rasterizer. It may not run as fast as Chromium.
+- **JavaScript**: embedded QuickJS, plus our own API layers and additions
+- **Networking**:
+  - **HTTP/2** (RFC 7540/7541) with ALPN negotiation, HPACK header compression, and automatic HTTP/1.1 fallback
+  - **TLS 1.2/1.3** via OpenSSL (Linux) or Schannel (Windows), with certificate verification
+- **JIT engine**: Flame, our own tiered JIT for QuickJS. ARM64 is not yet fully tested or verified.
+
+## Building
+
+### Linux
+
+```bash
+./build.sh
+```
+
+**Requires:** `g++`, `libssl-dev`, `zlib1g-dev`, `libx11-dev`
+
+**Outputs to `build/`:** `libsquare.so`, `square_engine`, `square_browser`
+
+### Windows
+
+- **MinGW-w64:** `build.bat mingw` (requires zlib dev headers; a pthreads shim is bundled under `thirdparty/winshim`)
+- **MSVC:** `build.bat msvc`
+
+## Linking
+
+When using Square, link against `libsquare.so` (Linux) or `square.dll` (Windows). The import library `libsquare.a` is included.
 
 ## Versioning
 
-Each release adds +11 patch number to the patch section: 1.a.0001 → 1.a.0012 → 1.a.0023 → …
-If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 → 2.a.0001 → 2.a.0012. the second letter which right now is ".a" indicates the milestone, which as of now is Alpha. it may change as we reach milestones
+Each release adds 11 to the patch number:
 
-## What's powering this browser engine:
+`1.a.0001 → 1.a.0012 → 1.a.0023 → …`
 
-- **CSS engine** - tokenizer, selectors (classes/ids/attrs/pseudo-classes/
-  `:nth-child`/`:not`), specificity cascade, inheritance, custom properties
-- **CSS layout extras** - `position: sticky`, multi-column
-  (`column-count`/`column-width`/`column-rule`), container queries
-  (`@container` with `container-type`/`container-name`) and
-  `content-visibility` (`hidden` with `contain-intrinsic-size` placeholders).
-- **Renderer** - software rasterizer: might not run as fast as chromium.
-- **JavaScript** - embedded QuickJS + a API layers and additions.
-- **Networking** - **HTTP/2** (RFC 7540/7541: ALPN negotiation, HPACK with
-  static + with automatic HTTP/1.1 fallback.
-  **TLS 1.2/1.3 via OpenSSL** (Linux) or **Schannel** (Windows), certificate
-  verification.
-- **JIT Engine** - Flame is our own JIT engine, a tiered JIT for QuickJS. ARM64 is currently not fully tested and verified yet.
+If the patch would pass 9999/9998, the major number goes up and the patch restarts:
+
+`1.a.9990 → 2.a.0001 → 2.a.0012`
+
+The second segment (`.a`) marks the milestone. It is currently **Alpha** and may change as milestones are reached.
+
+## Supported Versions
+
+Supported versions are listed in the **Supported Versions** section of [SECURITY.md](SECURITY.md). Check it before reporting an issue to make sure your version is supported.
 
 ## Todo
 
-1. Multi-process/sandbox architecture — per-site isolation and crash recovery.
-2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
-3. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
+1. **Multi-process / sandbox architecture**: per-site isolation and crash recovery
+2. **Form completeness**: FormData, constraint validation (`ValidityState`, `reportValidity()`, `:invalid`), file inputs, date and color input rendering
+3. **`<dialog>`, Popover API, Fullscreen API**: `showModal()`, the `popover` attribute, and `requestFullscreen()` are all missing. Modals, menus, and tooltips on real pages increasingly rely on these instead of hand-rolled `<div>`s.
 
-We recommend reading SECURITY.md before a PR or when you discover a bug or UX issue.
+## Contributing
 
-When using, link against `libsquare.so` / `square.dll` (import lib `libsquare.a` included).
+Read [SECURITY.md](SECURITY.md) before opening a PR or when you find a bug or UX issue.
 
-## Building (Linux/Windows)
-### Linux
-```
-./build.sh          # needs: g++, libssl-dev, zlib1g-dev, libx11-dev
-```
-Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
-### Windows
-**With MinGW-w64:** `build.bat mingw` (needs zlib dev + pthreads shim is
-bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.
+## License
 
-Licensed: project code MIT. Vendored: QuickJS (MIT), HarfBuzz (MIT), stb
-(public domain), Inter font (SIL OFL 1.1), zlib (zlib license), LunaSVG +
-PlutoVG (MIT).
+Project code is licensed under **MIT**. Vendored dependencies:
+
+| Component | License |
+|---|---|
+| QuickJS | MIT |
+| HarfBuzz | MIT |
+| stb | Public domain |
+| Inter font | SIL OFL 1.1 |
+| zlib | zlib license |
+| LunaSVG and PlutoVG | MIT |
+
+## AI Disclaimer
+
+This project may use AI in the code, as well as in screenshots and related material.

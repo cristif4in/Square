@@ -86,6 +86,8 @@ static int tab_w(BrowserUI& ui) {
   return fit < base ? fit : base;
 }
 
+static bool has_url_scheme(const std::string& s);
+
 static void ui_navigate(BrowserUI& ui, std::string url) {
   if (!has_url_scheme(url)) {
     FILE* f = fopen(url.c_str(), "rb");
@@ -469,6 +471,8 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
     } else if (act == CUI_ACTION_SETTINGS) {
       ui_navigate(ui, "browser:settings");
     }
+
+    ui_apply_scale(ui);
 
     /* Poll tab states, URLs, titles */
     for (size_t i = 0; i < ui.tabs.size(); i++) {

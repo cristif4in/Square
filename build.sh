@@ -37,14 +37,7 @@ done
 wait
 
 echo "[3/10] CUI library (core + software renderer)"
-CUI_SRCS=""
-for f in $CUI/src/cui_*.c; do
-  b=$(basename $f)
-  case $b in
-    cui_font_data.c|cui_inflate.c) ;; # compiled separately below
-    *) CUI_SRCS="$CUI_SRCS $f" ;;
-  esac
-done
+CUI_SRCS=$(find $CUI/src -name "cui_*.c" ! -name "cui_font_data.c" ! -name "cui_inflate.c" | sort)
 CUI_SRCS="$CUI_SRCS $CUI/src/cui_font_data.c $CUI/src/cui_inflate.c $CUI/src/render/cui_render_sw.c"
 N=0
 for f in $CUI_SRCS; do

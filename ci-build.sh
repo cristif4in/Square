@@ -88,10 +88,13 @@ $CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-var
 echo "[7/9] CUI library (core + software renderer)"
 CUI=thirdparty/CUI
 CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
+
+# Collect CUI source files (excluding font_data and inflate which are compiled separately)
+CUI_CORE_FILES=$(find $CUI/src -name "cui_*.c" ! -name "cui_font_data.c" ! -name "cui_inflate.c" | sort)
 pids=""
-for f in $CUI/src/cui_*.c; do
-  b=$(basename $f .c)
-  case $b in cui_font_data|cui_inflate) ;; *) $CC -c $CUIFLAGS $f -o $OUT/cui_$b.o & ;; esac
+for f in $CUI_CORE_FILES; do
+  b=$(basename "$f" .c)
+  $CC -c $CUIFLAGS "$f" -o "$OUT/cui_$b.o" &
   pids="$pids $!"
 done
 for p in $pids; do wait $p || exit $?; done

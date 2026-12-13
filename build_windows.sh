@@ -39,9 +39,10 @@ done
 wait
 
 echo "[4/8] CUI library (core + software renderer)"
-for f in $CUI/src/cui_*.c; do
-  b=$(basename $f .c)
-  case $b in cui_font_data|cui_inflate) ;; *) $ZIG cc -target $T $CUIFLAGS -c $f -o $OUT/cui_$b.o & ;; esac
+CUI_CORE_FILES=$(find $CUI/src -name "cui_*.c" ! -name "cui_font_data.c" ! -name "cui_inflate.c" | sort)
+for f in $CUI_CORE_FILES; do
+  b=$(basename "$f" .c)
+  $ZIG cc -target $T $CUIFLAGS -c "$f" -o $OUT/cui_$b.o &
 done
 wait
 $ZIG cc -target $T $CUIFLAGS -c $CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
