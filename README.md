@@ -39,47 +39,19 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 
 ## Todo
 
-1. Multi-process/sandbox architecture — site isolation and crash recovery.
+1. Multi-process/sandbox architecture — per-site isolation and crash recovery.
 2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
 3. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
 
 
-## Usage
+When using, link against `libsquare.so` / `square.dll` (import lib `libsquare.a` included).
 
-### Browser (GUI)
-```
-square_browser [url] [--width N] [--height N]
-square_browser --headless [out.png] [--out page.png] [--full-page] [url]
-```
-Linux needs an X11 display; without one it falls back to headless mode
-(loads the page, renders, saves a PNG and exits). On Windows it opens a
-Win32 window with an address bar.
-
-### Engine harness
-```
-square_engine [url] [--out page.png] [--viewport 1440x900] [--full] [--log]
-```
-
-### From your own code (the DLL)
-```c
-#include <square.h>
-square_instance* inst = square_create();
-square_set_viewport(inst, 1440, 900);
-square_load_url(inst, "https://example.com/");
-square_wait_state(inst, SQ_STATE_READY, 45000);
-square_save_png(inst, "page.png", 1);
-square_destroy(inst);
-```
-Link against `libsquare.so` / `square.dll` (import lib `libsquare.a` included).
-
-## Building
-
+## Building (Linux/Windows)
 ### Linux
 ```
 ./build.sh          # needs: g++, libssl-dev, zlib1g-dev, libx11-dev
 ```
 Outputs to `build/`: `libsquare.so`, `square_engine`, `square_browser`.
-
 ### Windows
 **With MinGW-w64:** `build.bat mingw` (needs zlib dev + pthreads shim is
 bundled under `thirdparty/winshim`). MSVC: `build.bat msvc`.

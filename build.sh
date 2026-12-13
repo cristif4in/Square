@@ -6,21 +6,23 @@ OUT=${OUT:-build}
 QJS=thirdparty/quickjs
 WEBP=thirdparty/libwebp
 HARFBUZZ=thirdparty/harfbuzz
+CUI=thirdparty/CUI
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
-CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include"
+CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -I$CUI/include"
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
 QFLAGS="-I$QJS -D_GNU_SOURCE -DCONFIG_VERSION=\"$(cat $QJS/VERSION)\" -O2 -fPIC"
 WEBPFLAGS="-O2 -fPIC -I$WEBP -I$WEBP/src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare"
 LDFLAGS="-shared -lz -lssl -lcrypto -lpthread -ldl -lm"
 mkdir -p $OUT $OUT/webp
 
-echo "[1/9] QuickJS (C)"
+echo "[1/10] QuickJS (C)"
 for f in quickjs libregexp libunicode cutils dtoa; do
   $CC -c $QFLAGS $QJS/$f.c -o $OUT/qjs_$f.o &
 done
 wait
 
-echo "[2/9] libwebp (vendored decoder — dec/utils/dsp, encoder excluded)"
+echo "[2/10] libwebp (vendored decoder — dec/utils/dsp, encoder excluded)"
 WP_SRCS=""
 for f in $WEBP/src/dec/*.c $WEBP/src/utils/*.c $WEBP/src/dsp/*.c; do
   b=$(basename $f .c)
@@ -34,7 +36,24 @@ for f in $WP_SRCS; do
 done
 wait
 
-echo "[3/9] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
+echo "[3/10] CUI library (core + software renderer)"
+CUI_SRCS=""
+for f in $CUI/src/cui_*.c; do
+  b=$(basename $f)
+  case $b in
+    cui_font_data.c|cui_inflate.c) ;; # compiled separately below
+    *) CUI_SRCS="$CUI_SRCS $f" ;;
+  esac
+done
+CUI_SRCS="$CUI_SRCS $CUI/src/cui_font_data.c $CUI/src/cui_inflate.c $CUI/src/render/cui_render_sw.c"
+N=0
+for f in $CUI_SRCS; do
+  $CC -c $CFLAGS $f -o $OUT/cui_$(basename $f .c).o &
+  N=$((N+1)); if [ $((N % 16)) -eq 0 ]; then wait; fi
+done
+wait
+
+echo "[4/10] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
 PLUTO=$SVG/plutovg
 BROTLI=thirdparty/brotli
@@ -51,30 +70,32 @@ for f in $BROTLI/c/dec/bit_reader.c $BROTLI/c/dec/decode.c $BROTLI/c/dec/dec_sta
 done
 wait
 
-echo "[4/9] HarfBuzz (vendored, amalgamated shaping core)"
+echo "[5/10] HarfBuzz (vendored, amalgamated shaping core)"
 $CXX -c -std=c++17 -O2 -fPIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
-echo "[5/9] Embedded fonts"
+echo "[6/10] Embedded fonts"
 $CC -c -fPIC thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
-echo "[6/9] Engine modules (C++)"
+echo "[7/10] Engine modules (C++)"
 for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api; do
   $CXX -c $CXXFLAGS src/$f.cpp -o $OUT/$f.o &
 done
 wait
 
-echo "[7/9] libsquare.so"
+echo "[8/10] libsquare.so"
 $CXX -shared -o $OUT/libsquare.so \
   $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o \
   $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
   $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
   -lz -lssl -lcrypto -lpthread -ldl -lm
 
-echo "[8/9] square_engine (engine test harness)"
+echo "[9/10] square_engine (engine test harness)"
 $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
 
-echo "[9/9] square_browser (browser app)"
-$CXX -std=c++17 -O2 -Iinclude app/browser_main.cpp app/browser_x11.cpp -o $OUT/square_browser \
-  -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11
+echo "[10/10] square_browser (browser app with CUI)"
+$CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
+  $OUT/cui_*.o \
+  -o $OUT/square_browser \
+  -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 -lm
 
 echo "Done: $OUT/libsquare.so $OUT/square_engine $OUT/square_browser"
