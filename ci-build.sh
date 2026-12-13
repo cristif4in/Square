@@ -20,7 +20,7 @@ case "$(uname -s)" in
 esac
 PIC=""; [ "$WINDOWS" = "0" ] && PIC="-fPIC"
 
-echo "[1/8] QuickJS (C)"
+echo "[1/9] QuickJS (C)"
 pids=""
 for f in quickjs libregexp libunicode cutils dtoa; do
   $CC -c -O2 $PIC -I$QJS -D_GNU_SOURCE -DCONFIG_VERSION="\"$QVER\"" $QJS/$f.c -o $OUT/qjs_$f.o &
@@ -28,11 +28,11 @@ for f in quickjs libregexp libunicode cutils dtoa; do
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[2/8] Embedded fonts"
+echo "[2/9] Embedded fonts"
 $CC -c -O2 $PIC thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 if [ "$WINDOWS" = "1" ]; then
-  echo "[3/8] zlib (vendored)"
+  echo "[3/9] zlib (vendored)"
   pids=""
   for f in adler32 crc32 inflate inffast inftrees zutil deflate trees; do
     $CC -c -O2 $PIC -I$ZLIB $ZLIB/$f.c -o $OUT/z/$f.o &
@@ -40,10 +40,10 @@ if [ "$WINDOWS" = "1" ]; then
   done
   for p in $pids; do wait $p || exit $?; done
 else
-  echo "[3/8] zlib (system)"
+  echo "[3/9] zlib (system)"
 fi
 
-echo "[4/8] libwebp (vendored decoder)"
+echo "[4/9] libwebp (vendored decoder)"
 WP_SRCS=""
 for f in $WEBP/src/dec/*.c $WEBP/src/utils/*.c $WEBP/src/dsp/*.c; do
   b=$(basename $f .c)
@@ -59,7 +59,7 @@ for f in $WP_SRCS; do
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[5/8] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
+echo "[5/9] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)"
 SVG=thirdparty/svg
 PLUTO=$SVG/plutovg
 BROTLI=thirdparty/brotli
@@ -82,11 +82,25 @@ for f in $BROTLI/c/dec/bit_reader.c $BROTLI/c/dec/decode.c $BROTLI/c/dec/dec_sta
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[6/8] HarfBuzz (vendored shaping core)"
+echo "[6/9] HarfBuzz (vendored shaping core)"
 $CXX -c -std=c++17 -O2 $PIC -I$HARFBUZZ/src -Wno-unused-function -Wno-unused-variable -Wno-sign-compare $HARFBUZZ/src/harfbuzz.cc -o $OUT/harfbuzz.o
 
-echo "[7/8] Engine modules (C++)"
-CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include"
+echo "[7/9] CUI library (core + software renderer)"
+CUI=thirdparty/CUI
+CUIFLAGS="-std=c99 -O2 $PIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -I$CUI/include"
+pids=""
+for f in $CUI/src/cui_*.c; do
+  b=$(basename $f .c)
+  case $b in cui_font_data|cui_inflate) ;; *) $CC -c $CUIFLAGS $f -o $OUT/cui_$b.o & ;; esac
+  pids="$pids $!"
+done
+for p in $pids; do wait $p || exit $?; done
+$CC -c $CUIFLAGS $CUI/src/cui_font_data.c -o $OUT/cui_cui_font_data.o
+$CC -c $CUIFLAGS $CUI/src/cui_inflate.c -o $OUT/cui_cui_inflate.o
+$CC -c $CUIFLAGS $CUI/src/render/cui_render_sw.c -o $OUT/cui_cui_render_sw.o
+
+echo "[8/9] Engine modules (C++)"
+CXXFLAGS="-std=c++17 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-unused-but-set-variable -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$BROTLI/c/include -I$CUI/include"
 if [ "$WINDOWS" = "1" ]; then
   # engine includes <zlib.h> → use the vendored zlib headers
   CXXFLAGS="$CXXFLAGS -I$ZLIB"
@@ -98,10 +112,10 @@ for f in square_content square_css square_style square_layout_common square_layo
 done
 for p in $pids; do wait $p || exit $?; done
 
-echo "[8/8] Link"
+echo "[9/9] Link"
 if [ "$WINDOWS" = "1" ]; then
   $CXX -shared -o $OUT/square.dll \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $OUT/cui_*.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
@@ -110,12 +124,12 @@ if [ "$WINDOWS" = "1" ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude app/browser_main.cpp app/browser_win32.cpp \
-    -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread
+  $CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp \
+    -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread $OUT/cui_*.o
   echo "Done: $OUT/square.dll $OUT/square_browser.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
-    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o \
+    $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $OUT/cui_*.o \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_api.o \
     -lz -lssl -lcrypto -lpthread -ldl -lm
@@ -123,7 +137,7 @@ else
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude app/browser_main.cpp app/browser_x11.cpp \
-    -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11
+  $CXX -std=c++17 -O2 -Iinclude -I$CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
+    -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 $OUT/cui_*.o -lm
   echo "Done: $OUT/libsquare.so $OUT/square_browser"
 fi
