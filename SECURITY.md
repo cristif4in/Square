@@ -5,7 +5,7 @@
 |Version|Supported|
 |-|-|
 |1.a.0155|:white\_check\_mark:|
-|Versions older than 1.a.0133|:x:|
+|Versions older than the versions marked as supported|:x:|
 
 ## Reporting a Vulnerability
 

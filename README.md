@@ -43,6 +43,7 @@ If it would pass 9999/9998, the major goes up and the patch restarts: 1.a.9990 �
 2. Form completeness — FormData, constraint validation (ValidityState, reportValidity(), :invalid), file inputs, date/color input rendering.
 3. `<dialog>`, Popover API, Fullscreen API — `showModal()`, `popover` attribute and `requestFullscreen()` are all absent; modals, menus and tooltips on real pages increasingly use them instead of hand-rolled divs.
 
+We recommend reading SECURITY.md before a PR or when you discover a bug or UX issue.
 
 When using, link against `libsquare.so` / `square.dll` (import lib `libsquare.a` included).
 
