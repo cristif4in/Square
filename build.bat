@@ -38,12 +38,10 @@ for %%f in (%WEBP%\src\dec\*.c %WEBP%\src\utils\*.c %WEBP%\src\dsp\*.c) do (
   if errorlevel 1 gcc -c -O2 -I%WEBP% -I%WEBP%\src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare %%f -o %OUT%\webp_%%~nf.o
 )
 echo [3/6] CUI library (core + software renderer)
-set CUIFLAGS=-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
+set CUIFLAGS=-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -I%CUI%\include
 for %%f in (%CUI%\src\cui_*.c) do (
   set b=%%~nf
-  if not "!b!"=="cui_font_data" (
-    gcc -c %CUIFLAGS %%f -o %OUT%\cui_!b!.o
-  )
+  gcc -c %CUIFLAGS %%f -o %OUT%\cui_!b!.o
 )
 for %%f in (%CUI%\src\render\cui_render_sw.c) do (
   set b=%%~nf
@@ -61,7 +59,7 @@ for %%f in (%BROTLI%\c\dec\bit_reader.c %BROTLI%\c\dec\decode.c %BROTLI%\c\dec\d
 )
 g++ -c -std=c++17 -O2 -w -I%HARFBUZZ%\src %HARFBUZZ%\src\harfbuzz.cc -o %OUT%\harfbuzz.o
 echo [5/6] Engine modules (C++)
-set CXXFLAGS=-std=c++17 -O2 -Wall -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I%WEBP%\src -I%ZLIB% -I%BRAPI% -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
+set CXXFLAGS=-std=c++17 -O2 -Wall -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I%WEBP%\src -I%ZLIB% -I%BRAPI% -I%CUI%\include
 for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api) do (
   g++ -c %CXXFLAGS% src\%%f.cpp -o %OUT%\%%f.o
 )
@@ -86,12 +84,10 @@ for %%f in (%WEBP%\src\dec\*.c %WEBP%\src\utils\*.c %WEBP%\src\dsp\*.c) do (
   cl /c /O2 /I%WEBP% /I%WEBP%\src /Fo%OUT%\webp_%%~nf.obj %%f
 )
 echo [3/6] CUI library (core + software renderer)
-set CUIFLAGS=/O2 /W3 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996 /utf-8 /D_CRT_SECURE_NO_WARNINGS /Iinclude /Isrc /Ithirdparty /I%CUI%\include -DCUI_NO_DEFAULT_FONTS
+set CUIFLAGS=/O2 /W3 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996 /utf-8 /D_CRT_SECURE_NO_WARNINGS /Iinclude /Isrc /Ithirdparty /I%CUI%\include
 for %%f in (%CUI%\src\cui_*.c) do (
   set b=%%~nf
-  if not "!b!"=="cui_font_data" (
-    cl /c %CUIFLAGS% %%f /Fo%OUT%\cui_!b!.obj
-  )
+  cl /c %CUIFLAGS% %%f /Fo%OUT%\cui_!b!.obj
 )
 for %%f in (%CUI%\src\render\cui_render_sw.c) do (
   set b=%%~nf
@@ -109,7 +105,7 @@ for %%f in (%BROTLI%\c\dec\bit_reader.c %BROTLI%\c\dec\decode.c %BROTLI%\c\dec\d
 )
 cl /c /std:c++17 /O2 /w /utf-8 /I%HARFBUZZ%\src /Fo%OUT%\harfbuzz.obj %HARFBUZZ%\src\harfbuzz.cc
 echo [5/6] Engine modules (C++)
-set CXXFLAGS=/std:c++17 /O2 /W3 /DSQUARE_BUILD_DLL /Iinclude /Isrc /Ithirdparty /I%WEBP%\src /I%BRAPI% -I%CUI%\include -DCUI_NO_DEFAULT_FONTS
+set CXXFLAGS=/std:c++17 /O2 /W3 /DSQUARE_BUILD_DLL /Iinclude /Isrc /Ithirdparty /I%WEBP%\src /I%BRAPI% -I%CUI%\include
 for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api) do (
   cl /c %CXXFLAGS% src\%%f.cpp /Fo%OUT%\%%f.obj
 )

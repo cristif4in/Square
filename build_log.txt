@@ -1,0 +1,10 @@
+[1/9] QuickJS (C)
+[2/9] Embedded fonts
+[3/9] zlib (vendored)
+[4/9] libwebp (vendored decoder)
+[5/9] LunaSVG + PlutoVG + Brotli (vendored, compiled from source)
+[6/9] HarfBuzz (vendored shaping core)
+[7/9] CUI library (core + software renderer)
+[8/9] Engine modules (C++)
+[9/9] Link
+Done: build/square.dll build/square_browser.exe

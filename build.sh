@@ -9,7 +9,7 @@ HARFBUZZ=thirdparty/harfbuzz
 CUI=thirdparty/CUI
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
-CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CXXFLAGS="-std=c++17 -O2 -g -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Iinclude -Isrc -Ithirdparty -Ithirdparty/libwebp/src -Ithirdparty/brotli/c/include -Ithirdparty/CUI/include"
 CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
 QFLAGS="-I$QJS -D_GNU_SOURCE -DCONFIG_VERSION=\"$(cat $QJS/VERSION)\" -O2 -fPIC"
 WEBPFLAGS="-O2 -fPIC -I$WEBP -I$WEBP/src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare"
@@ -42,12 +42,11 @@ if [ ! -d thirdparty/CUI/src ]; then
   echo "       run: git submodule update --init thirdparty/CUI" >&2
   exit 1
 fi
-CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include -DCUI_NO_DEFAULT_FONTS"
+CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-missing-field-initializers -Wno-format -Wno-aggressive-loop-optimizations -Iinclude -Isrc -Ithirdparty -Ithirdparty/CUI/include"
 CUI_OBJS=""
 pids=""
 for f in thirdparty/CUI/src/cui_*.c thirdparty/CUI/src/render/cui_render_sw.c; do
   b=$(basename "$f" .c)
-  case $b in cui_font_data) continue;; esac
   [ -f "$f" ] || continue
   obj="$OUT/cui_$b.o"
   CUI_OBJS="$CUI_OBJS $obj"
