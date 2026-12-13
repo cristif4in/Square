@@ -259,21 +259,24 @@ static void ui_apply_scale(BrowserUI& ui) {
   if (s > 5.0) s = 5.0;
   if (std::fabs(s - ui.ui_scale) < 0.001) return;
   ui.ui_scale = s;
-  ui.cui.ui_scale = (float)s;
+  /* CUI must learn the new scale even when the window size did not change. */
+  cui_ui_set_scale(ui.cui, (float)s);
   ui.vw = ui.win_w;
-  ui.vh = std::max(50, ui.win_h - (int)kToolbarHeight);
+  ui.vh = std::max(50, ui.win_h - (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f));
   for (auto& t : ui.tabs) square_set_viewport(t.inst, ui.vw, ui.vh);
-  cui_ui_resize(ui.cui, ui.win_w, ui.win_h);
 }
 
 /* Render the engine page frame into the CUI buffer, below the toolbar.
    The caller must have already called cui_ui_render() which drew the
    toolbar into the top of the buffer. */
 static void render_engine_frame(BrowserUI& ui) {
-  if (ui.vw != ui.win_w || ui.vh != ui.win_h - (int)kToolbarHeight) {
-    ui.vw = ui.win_w;
-    ui.vh = std::max(50, ui.win_h - (int)kToolbarHeight);
-    square_set_viewport(ui.cur_inst(), ui.vw, ui.vh);
+  {
+    int tb = (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f);
+    if (ui.vw != ui.win_w || ui.vh != ui.win_h - tb) {
+      ui.vw = ui.win_w;
+      ui.vh = std::max(50, ui.win_h - tb);
+      square_set_viewport(ui.cur_inst(), ui.vw, ui.vh);
+    }
   }
   /* Recreate XImage to point at the current CUI buffer (full window size) */
   if (ui.img) XDestroyImage(ui.img);
@@ -282,7 +285,7 @@ static void render_engine_frame(BrowserUI& ui) {
                         ui.win_w, ui.win_h, 32, ui.win_w * 4);
   if (!ui.img) return;
   int stride = ui.win_w * 4;
-  uint8_t* dst = ui.cui.buffer + (size_t)(int)kToolbarHeight * stride;
+  uint8_t* dst = ui.cui.buffer + (size_t)(int)(kToolbarHeight * ui.cui.ui_scale + 0.5f) * stride;
   if (square_render_bgra(ui.cur_inst(), dst, stride, ui.vh)) {
     XPutImage(ui.dpy, ui.win, ui.gc, ui.img, 0, 0, 0, 0, ui.win_w, ui.win_h);
   }
@@ -366,7 +369,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         } else if (ui.cui.addr_focused || cui_ui_is_over_toolbar(ui.cui, 0, 0)) {
           int ck = x11_key_to_cui_key(sym, buf, n);
           if (ck != CUI_KEY_NONE) {
-            cui_ui_input_key(ui.cui, ck, true, mods);
+            cui_ui_input_cui_key(ui.cui, ck, true, mods);
           }
           if (n > 0 && buf[0] >= 32 && buf[0] < 127) {
             cui_ui_input_text(ui.cui, buf);
@@ -381,7 +384,20 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
           }
         }
       } else if (ev.type == KeyRelease) {
-        if (!ui.cui.addr_focused && !ui.tabs.empty()) {
+        if (ui.cui.addr_focused) {
+          char buf2[32];
+          KeySym sym2;
+          int n2 = XLookupString(&ev.xkey, buf2, sizeof(buf2), &sym2, nullptr);
+          int ck2 = x11_key_to_cui_key(sym2, buf2, n2);
+          bool shift2 = (ev.xkey.state & ShiftMask) != 0;
+          bool ctrl2 = (ev.xkey.state & ControlMask) != 0;
+          bool alt2 = (ev.xkey.state & Mod1Mask) != 0;
+          if (sym2 == XK_Shift_L || sym2 == XK_Shift_R) shift2 = false;
+          if (sym2 == XK_Control_L || sym2 == XK_Control_R) ctrl2 = false;
+          if (sym2 == XK_Alt_L || sym2 == XK_Alt_R) alt2 = false;
+          int mods2 = (shift2 ? 1 : 0) | (ctrl2 ? 2 : 0) | (alt2 ? 4 : 0);
+          cui_ui_input_cui_key(ui.cui, ck2, false, mods2);
+        } else if (!ui.tabs.empty()) {
           char buf2[32];
           KeySym sym2;
           int n2 = XLookupString(&ev.xkey, buf2, sizeof(buf2), &sym2, nullptr);
@@ -413,7 +429,8 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         }
       } else if (ev.type == ButtonPress) {
         float mx = (float)ev.xbutton.x, my = (float)ev.xbutton.y;
-        if (ev.xbutton.y < (int)kToolbarHeight) {
+        if (ev.xbutton.y < (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f)) {
+          ui.cui.addr_focused = true;
           cui_ui_input_mouse_button(ui.cui, 1, true);
         } else if (ev.xbutton.button == Button1 &&
                    square_scrollbar_hit(ui.cur_inst(), (int)mx)) {

@@ -11,6 +11,16 @@
 // X11 / Win32 virtual-key -> CUI key mapping (shared by both platforms)
 // ---------------------------------------------------------------------------
 
+static bool is_modifier_vk(int vk) {
+    switch (vk) {
+        case 16: case 17: case 18:                       /* Shift, Ctrl, Alt */
+        case 91: case 92:                                /* Win keys */
+        case 160: case 161: case 162:                    /* L/R Shift */
+        case 163: case 164: case 165: return true;       /* L/R Ctrl, L/R Alt */
+        default: return false;
+    }
+}
+
 static int cui_key_from_vk(int vk) {
     switch (vk) {
         case 8:   return CUI_KEY_BACKSPACE;
@@ -123,6 +133,15 @@ void cui_ui_resize(CUIBrowserUI& cui, int w, int h) {
 
     if (cui.ui) {
         cui_set_viewport(cui.ui, (float)w, (float)h, cui.ui_scale);
+    }
+}
+
+void cui_ui_set_scale(CUIBrowserUI& cui, float scale) {
+    if (!(scale >= 1.0f)) scale = 1.0f;
+    if (scale > 5.0f) scale = 5.0f;
+    cui.ui_scale = scale;
+    if (cui.ui && cui.buffer_w > 0 && cui.buffer_h > 0) {
+        cui_set_viewport(cui.ui, (float)cui.buffer_w, (float)cui.buffer_h, scale);
     }
 }
 
@@ -258,9 +277,16 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     aopts.width = CUI_FILL;
     int flags = cui_search_ex(cui.ui, "address", cui.address, sizeof(cui.address), &aopts);
 
-    // Track focus changes
+    // Track focus changes. Blur is not tracked here: clicking another toolbar
+    // button must keep the address bar as the typing target.
     if (flags & CUI_FOCUSED) cui.addr_focused = true;
-    if (flags & CUI_BLURRED) cui.addr_focused = false;
+
+    // Keep the keyboard on the address field while the app says it is focused,
+    // so typing works right after hovering or clicking anywhere in the toolbar.
+    if (cui.addr_focused) {
+        cui_id addr_id = cui_make_id(cui.ui, "address");
+        if (cui_focused_id(cui.ui) != addr_id) cui_focus_id(cui.ui, addr_id);
+    }
 
     // Enter submitted → navigate
     if (flags & CUI_SUBMITTED) {
@@ -315,15 +341,33 @@ void cui_ui_input_mouse_button(CUIBrowserUI& cui, int button, bool down) {
 void cui_ui_input_scroll(CUIBrowserUI& cui, float dx, float dy) {
     if (cui.ui) cui_input_scroll(cui.ui, dx, dy);
 }
-void cui_ui_input_key(CUIBrowserUI& cui, int key, bool down, int mods) {
+void cui_ui_input_cui_key(CUIBrowserUI& cui, int key, bool down, int mods) {
     if (!cui.ui) return;
-    int ck = cui_key_from_vk(key);
-    if (ck == CUI_KEY_NONE) return;
     int cm = 0;
     if (mods & 1) cm |= CUI_MOD_SHIFT;
     if (mods & 2) cm |= CUI_MOD_CTRL;
     if (mods & 4) cm |= CUI_MOD_ALT;
-    cui_input_key(cui.ui, (cui_key)ck, down, cm);
+    if (key <= CUI_KEY_NONE || key >= CUI_KEY_COUNT) {
+        /* A modifier on its own: report the changed modifier state, so that
+           Ctrl+A after a Ctrl release is not read as Ctrl still held. */
+        cui_input_key(cui.ui, CUI_KEY_NONE, down, cm);
+        return;
+    }
+    cui_input_key(cui.ui, (cui_key)key, down, cm);
+}
+
+void cui_ui_input_key(CUIBrowserUI& cui, int key, bool down, int mods) {
+    if (!cui.ui) return;
+    int ck = cui_key_from_vk(key);
+    if (ck == CUI_KEY_NONE) {
+        if (is_modifier_vk(key)) cui_ui_input_cui_key(cui, CUI_KEY_NONE, down, mods);
+        return;
+    }
+    cui_ui_input_cui_key(cui, ck, down, mods);
+}
+
+void cui_ui_blur(CUIBrowserUI& cui) {
+    if (cui.ui) cui_focus_id(cui.ui, 0);
 }
 void cui_ui_input_text(CUIBrowserUI& cui, const char* utf8) {
     if (cui.ui && utf8) cui_input_text(cui.ui, utf8);

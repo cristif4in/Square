@@ -1152,13 +1152,11 @@ SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
     }
   }
   if (effective != g_hover_node) {
-    {
-      std::lock_guard<std::mutex> dlk(inst->dirty_mtx);
-      if (g_hover_node) inst->dirty_nodes.push_back(g_hover_node);
-      if (effective) inst->dirty_nodes.push_back(effective);
-    }
+    /* Restyle the whole page. The old single-element path could repaint an
+     * element with styles that did not match the rest of the page, which
+     * showed as random blue, white or gray blocks under the pointer. */
     g_hover_node = effective;
-    inst->dirty = true; /* recompute styles for :hover (incremental) */
+    inst->dirty = true;
   }
 }
 

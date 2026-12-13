@@ -69,6 +69,7 @@ int g_dib_w = 0, g_dib_h = 0;
 int g_vw = 0, g_vh = 0;
 int g_scroll_y = 0;
 double g_ui_scale = 1.0;
+bool g_pointer_in_page = false;
 CUIBrowserUI g_cui;
 std::string g_startup_url;
 } // namespace
@@ -249,6 +250,9 @@ static bool ctrl_down() { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
 static bool shift_down() { return (GetKeyState(VK_SHIFT) & 0x8000) != 0; }
 static bool alt_down() { return (GetKeyState(VK_MENU) & 0x8000) != 0; }
 
+/* Height of the CUI toolbar in window pixels at the current interface scale. */
+static int toolbar_px() { return (int)(kToolbarHeight * g_ui_scale + 0.5); }
+
 static bool ui_copy_to_clipboard(HWND hwnd, const std::string& utf8) {
   if (!OpenClipboard(hwnd)) return false;
   EmptyClipboard();
@@ -320,14 +324,15 @@ static void ui_apply_scale(HWND hwnd) {
   if (s > 5.0) s = 5.0;
   if (std::fabs(s - g_ui_scale) < 0.001) return;
   g_ui_scale = s;
-  g_cui.ui_scale = (float)s;
+  /* CUI must learn the new scale even when the window size did not change,
+     otherwise its viewport keeps the old scale and nothing looks scaled. */
+  cui_ui_set_scale(g_cui, (float)s);
   ui_apply_font();
   RECT rc;
   GetClientRect(hwnd, &rc);
   g_vw = rc.right;
-  g_vh = std::max(50, (int)rc.bottom - (int)kToolbarHeight);
+  g_vh = std::max(50, (int)rc.bottom - toolbar_px());
   for (auto& t : g_tabs()) square_set_viewport(t.inst, g_vw, g_vh);
-  cui_ui_resize(g_cui, rc.right, rc.bottom);
   InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -415,7 +420,7 @@ static void render_frame() {
   /* Render engine page into buffer below toolbar */
   if (g_vw > 0 && g_vh > 0 && g_cur_inst()) {
     int stride = g_cui.buffer_w * 4;
-    uint8_t* dst = g_cui.buffer + (size_t)(int)kToolbarHeight * stride;
+    uint8_t* dst = g_cui.buffer + (size_t)toolbar_px() * stride;
     square_render_bgra(g_cur_inst(), dst, stride, g_vh);
   }
 }
@@ -433,14 +438,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       GetClientRect(hwnd, &rc);
       cui_ui_resize(g_cui, rc.right, rc.bottom);
       g_vw = rc.right;
-      g_vh = std::max(50, (int)rc.bottom - (int)kToolbarHeight);
+      g_vh = std::max(50, (int)rc.bottom - toolbar_px());
+      ui_apply_scale(hwnd);
       ui_navigate(g_startup_url);
       return 0;
     }
     case WM_SIZE: {
       int w = LOWORD(lp), h = HIWORD(lp);
       g_vw = w;
-      g_vh = std::max(50, h - (int)kToolbarHeight);
+      g_vh = std::max(50, h - toolbar_px());
       for (auto& t : g_tabs()) square_set_viewport(t.inst, g_vw, g_vh);
       cui_ui_resize(g_cui, w, h);
       ui_ensure_dib(w, h);
@@ -474,7 +480,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
       ScreenToClient(hwnd, &pt);
       int delta = (int)GET_WHEEL_DELTA_WPARAM(wp);
-      if (pt.y < (int)kToolbarHeight) {
+      if (pt.y < toolbar_px()) {
         if (!g_tabs().empty()) {
           size_t n = g_tabs().size();
           size_t next = delta > 0 ? (g_active() + n - 1) % n : (g_active() + 1) % n;
@@ -482,7 +488,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
       }
-      if (pt.y < (int)kToolbarHeight) return 0;
       int pw = 0, ph = 0;
       square_get_page_size(g_cur_inst(), &pw, &ph);
       int scroll_max = ph - g_vh;
@@ -497,23 +502,49 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
       if (cui_ui_is_over_toolbar(g_cui, x, y)) {
+        /* Leaving the page: drop its hover style so no element stays lit. */
+        if (g_pointer_in_page && g_cur_inst()) {
+          g_pointer_in_page = false;
+          square_send_mouse_leave(g_cur_inst());
+        }
         cui_ui_input_mouse_move(g_cui, x, y);
-      } else if (y >= (int)kToolbarHeight) {
-        square_send_mouse_move(g_cur_inst(), x, y - (float)kToolbarHeight);
+      } else if (y >= (float)toolbar_px()) {
+        g_pointer_in_page = true;
+        square_send_mouse_move(g_cur_inst(), x, y - (float)toolbar_px());
       }
+      /* Ask for WM_MOUSELEAVE so the page hover clears when the pointer leaves. */
+      TRACKMOUSEEVENT tme;
+      memset(&tme, 0, sizeof tme);
+      tme.cbSize = sizeof tme;
+      tme.dwFlags = TME_LEAVE;
+      tme.hwndTrack = hwnd;
+      TrackMouseEvent(&tme);
+      return 0;
+    }
+    case WM_MOUSELEAVE: {
+      if (g_pointer_in_page && g_cur_inst()) {
+        g_pointer_in_page = false;
+        square_send_mouse_leave(g_cur_inst());
+      }
+      cui_ui_input_mouse_leave(g_cui);
       return 0;
     }
     case WM_LBUTTONDOWN: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
-      if (y >= (int)kToolbarHeight && square_scrollbar_hit(g_cur_inst(), (int)x)) {
-        SetFocus(hwnd);
-        SetCapture(hwnd);
-        square_scrollbar_drag(g_cur_inst(), (int)(y - (float)kToolbarHeight));
-        return 0;
-      }
-      if (y >= (int)kToolbarHeight) {
-        square_send_mouse_down(g_cur_inst(), x, y - (float)kToolbarHeight, 0);
+      if (y >= (float)toolbar_px()) {
+        /* The page takes the keyboard away from the address bar. */
+        g_cui.addr_focused = false;
+        cui_ui_blur(g_cui);
+        if (square_scrollbar_hit(g_cur_inst(), (int)x)) {
+          SetFocus(hwnd);
+          SetCapture(hwnd);
+          square_scrollbar_drag(g_cur_inst(), (int)(y - (float)toolbar_px()));
+          return 0;
+        }
+        square_send_mouse_down(g_cur_inst(), x, y - (float)toolbar_px(), 0);
       } else {
+        /* A click anywhere in the toolbar makes the address bar the typing target. */
+        g_cui.addr_focused = true;
         cui_ui_input_mouse_button(g_cui, 1, true);
       }
       break;
@@ -522,9 +553,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
       if (cui_ui_is_over_toolbar(g_cui, x, y)) {
         cui_ui_input_mouse_button(g_cui, 1, false);
-      } else if (y >= (int)kToolbarHeight) {
+      } else if (y >= (float)toolbar_px()) {
         SetFocus(hwnd);
-        square_send_click(g_cur_inst(), x, y - (float)kToolbarHeight, 0);
+        square_send_click(g_cur_inst(), x, y - (float)toolbar_px(), 0);
       }
       return 0;
     }
@@ -559,6 +590,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_cui.addr_focused = true;
         return 0;
       }
+      if (wp == VK_ESCAPE && g_cui.addr_focused) {
+        g_cui.addr_focused = false;
+        cui_ui_blur(g_cui);
+        return 0;
+      }
       if (ctrl && wp == 'V' && !g_cui.addr_focused) {
         g_cui.addr_focused = true;
         /* paste handled by CUI input text */
@@ -575,33 +611,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
 
-      /* Address bar focused: send to CUI */
-      int ck = 0;
-      switch (wp) {
-        case VK_RETURN: ck = CUI_KEY_ENTER; break;
-        case VK_BACK: ck = CUI_KEY_BACKSPACE; break;
-        case VK_DELETE: ck = CUI_KEY_DELETE; break;
-        case VK_LEFT: ck = CUI_KEY_LEFT; break;
-        case VK_RIGHT: ck = CUI_KEY_RIGHT; break;
-        case VK_HOME: ck = CUI_KEY_HOME; break;
-        case VK_END: ck = CUI_KEY_END; break;
-        case VK_PRIOR: ck = CUI_KEY_PAGE_UP; break;
-        case VK_NEXT: ck = CUI_KEY_PAGE_DOWN; break;
-        case VK_ESCAPE: ck = CUI_KEY_ESCAPE; break;
-        case VK_TAB: ck = CUI_KEY_TAB; break;
-        default:
-          if (wp >= 'A' && wp <= 'Z') ck = CUI_KEY_A + (wp - 'A');
-          else if (wp >= '0' && wp <= '9') ck = CUI_KEY_0 + (wp - '0');
-      }
-      int cm = (shift ? CUI_MOD_SHIFT : 0) | (ctrl ? CUI_MOD_CTRL : 0) | (alt ? CUI_MOD_ALT : 0);
-      if (ck != 0) {
-        cui_ui_input_key(g_cui, ck, true, cm);
-      }
+      /* Address bar focused: send the virtual key to CUI (it maps VK -> CUI key). */
+      cui_ui_input_key(g_cui, (int)wp, true, (shift ? 1 : 0) | (ctrl ? 2 : 0) | (alt ? 4 : 0));
       return 0;
     }
     case WM_KEYUP: {
-      if (!g_cui.addr_focused && g_cur_inst()) {
-        int mods = (shift_down() ? 1 : 0) | (ctrl_down() ? 2 : 0) | (alt_down() ? 4 : 0);
+      /* A released modifier must clear the modifier state CUI holds, or a
+         later Ctrl+A is read as Ctrl still down. */
+      bool ctrl = ctrl_down(), shift = shift_down(), alt = alt_down();
+      if (wp == VK_CONTROL) ctrl = false;
+      if (wp == VK_SHIFT) shift = false;
+      if (wp == VK_MENU) alt = false;
+      int mods = (shift ? 1 : 0) | (ctrl ? 2 : 0) | (alt ? 4 : 0);
+      if (g_cui.addr_focused) {
+        cui_ui_input_key(g_cui, (int)wp, false, mods);
+      } else if (g_cur_inst()) {
         square_send_key(g_cur_inst(), (int)wp, 0, mods);
       }
       break;

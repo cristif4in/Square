@@ -62,6 +62,9 @@ struct CUIBrowserUI {
 void cui_ui_init(CUIBrowserUI& cui);
 void cui_ui_shutdown(CUIBrowserUI& cui);
 void cui_ui_resize(CUIBrowserUI& cui, int w, int h);
+// Change the interface scale (1.0 = 100%). Updates CUI's viewport at once, so
+// the change shows without a window resize.
+void cui_ui_set_scale(CUIBrowserUI& cui, float scale);
 
 // Call once per frame before building UI. Returns delta time in seconds.
 float cui_ui_begin_frame(CUIBrowserUI& cui);
@@ -87,7 +90,12 @@ void cui_ui_render(CUIBrowserUI& cui);
 void cui_ui_input_mouse_move(CUIBrowserUI& cui, float x_px, float y_px);
 void cui_ui_input_mouse_button(CUIBrowserUI& cui, int button, bool down);
 void cui_ui_input_scroll(CUIBrowserUI& cui, float dx, float dy);
+// key is a platform virtual-key code (Win32 VK_*, X11 vk); it is mapped here.
 void cui_ui_input_key(CUIBrowserUI& cui, int key, bool down, int mods);
+// key is already a CUI_KEY_* value (X11 key symbols are mapped by the caller).
+void cui_ui_input_cui_key(CUIBrowserUI& cui, int key, bool down, int mods);
+// Take the keyboard away from the address field (e.g. a click on the page).
+void cui_ui_blur(CUIBrowserUI& cui);
 void cui_ui_input_text(CUIBrowserUI& cui, const char* utf8);
 void cui_ui_input_focus(CUIBrowserUI& cui, bool focused);
 void cui_ui_input_mouse_leave(CUIBrowserUI& cui);
