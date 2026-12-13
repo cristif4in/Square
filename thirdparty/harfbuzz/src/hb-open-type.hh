@@ -1253,8 +1253,8 @@ struct VarSizedBinSearchArrayOf
 template <typename COUNT>
 struct CFFIndex
 {
-  unsigned int offset_array_size () const
-  { return offSize * (count + 1); }
+  size_t offset_array_size () const
+  { return static_cast<size_t> (offSize) * (static_cast<size_t> (count) + 1); }
 
   template <typename Iterable,
 	    hb_requires (hb_is_iterable (Iterable))>

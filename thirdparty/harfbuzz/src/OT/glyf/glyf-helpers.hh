@@ -98,8 +98,8 @@ _add_loca_and_head (hb_subset_context_t *c,
 
   if (unlikely (!loca_prime_data)) return false;
 
-  DEBUG_MSG (SUBSET, nullptr, "loca entry_size %u num_offsets %u size %u",
-	     entry_size, num_offsets, entry_size * num_offsets);
+  DEBUG_MSG (SUBSET, nullptr, "loca entry_size %u num_offsets %u size %zu",
+	     entry_size, num_offsets, static_cast<size_t> (entry_size) * num_offsets);
 
   if (use_short_loca)
     _write_loca (padded_offsets, c->plan->new_to_old_gid_list, true, (HBUINT16 *) loca_prime_data, num_offsets);
@@ -107,7 +107,7 @@ _add_loca_and_head (hb_subset_context_t *c,
     _write_loca (padded_offsets, c->plan->new_to_old_gid_list, false, (HBUINT32 *) loca_prime_data, num_offsets);
 
   hb_blob_t *loca_blob = hb_blob_create (loca_prime_data,
-					 entry_size * num_offsets,
+					 static_cast<size_t> (entry_size) * num_offsets,
 					 HB_MEMORY_MODE_WRITABLE,
 					 loca_prime_data,
 					 hb_free);
