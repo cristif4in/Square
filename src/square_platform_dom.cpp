@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdarg>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <deque>
 #include <unordered_set>
@@ -497,6 +498,8 @@ static JSValue timer_set(JSContext* ctx, int argc, JSValueConst* argv, bool is_i
   double delay = 0;
   if (argc > 1) JS_ToFloat64(ctx, &delay, argv[1]);
   std::lock_guard<std::mutex> lk(inst->js_mtx);
+  /* a script loop can otherwise queue timers without limit */
+  if (inst->timers.size() >= 2048) return JS_NewInt32(ctx, 0);
   Timer t;
   t.id = inst->next_timer_id++;
   t.when = now_ms() + std::max(0.0, delay);
@@ -554,11 +557,18 @@ JSValue js_cancel_animation_frame(JSContext* ctx, JSValueConst, int argc, JSValu
   return JS_UNDEFINED;
 }
 
+/* Storage is split per site: the map key carries the document origin, so one
+ * site can never read a key that another site stored in the same tab. */
+static std::string ls_scoped_key(Instance* inst, const char* k) {
+  return url_origin(inst->final_url) + "\x01" + k;
+}
+
 JSValue js_local_storage_get(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* k = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (!k) return JS_NULL;
-  auto it = inst->local_storage.find(k);
+  std::string key = ls_scoped_key(inst, k);
+  auto it = inst->local_storage.find(key);
   JSValue r = it != inst->local_storage.end() ? JS_NewStringLen(ctx, it->second.c_str(), it->second.size()) : JS_NULL;
   JS_FreeCString(ctx, k);
   return r;
@@ -568,10 +578,14 @@ JSValue js_local_storage_set(JSContext* ctx, JSValueConst, int argc, JSValueCons
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* k = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   const char* v = argc > 1 ? JS_ToCString(ctx, argv[1]) : "";
-  if (k) {
-    inst->local_storage[k] = v ? v : "";
-    JS_FreeCString(ctx, k);
+  /* size caps: storage lives in memory for the whole session */
+  bool ok = k && strlen(k) <= 256 && (!v || strlen(v) <= 1000000);
+  if (ok) {
+    std::string key = ls_scoped_key(inst, k);
+    if (inst->local_storage.size() >= 4096 && !inst->local_storage.count(key)) ok = false;
+    else inst->local_storage[key] = v ? v : "";
   }
+  if (k) JS_FreeCString(ctx, k);
   if (v) JS_FreeCString(ctx, v);
   return JS_UNDEFINED;
 }
@@ -580,7 +594,7 @@ JSValue js_local_storage_remove(JSContext* ctx, JSValueConst, int argc, JSValueC
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* k = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (k) {
-    inst->local_storage.erase(k);
+    inst->local_storage.erase(ls_scoped_key(inst, k));
     JS_FreeCString(ctx, k);
   }
   return JS_UNDEFINED;

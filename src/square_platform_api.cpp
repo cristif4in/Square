@@ -13,6 +13,159 @@
 
 namespace sqrl {
 
+std::string url_origin(const std::string& url) {
+  std::string sch, host, port, pq;
+  if (!url_split(url, &sch, &host, &port, &pq)) return std::string();
+  for (auto& c : sch) c = (char)tolower((unsigned char)c);
+  for (auto& c : host) c = (char)tolower((unsigned char)c);
+  if (sch == "file") return "file://";
+  if (sch != "http" && sch != "https") return std::string();
+  int p = 0;
+  for (char c : port)
+    if (c >= '0' && c <= '9') p = p * 10 + (c - '0');
+  if (p == 0) p = sch == "https" ? 443 : 80;
+  if ((sch == "http" && p == 80) || (sch == "https" && p == 443))
+    return sch + "://" + host;
+  return sch + "://" + host + ":" + std::to_string(p);
+}
+
+/* inet_aton-style numeric IPv4: 1 to 4 parts, each decimal, octal (0...) or
+ * hex (0x...). Browsers/OS resolvers accept "2130706433", "0x7f000001" and
+ * "127.1", so a plain string-prefix check can be walked around. */
+static bool parse_ipv4_numeric(const std::string& h, uint32_t* out) {
+  uint32_t parts[4] = {0, 0, 0, 0};
+  int n = 0;
+  size_t p = 0;
+  while (p < h.size()) {
+    if (n >= 4) return false;
+    int base = 10;
+    if (p + 1 < h.size() && h[p] == '0' && (h[p + 1] == 'x' || h[p + 1] == 'X')) {
+      base = 16;
+      p += 2;
+    } else if (h[p] == '0') {
+      base = 8;
+    }
+    uint64_t v = 0;
+    size_t digits = 0;
+    while (p < h.size() && h[p] != '.') {
+      char c = h[p];
+      int d = (c >= '0' && c <= '9') ? c - '0'
+              : (base == 16 && c >= 'a' && c <= 'f') ? c - 'a' + 10
+              : (base == 16 && c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+      if (d < 0 || d >= base) return false;
+      v = v * (uint64_t)base + (uint64_t)d;
+      if (v > 0xffffffffull) return false;
+      p++;
+      digits++;
+    }
+    if (digits == 0) return false;
+    parts[n++] = (uint32_t)v;
+    if (p < h.size()) {
+      p++; /* dot */
+      if (p >= h.size()) return false;
+    }
+  }
+  if (n == 1) {
+    *out = parts[0];
+  } else if (n == 2) {
+    if (parts[1] > 0xffffff) return false;
+    *out = (parts[0] << 24) | parts[1];
+  } else if (n == 3) {
+    if (parts[1] > 0xff || parts[2] > 0xffff) return false;
+    *out = (parts[0] << 24) | (parts[1] << 16) | parts[2];
+  } else {
+    for (int i = 1; i < 4; i++)
+      if (parts[i] > 0xff) return false;
+    *out = (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+  }
+  return true;
+}
+
+bool url_is_private_host(const std::string& host_in) {
+  std::string h = host_in;
+  for (auto& c : h) c = (char)tolower((unsigned char)c);
+  while (!h.empty() && h.back() == '.') h.pop_back(); /* "localhost." is loopback */
+  if (h.size() > 2 && h.front() == '[' && h.back() == ']') h = h.substr(1, h.size() - 2);
+  if (h.empty()) return true;
+  if (h == "localhost" || h == "localhost.localdomain" ||
+      (h.size() > 10 && h.compare(h.size() - 10, 10, ".localhost") == 0))
+    return true;
+  if (h.find(':') != std::string::npos) {
+    /* IPv6 literal */
+    if (h == "::" || h == "::1") return true;
+    if (h.rfind("::ffff:", 0) == 0) {
+      std::string tail = h.substr(7);
+      uint32_t v4 = 0;
+      bool ok = parse_ipv4_numeric(tail, &v4);
+      if (!ok) {
+        /* ::ffff:7f00:1 form: two hex groups make the IPv4 address */
+        size_t c = tail.rfind(':');
+        if (c != std::string::npos && c > 0) {
+          std::string a = tail.substr(0, c), b2 = tail.substr(c + 1);
+          bool hexok = !a.empty() && !b2.empty() && a.size() <= 4 && b2.size() <= 4;
+          uint32_t hi = 0, lo = 0;
+          for (char c2 : a) {
+            int d = (c2 >= '0' && c2 <= '9') ? c2 - '0'
+                    : (c2 >= 'a' && c2 <= 'f') ? c2 - 'a' + 10
+                    : (c2 >= 'A' && c2 <= 'F') ? c2 - 'A' + 10 : -1;
+            if (d < 0) { hexok = false; break; }
+            hi = hi * 16 + (uint32_t)d;
+          }
+          for (char c2 : b2) {
+            int d = (c2 >= '0' && c2 <= '9') ? c2 - '0'
+                    : (c2 >= 'a' && c2 <= 'f') ? c2 - 'a' + 10
+                    : (c2 >= 'A' && c2 <= 'F') ? c2 - 'A' + 10 : -1;
+            if (d < 0) { hexok = false; break; }
+            lo = lo * 16 + (uint32_t)d;
+          }
+          if (hexok) {
+            v4 = (hi << 16) | lo;
+            ok = true;
+          }
+        }
+      }
+      if (ok) {
+        unsigned b0 = (v4 >> 24) & 0xff, b1 = (v4 >> 16) & 0xff;
+        if (b0 == 0 || b0 == 10 || b0 == 127 || b0 == 192 && b1 == 168 || b0 == 169 && b1 == 254 ||
+            b0 == 172 && b1 >= 16 && b1 <= 31)
+          return true;
+      }
+      return false;
+    }
+    /* fc00::/7 unique local, fe80::/10 link local, fec0::/10 site local */
+    if (h.rfind("fc", 0) == 0 || h.rfind("fd", 0) == 0) return true;
+    if (h.rfind("fe8", 0) == 0 || h.rfind("fe9", 0) == 0 || h.rfind("fea", 0) == 0 ||
+        h.rfind("feb", 0) == 0 || h.rfind("fec", 0) == 0 || h.rfind("fed", 0) == 0 ||
+        h.rfind("fee", 0) == 0 || h.rfind("fef", 0) == 0)
+      return true;
+    return false;
+  }
+  /* suspicious dotted names (for example 127.0.0.1.nip.io): keep the cheap
+   * prefix checks even though a real IP is caught below */
+  if (h.rfind("127.", 0) == 0 || h.rfind("10.", 0) == 0 || h.rfind("192.168.", 0) == 0 ||
+      h.rfind("169.254.", 0) == 0)
+    return true;
+  if (h.rfind("172.", 0) == 0) {
+    size_t dot = h.find('.', 4);
+    int second = 0;
+    for (size_t i = 4; i < dot; i++)
+      if (h[i] >= '0' && h[i] <= '9') second = second * 10 + (h[i] - '0');
+    if (second >= 16 && second <= 31) return true;
+  }
+  if (h.size() > 6 && h.compare(h.size() - 6, 6, ".local") == 0) return true;
+  uint32_t v4 = 0;
+  if (parse_ipv4_numeric(h, &v4)) {
+    unsigned b0 = (v4 >> 24) & 0xff, b1 = (v4 >> 16) & 0xff;
+    if (b0 == 0 || b0 == 10 || b0 == 127) return true;
+    if (b0 == 169 && b1 == 254) return true;
+    if (b0 == 192 && b1 == 168) return true;
+    if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
+    if (b0 == 100 && b1 >= 64 && b1 <= 127) return true; /* CGNAT */
+    return false;
+  }
+  return false;
+}
+
 void set_state_public(Instance* inst, int st, float progress, const char* info) {
   inst->state = st;
   if (inst->state_fn) inst->state_fn(inst->state_ud, st, progress, info ? info : "");
@@ -284,10 +437,11 @@ JSValue js_rect_of(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
 JSValue js_cookie_get(JSContext* ctx, JSValueConst, int, JSValueConst*) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (!inst) return JS_NewString(ctx, "");
-  /* host of the document (cookie jar matches by host) */
+  /* host of the document (cookie jar matches by host); HttpOnly cookies are
+   * not visible to scripts, Secure cookies are shown on https pages only */
   std::string sch, host, port, path;
   url_split(inst->final_url, &sch, &host, &port, &path);
-  std::string v = inst->jar.get(host);
+  std::string v = inst->jar.get(host, sch == "https", true);
   return JS_NewStringLen(ctx, v.c_str(), v.size());
 }
 
@@ -298,7 +452,7 @@ JSValue js_cookie_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
   if (v && *v) {
     std::string sch, host, port, path;
     url_split(inst->final_url, &sch, &host, &port, &path);
-    inst->jar.store(host, v);
+    inst->jar.store(host, v, true);
   }
   if (v) JS_FreeCString(ctx, v);
   return JS_UNDEFINED;
@@ -309,11 +463,24 @@ JSValue js_navigate_to(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   const char* u = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (inst && u && *u) {
     std::string target = url_resolve(inst->final_url, u);
-    JSValue st = JS_Eval(ctx, "new Error().stack", 17, "<navstack>", JS_EVAL_TYPE_GLOBAL);
-    const char* stk = JS_IsException(st) ? "(?)" : JS_ToCString(ctx, st);
-    engine_log(1, "[js] navigation to: %s\nstack: %s", target.c_str(), stk ? stk : "?");
-    if (!JS_IsException(st)) JS_FreeCString(ctx, stk);
-    JS_FreeValue(ctx, st);
+    /* javascript:/data: are not page loads; refuse them as document targets */
+    std::string low = target.substr(0, 11);
+    for (auto& c : low) c = (char)tolower((unsigned char)c);
+    bool bad = low.rfind("javascript:", 0) == 0 || low.rfind("data:", 0) == 0;
+    for (unsigned char ch : target)
+      if (ch < 0x20 || ch == 0x7f) bad = true;
+    if (bad) {
+      JS_FreeCString(ctx, u);
+      return JS_UNDEFINED;
+    }
+    /* a stack trace per navigation is expensive: only when debugging */
+    if (getenv("SQRL_DBG_NAV")) {
+      JSValue st = JS_Eval(ctx, "new Error().stack", 17, "<navstack>", JS_EVAL_TYPE_GLOBAL);
+      const char* stk = JS_IsException(st) ? "(?)" : JS_ToCString(ctx, st);
+      engine_log(1, "[js] navigation to: %s\nstack: %s", target.c_str(), stk ? stk : "?");
+      if (!JS_IsException(st)) JS_FreeCString(ctx, stk);
+      JS_FreeValue(ctx, st);
+    }
     std::lock_guard<std::mutex> nlk(inst->nav_mtx);
     inst->nav_request = target;
     inst->nav_pending = true;
@@ -335,6 +502,16 @@ JSValue js_history_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   }
   std::string resolved = url_resolve(inst->final_url, u);
   JS_FreeCString(ctx, u);
+  /* A page may only rewrite its URL inside its own origin. Letting it claim
+   * another origin (or browser:/file:) would spoof the address bar and, since
+   * fetch and localStorage derive the page origin from final_url, let the page
+   * read that origin's data. */
+  std::string cur_origin = url_origin(inst->final_url);
+  std::string new_origin = url_origin(resolved);
+  if (new_origin != cur_origin || resolved.rfind("javascript:", 0) == 0) {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    return JS_NewStringLen(ctx, inst->final_url.c_str(), inst->final_url.size());
+  }
   { std::lock_guard<std::mutex> lk(inst->mtx); inst->final_url = resolved; }
   if (inst->doc) inst->doc->base_url = resolved;
   return JS_NewStringLen(ctx, resolved.c_str(), resolved.size());
@@ -354,27 +531,121 @@ JSValue make_console(Instance* inst) {
   return con;
 }
 
+/* finish a fetch that never reaches the network: resolves the promise with
+ * an error. Unlike fetch_sync these calls are refused before any socket is
+ * opened (file access, private addresses, bad schemes). */
+static JSValue fetch_reject_early(JSContext* ctx, Instance* inst, JSValueConst cb,
+                                  const std::string& err) {
+  PendingFetch* task = new PendingFetch();
+  task->callback = JS_DupValue(ctx, cb);
+  task->status = 0;
+  task->err = err;
+  task->done = true;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    inst->fetches.push_back(task);
+  }
+  return JS_UNDEFINED;
+}
+
 JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* urlc = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (!urlc) return JS_ThrowTypeError(ctx, "fetch(url)");
   std::string url = urlc;
   JS_FreeCString(ctx, urlc);
+  JSValueConst cb = argc > 1 ? argv[1] : JS_UNDEFINED;
+  std::string doc_url;
+  {
+    /* the page thread rewrites final_url under this lock on navigation */
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    doc_url = inst->final_url;
+  }
   if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0 &&
       url.rfind("file:", 0) != 0 && url.rfind("data:", 0) != 0)
-    url = url_resolve(inst->final_url, url);
+    url = url_resolve(doc_url, url);
+
+  /* control characters would be written into the request headers verbatim
+   * (CR/LF = header injection), so refuse them outright */
+  for (unsigned char ch : url)
+    if (ch < 0x20 || ch == 0x7f)
+      return fetch_reject_early(ctx, inst, cb, "invalid URL");
+
+  std::string tsch, thost, tport, tpath;
+  if (!url_split(url, &tsch, &thost, &tport, &tpath))
+    return fetch_reject_early(ctx, inst, cb, "unsupported URL");
+  for (auto& c : tsch) c = (char)tolower((unsigned char)c);
+  if (tsch != "http" && tsch != "https" && tsch != "file" && tsch != "data")
+    return fetch_reject_early(ctx, inst, cb, "unsupported URL scheme");
+  std::string doc_prefix = doc_url.substr(0, std::min<size_t>(doc_url.size(), 5));
+  for (auto& c : doc_prefix) c = (char)tolower((unsigned char)c);
+  bool doc_is_file = doc_prefix == "file:";
+  /* Local files are readable only by pages that are themselves local files.
+   * A remote page could otherwise read any file the user can read. */
+  if (tsch == "file" && !doc_is_file)
+    return fetch_reject_early(ctx, inst, cb, "local file access is blocked for web pages");
+  std::string doc_origin = url_origin(doc_url);
+  /* A public web page must not reach loopback / LAN services on the user's
+   * machine. Pages that are themselves served from a local address may. */
+  bool doc_is_private = false;
+  {
+    std::string dsch, dhost, dport, dpq;
+    if (url_split(doc_url, &dsch, &dhost, &dport, &dpq)) doc_is_private = url_is_private_host(dhost);
+  }
+  if (!doc_is_file && !doc_is_private && (tsch == "http" || tsch == "https") &&
+      url_origin(url) != doc_origin && url_is_private_host(thost))
+    return fetch_reject_early(ctx, inst, cb, "request to a local address is blocked");
+
+  /* cap outstanding requests so a page cannot flood the worker pool */
+  {
+    bool too_many = false;
+    {
+      std::lock_guard<std::mutex> lk(inst->js_mtx);
+      too_many = inst->fetches.size() >= 64;
+    }
+    if (too_many) return fetch_reject_early(ctx, inst, cb, "too many pending requests");
+  }
+
   PendingFetch* task = new PendingFetch();
-  task->callback = JS_DupValue(ctx, argv[1]);
+  task->callback = JS_DupValue(ctx, cb);
   inst->loading++;
   Instance* capt = inst;
   std::string u = url;
-  capt->pool.submit([capt, u, task]() {
+  bool doc_file = doc_is_file, doc_private = doc_is_private;
+  capt->pool.submit([capt, u, doc_origin, task, doc_file, doc_private]() {
     HttpResult r = fetch_sync(capt, u);
+    std::string err = r.err;
+    std::vector<uint8_t> body = std::move(r.body);
+    int status = r.status;
+    /* A redirect can point at a local service. The rule is checked again on
+     * the final URL, even when the response carries CORS headers. */
+    if (err.empty() && r.ok && !doc_file && !doc_private) {
+      std::string fsch, fhost, fport, fpq;
+      if (url_split(r.final_url.empty() ? u : r.final_url, &fsch, &fhost, &fport, &fpq) &&
+          url_is_private_host(fhost)) {
+        body.clear();
+        status = 0;
+        err = "request to a local address is blocked";
+      }
+    }
+    /* Same-origin policy: a response from another origin is readable only
+     * when it carries a matching Access-Control-Allow-Origin header. */
+    if (err.empty() && r.ok) {
+      std::string final_origin = url_origin(r.final_url.empty() ? u : r.final_url);
+      if (!final_origin.empty() && final_origin != doc_origin) {
+        std::string acao = trim(r.header("access-control-allow-origin"));
+        if (acao != "*" && acao != doc_origin) {
+          body.clear();
+          status = 0;
+          err = "blocked by CORS policy";
+        }
+      }
+    }
     {
       std::lock_guard<std::mutex> lk(capt->js_mtx);
-      task->status = r.status;
-      task->err = r.err;
-      task->body = std::move(r.body);
+      task->status = status;
+      task->err = err;
+      task->body = std::move(body);
       task->done = true;
     }
     capt->loading--;
@@ -659,13 +930,17 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
     } else {
       inst->same_url_hops = 0;
     }
-    /* reset per-page state and tear down the previous JS runtime */
+    /* reset per-page state and tear down the previous JS runtime.
+     * doc_mtx is held so the UI thread cannot enter a JS binding or hit-test
+     * the old tree while the context and boxes are being freed (that race is
+     * what a click during a redirect could hit). */
+    std::lock_guard<std::mutex> doclk(inst->doc_mtx);
     inst->cancel = false;
     inst->dirty = false;
     inst->loading = 0;
-    inst->click_queue.clear();
     {
       std::lock_guard<std::mutex> lk(inst->js_mtx);
+      inst->click_queue.clear();
       /* release JS-held refs BEFORE freeing the context/runtime */
       for (auto& t : inst->timers) JS_FreeValue(inst->jctx, t.fn);
       for (auto& v : inst->raf_queue) JS_FreeValue(inst->jctx, v);
@@ -922,11 +1197,16 @@ static JSValue js_ev_stop_immediate_propagation(JSContext* ctx, JSValueConst thi
 }
 } /* namespace sqrl */
 
-/* fire click listeners on the JS thread; must hold js_mtx */
+/* fire click listeners on the JS thread. js_mtx guards only the queue itself;
+ * it is never held while page JS runs, because a handler that calls
+ * setTimeout/fetch/requestAnimationFrame would otherwise self-deadlock. */
 namespace sqrl {
 void fire_queued_clicks(Instance* inst) {
   std::vector<Instance::QueuedClick> q;
-  q.swap(inst->click_queue);
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    q.swap(inst->click_queue);
+  }
   if (q.empty() || !inst->jctx) return;
   JSContext* ctx = inst->jctx;
   JSValue g = JS_GetGlobalObject(ctx);
@@ -980,8 +1260,6 @@ void fire_queued_clicks(Instance* inst) {
       JS_FreeValue(ctx, dp);
       JS_FreeValue(ctx, ev);
     }
-    JS_FreeValue(ctx, fn);
-    fn = JS_UNDEFINED;
     /* default action: follow links unless the page prevented it */
     if (!prevented && !nav.empty()) {
       std::lock_guard<std::mutex> nlk(inst->nav_mtx);
@@ -989,6 +1267,7 @@ void fire_queued_clicks(Instance* inst) {
       inst->nav_pending = true;
     }
   }
+  JS_FreeValue(ctx, fn);
   JS_FreeValue(ctx, g);
 }
 
@@ -1055,13 +1334,19 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
         if (g_focus_node != prev_focus) {
           if (prev_focus) mark_dirty_node(inst, prev_focus);
           if (g_focus_node) mark_dirty_node(inst, g_focus_node);
-          /* fire blur/focus events and sync JS-side activeElement state */
-          std::lock_guard<std::mutex> jlk(inst->js_mtx);
-          if (inst->jctx) {
+          /* fire blur/focus events and sync JS-side activeElement state.
+           * js_mtx is taken only to read jctx: a blur/focus handler may call
+           * setTimeout, which takes js_mtx again. */
+          JSContext* jc = nullptr;
+          {
+            std::lock_guard<std::mutex> jlk(inst->js_mtx);
+            jc = inst->jctx;
+          }
+          if (jc) {
             const char* sync_code = "globalThis.__sq_native_focus_changed && globalThis.__sq_native_focus_changed();";
-            JSValue sv = JS_Eval(inst->jctx, sync_code, strlen(sync_code), "<focus>", JS_EVAL_TYPE_GLOBAL);
-            if (JS_IsException(sv)) { JSValue e2 = JS_GetException(inst->jctx); JS_FreeValue(inst->jctx, e2); }
-            JS_FreeValue(inst->jctx, sv);
+            JSValue sv = JS_Eval(jc, sync_code, strlen(sync_code), "<focus>", JS_EVAL_TYPE_GLOBAL);
+            if (JS_IsException(sv)) { JSValue e2 = JS_GetException(jc); JS_FreeValue(jc, e2); }
+            JS_FreeValue(jc, sv);
           }
         }
         /* --- label click forwards to its control (for= or nested) --- */
@@ -1317,10 +1602,15 @@ SQRL_API void square_set_scroll(square_instance* p, int y) {
  * __sq_handle_key); returns 1 when the event was default-prevented */
 SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
   Instance* inst = as_inst(p);
-  if (!inst || !inst->jctx) return 0;
+  if (!inst) return 0;
   std::lock_guard<std::mutex> doclk(inst->doc_mtx);
-  std::lock_guard<std::mutex> jlk(inst->js_mtx);
-  JSContext* ctx = inst->jctx;
+  JSContext* ctx = nullptr;
+  {
+    /* never keep js_mtx while a key handler runs (see fire_queued_clicks) */
+    std::lock_guard<std::mutex> jlk(inst->js_mtx);
+    ctx = inst->jctx;
+  }
+  if (!ctx) return 0;
   JSValue g = JS_GetGlobalObject(ctx);
   JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_handle_key");
   int prevented = 0;
@@ -1339,10 +1629,14 @@ SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
 /* Sequential (Tab / Shift+Tab) focus navigation via the prelude */
 SQRL_API int square_focus_next(square_instance* p, int reverse) {
   Instance* inst = as_inst(p);
-  if (!inst || !inst->jctx) return 0;
+  if (!inst) return 0;
   std::lock_guard<std::mutex> doclk(inst->doc_mtx);
-  std::lock_guard<std::mutex> jlk(inst->js_mtx);
-  JSContext* ctx = inst->jctx;
+  JSContext* ctx = nullptr;
+  {
+    std::lock_guard<std::mutex> jlk(inst->js_mtx);
+    ctx = inst->jctx;
+  }
+  if (!ctx) return 0;
   JSValue g = JS_GetGlobalObject(ctx);
   JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_focus_next");
   int moved = 0;

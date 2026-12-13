@@ -36,6 +36,25 @@ int image_add_rgba(int w, int h, std::vector<uint8_t> rgba) {
 }
 bool image_decode(const std::vector<uint8_t>& bytes, int* out_gfx_id, int* out_w, int* out_h) {
   int w, h, comp;
+  /* decompression-bomb guard: check the declared size before allocating. A
+   * tiny file can claim huge dimensions and exhaust memory on decode. */
+  {
+    int pw = 0, ph = 0;
+    bool webp = bytes.size() >= 12 && memcmp(bytes.data(), "RIFF", 4) == 0 &&
+                memcmp(bytes.data() + 8, "WEBP", 4) == 0;
+    if (webp) {
+      if (!WebPGetInfo(bytes.data(), bytes.size(), &pw, &ph)) return false;
+    } else if (bytes.size() <= (size_t)0x7fffffff) {
+      int pc = 0;
+      stbi_info_from_memory(bytes.data(), (int)bytes.size(), &pw, &ph, &pc);
+    }
+    if (pw > 0 && ph > 0) {
+      if (pw > 16384 || ph > 16384 || (long long)pw * ph > 40LL * 1024 * 1024) {
+        engine_log(2, "[img-decode] rejected %dx%d (too large)", pw, ph);
+        return false;
+      }
+    }
+  }
   if (bytes.size() >= 12)
     engine_log(1, "[img-decode] %zu bytes head %02x %02x %02x %02x", bytes.size(), bytes[0],
                bytes[1], bytes[2], bytes[3]);
