@@ -147,6 +147,12 @@ static void h_to_bool(FlameJitState *st)
 {
     JSValue op1 = st->sp[-1];
     uint32_t tag = (uint32_t)JS_VALUE_GET_TAG(op1);
+    /* The opcode consumes the slot, like the interpreter's
+     * "res = JS_ToBoolFree(ctx, op1); sp--;". Drop it BEFORE the value can
+     * be freed below: a slot left above sp is freed again by the frame
+     * teardown, which freed a live object twice and crashed later pages in
+     * JS_GetPropertyInternal (p->shape was NULL). */
+    st->sp--;
     if (tag <= (uint32_t)JS_TAG_UNDEFINED) {
         st->param2 = (uint32_t)JS_VALUE_GET_INT(op1);
     } else {
@@ -160,7 +166,6 @@ static void h_to_bool(FlameJitState *st)
         }
         st->param2 = (uint32_t)res;
     }
-    st->sp--;
 }
 
 static void h_get_field(FlameJitState *st)
@@ -285,8 +290,12 @@ static void h_get_array_el(FlameJitState *st)
         JSValue prop_keep = JS_DupValue(st->ctx, prop);
         val = JS_GetPropertyValue(st->ctx, obj, prop);
         if (JS_IsException(val)) {
+            /* JS_GetPropertyValue consumed `prop` even on the error path.
+             * Both slots are dead now, so drop them: the frame teardown
+             * frees [base, sp) and would free obj and prop again. */
             JS_FreeValue(st->ctx, obj);
             JS_FreeValue(st->ctx, prop_keep);
+            st->sp -= 2;
             st->exception = 1;
             return;
         }
@@ -566,12 +575,15 @@ static void h_lnot(FlameJitState *st)
     if (tag <= (uint32_t)JS_TAG_UNDEFINED) {
         st->sp[-1] = JS_NewBool(st->ctx, !JS_VALUE_GET_INT(op1));
     } else {
+        /* JS_ToBoolFree consumes op1, so the slot must be overwritten even
+         * when the conversion fails (the interpreter does the same). Leaving
+         * op1 in the slot freed it a second time in the frame teardown. */
         int res = JS_ToBoolFree(st->ctx, op1);
+        st->sp[-1] = JS_NewBool(st->ctx, !res);
         if (res < 0) {
             st->exception = 1;
             return;
         }
-        st->sp[-1] = JS_NewBool(st->ctx, !res);
     }
 }
 
