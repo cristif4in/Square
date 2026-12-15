@@ -135,7 +135,7 @@ static void parse_compound(const std::string& comp, SelPart* part) {
 }
 
 /* split a selector list on top-level commas (respecting parens and backslash
- * escapes, e.g. Tailwind's `minmax(0\,400px)`), used by :not()/:is()/:where() */
+ * escapes, e.g. generated `minmax(0\,400px)` values), used by :not()/:is()/:where() */
 void split_selector_list(const std::string& in, std::vector<std::string>* out) {
   int pd = 0;
   size_t ss = 0;
@@ -586,7 +586,7 @@ void css_parse_stylesheet(const std::string& css, StyleSheet* out, int vw, int v
     size_t ss = 0;
     while (ss < sel_text.size()) {
       /* split on top-level commas, respecting backslash escapes (\, in
-       * Tailwind arbitrary classes like [1fr_minmax(0\,400px)]) */
+       * generated arbitrary-value classes like [1fr_minmax(0\,400px)]) */
       size_t e = ss;
       while (e < sel_text.size()) {
         if (sel_text[e] == '\\' && e + 1 < sel_text.size()) { e += 2; continue; }
@@ -602,7 +602,7 @@ void css_parse_stylesheet(const std::string& css, StyleSheet* out, int vw, int v
     }
     if (rule.sels.empty()) continue;
     parse_declarations(body, &rule.decls);
-    /* ::-webkit-scrollbar* rules configure the page scrollbar */
+    /* scrollbar pseudo-element rules configure the page scrollbar */
     const std::string& pe = rule.sels[0].parts.back().pseudo_element;
     if (starts_with(pe, "webkit-scrollbar")) {
       apply_scrollbar_rule(pe, rule.decls,
@@ -639,7 +639,7 @@ void css_parse_stylesheet(const std::string& css, StyleSheet* out, int vw, int v
       out->view_transition_rules.push_back(std::move(vt));
       continue;
     }
-    /* firefox-style scrollbar-width / scrollbar-color on any selector */
+    /* scrollbar-width / scrollbar-color on any selector */
     for (auto& dcl : rule.decls) {
       if (dcl.prop == "scrollbar-width") {
         std::string v = lc(trim(dcl.value));
@@ -676,7 +676,7 @@ void css_parse_stylesheet(const std::string& css, StyleSheet* out, int vw, int v
   }
 }
 
-/* apply one ::-webkit-scrollbar* rule to the document's scrollbar style */
+/* apply one scrollbar pseudo-element rule to the document's scrollbar style */
 static void apply_scrollbar_rule(const std::string& pe, const std::vector<Declaration>& decls,
                                  const std::vector<std::string>& pseudo_classes,
                                  ScrollbarStyle* sb) {

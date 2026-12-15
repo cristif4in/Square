@@ -6,7 +6,7 @@
  *    - layout: block / inline / flexbox / grid / absolute positioning
  *    - software rasterizer: gradients, rounded corners, shadows,
  *      anti-aliased glyphs (embedded Inter), PNG/JPEG/WebP images, SVG
- *    - JavaScript: embedded QuickJS + DOM/Web API bindings (React-ready)
+ *    - JavaScript: embedded QuickJS + DOM/Web API bindings
  *    - networking: HTTP/1.1 + TLS (OpenSSL on Linux, Schannel on Windows)
  *      with gzip, chunked encoding, redirects, cookies
  *    - multi-threaded by default: a worker pool sized to the machine
@@ -68,7 +68,7 @@ SQRL_API void             square_destroy(square_instance* inst);
 SQRL_API void square_set_viewport(square_instance* inst, int width, int height);
 SQRL_API void square_get_viewport(square_instance* inst, int* out_w, int* out_h);
 
-/* default UA mimics a modern Chrome on the host OS */
+/* default UA mimics a modern browser on the host OS */
 SQRL_API void square_set_user_agent(square_instance* inst, const char* ua);
 
 SQRL_API void square_set_log_callback(square_instance* inst, square_log_fn fn, void* ud);
@@ -109,7 +109,7 @@ SQRL_API int  square_render_bgra(square_instance* inst, uint8_t* dst,
 SQRL_API void square_set_scroll(square_instance* inst, int y);
 SQRL_API int  square_get_scroll(square_instance* inst); /* current scroll offset */
 /* Scrollbar interaction (appearance is drawn by the engine, CSS-customizable
- * via ::-webkit-scrollbar-* and scrollbar-width/scrollbar-color).
+ * via the scrollbar pseudo-elements and scrollbar-width/scrollbar-color).
  * square_scrollbar_hit: 1 when viewport x is over the scrollbar.
  * square_scrollbar_drag: place the thumb center at viewport y (returns scroll). */
 SQRL_API int  square_scrollbar_hit(square_instance* inst, int viewport_x);

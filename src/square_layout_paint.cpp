@@ -603,7 +603,7 @@ static void paint_box(Box* b, PaintCtx& ctx) {
   }
 
   /* border: paint as 4 strips (ring), NOT as a full-box fill, a full fill
-   * would flood bordered-but-transparent elements (Tailwind preflight sets
+   * would flood bordered-but-transparent elements (CSS reset layers set
    * border-color on *). Different colors per side are respected. */
   bool any_border = b->bor_t > 0 || b->bor_r > 0 || b->bor_b > 0 || b->bor_l > 0;
   if (any_border && has_radius) {

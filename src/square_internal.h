@@ -231,7 +231,7 @@ struct Rule {
   std::string container_name_filter;  /* empty = match any named container */
 };
 
-/* scrollbar appearance (:::webkit-scrollbar-* / scrollbar-width / scrollbar-color) */
+/* scrollbar appearance (scrollbar pseudo-elements / scrollbar-width / scrollbar-color) */
 struct ScrollbarStyle {
   float width = 14;                    /* px; 0 = hidden */
   Color track{255, 241, 241, 241};     /* field order: a,r,g,b */

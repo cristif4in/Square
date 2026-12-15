@@ -15,6 +15,7 @@
 
 #include <cstdlib>
 #include <list>
+#include <memory>
 #include <unordered_set>
 
 namespace sqrl {
@@ -170,6 +171,41 @@ struct Instance {
   std::vector<Timer> timers;
   int next_timer_id = 1;
   std::vector<PendingFetch*> fetches;
+  /* Dynamically inserted subresources (HTML "insertion steps" for script,
+   * link and style elements created by page JS). Fetches run on the pool;
+   * execution/application and load/error events run on the JS thread from
+   * the pumps in square_platform_js.cpp, mirroring the spec's split between
+   * its network/renderer-compositor loading and main-thread execution.
+   * Tasks are shared_ptrs: a pool job may still be in flight when a
+   * navigation clears the queues, and the job's own reference keeps the
+   * task alive until it drops the result. The element is re-resolved by
+   * node id at pump time, never trusted across a navigation. */
+  struct PendingScript {
+    int64_t node_id = 0;
+    std::string url;          /* resolved; empty for inline scripts */
+    std::string code;         /* inline code, or fetched body once done */
+    bool is_module = false;
+    bool ordered = false;     /* async=false: execute in insertion order */
+    uint64_t seq = 0;         /* insertion order among dynamic scripts */
+    bool done = false;        /* guarded by js_mtx */
+    bool ok = false;          /* fetch succeeded and body is script, not HTML */
+    int status = 0;
+  };
+  struct PendingStyle {
+    int64_t node_id = 0;
+    std::string url;
+    bool done = false;        /* guarded by js_mtx */
+    bool ok = false;
+    int status = 0;
+    std::string body;
+  };
+  std::vector<std::shared_ptr<PendingScript>> dyn_scripts;  /* js_mtx */
+  std::vector<std::shared_ptr<PendingStyle>> dyn_styles;    /* js_mtx */
+  std::unordered_set<Node*> dyn_script_started;  /* "already started" flag: a script element executes at most once */
+  std::unordered_set<Node*> dyn_style_started;
+  uint64_t dyn_script_seq = 0;        /* js_mtx */
+  uint64_t dyn_next_ordered_seq = 0;  /* seq of the next ordered script allowed to run; 0 = none outstanding */
+  bool window_load_fired = false;     /* JS thread only */
   std::vector<JSValue> pending_rejections; /* unhandled-rejection reports awaiting dispatch (js_mtx) */
   double js_epoch = 0;
   bool js_ready = false;
@@ -281,6 +317,19 @@ void pump_fetches(Instance* inst);
 void pump_rejections(Instance* inst);
 void pump_raf(Instance* inst);
 void fire_timers(Instance* inst);
+/* Dynamically inserted scripts/stylesheets: maybe_start is called from the
+ * DOM insertion hooks (square_platform_dom.cpp) on the JS thread; the pumps
+ * run on the JS thread from the page_main event loop and execute/apply in
+ * insertion semantics, firing load/error on the element. */
+void dyn_resource_maybe_start(Instance* inst, Node* n);
+bool pump_dynamic_scripts(Instance* inst);
+bool pump_dynamic_styles(Instance* inst);
+bool pump_window_load(Instance* inst);
+void dyn_resources_reset(Instance* inst);
+/* True when a response body is an HTML document (error/challenge page)
+ * rather than a script: shared by the static script loop and the dynamic
+ * script loader so both refuse to eval markup identically. */
+bool looks_like_html_document(const std::string& code, const std::string& ctype);
 
 JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue js_attr_names(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);

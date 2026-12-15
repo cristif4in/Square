@@ -812,6 +812,23 @@ static bool is_settings_url(const std::string& url) {
   return c == '/' || c == '?' || c == '#';
 }
 
+bool looks_like_html_document(const std::string& code, const std::string& ctype) {
+  /* refuse HTML served as script (challenge/block pages). Only trust the
+   * leading bytes / Content-Type, big bundles legitimately contain
+   * "<body" inside template strings, so never scan the whole body. */
+  if (ctype.find("text/html") != std::string::npos) return true;
+  if (ctype.find("javascript") != std::string::npos ||
+      ctype.find("ecmascript") != std::string::npos)
+    return false;
+  std::string lead = code.substr(0, 200);
+  size_t nz = lead.find_first_not_of(" \t\r\n");
+  if (nz != std::string::npos &&
+      (lead.compare(nz, 9, "<!DOCTYPE") == 0 || lead.compare(nz, 9, "<!doctype") == 0 ||
+       lead.compare(nz, 5, "<html") == 0))
+    return true;
+  return false;
+}
+
 void page_main(Instance* inst, std::string url) {
   transitions_reset();
   js_module_cache_clear();
@@ -829,6 +846,9 @@ void page_main(Instance* inst, std::string url) {
     g_node_ids.clear();
     g_next_node_id = 1;
   }
+  /* drop the previous document's dynamic subresources: their fetches may
+   * still land on the pool, but the shared tasks simply orphan and die */
+  dyn_resources_reset(inst);
   /* --- fetch document --- */
   set_state(inst, SQ_STATE_CONNECTING, 0.05f, url.c_str());
   const bool settings_page = is_settings_url(url);
@@ -890,36 +910,46 @@ void page_main(Instance* inst, std::string url) {
 
   /* --- stylesheets --- */
   set_state(inst, SQ_STATE_STYLES, 0.3f, "styles");
-  std::vector<std::string> css_urls;
-  std::vector<std::string> inline_css;
+  /* External and inline sheets interleaved in DOCUMENT order: the cascade
+   * depends on it (a body-end <link rel=stylesheet> must override head
+   * <style> rules of equal specificity). The old code fetched externals in
+   * pool-completion order and always parsed inline sheets last, inverting
+   * the cascade whenever completion order differed from document order.
+   * Fetches still run in parallel; bodies land by index and parsing then
+   * follows document order exactly. */
+  struct CssEntry {
+    bool external = false;
+    std::string text;  /* resolved URL (external) or CSS text (inline) */
+    std::string body;  /* fetched body, external only */
+  };
+  std::vector<CssEntry> css_entries;
   std::function<void(Node*)> scan_styles = [&](Node* n) {
     if (n->type == N_ELEMENT) {
       if (n->tag == "link") {
         const std::string* rel = n->attr("rel");
         const std::string* href = n->attr("href");
         if (rel && href && rel->find("stylesheet") != std::string::npos)
-          css_urls.push_back(url_resolve(inst->final_url, *href));
+          css_entries.push_back(CssEntry{true, url_resolve(inst->final_url, *href), std::string()});
       } else if (n->tag == "style") {
+        std::string css;
         for (Node* c : n->children)
-          if (c->type == N_TEXT) inline_css.push_back(c->data);
+          if (c->type == N_TEXT) css += c->data;
+        css_entries.push_back(CssEntry{false, std::move(css), std::string()});
       }
     }
     for (Node* c : n->children) scan_styles(c);
   };
   scan_styles(inst->doc->root);
 
-  std::vector<std::string> css_bodies;
-  std::mutex css_mtx;
   inst->loading = 1;
-  for (auto& u : css_urls) {
+  for (size_t ei = 0; ei < css_entries.size(); ei++) {
+    if (!css_entries[ei].external) continue;
     inst->loading++;
-    std::string uu = u;
-    inst->pool.submit([inst, uu, &css_bodies, &css_mtx]() {
+    std::string uu = css_entries[ei].text;
+    inst->pool.submit([inst, ei, uu, &css_entries]() {
       HttpResult r = fetch_sync(inst, uu, "style");
-      std::string body;
-      if (r.ok && r.status < 400) body.assign(r.body.begin(), r.body.end());
-      std::lock_guard<std::mutex> lk(css_mtx);
-      css_bodies.push_back(std::move(body));
+      if (r.ok && r.status < 400)
+        css_entries[ei].body.assign(r.body.begin(), r.body.end());
       inst->loading--;
     });
   }
@@ -929,11 +959,11 @@ void page_main(Instance* inst, std::string url) {
 
   {
     int vw = inst->vw, vh = inst->vh;
-    for (auto& body : css_bodies) {
+    for (auto& e : css_entries) {
+      const std::string& body = e.external ? e.body : e.text;
       if (body.empty()) continue;
       css_parse_stylesheet(body, &inst->doc->sheet, vw, vh);
     }
-    for (auto& body : inline_css) css_parse_stylesheet(body, &inst->doc->sheet, vw, vh);
     /* @imports (one level) */
     std::vector<std::string> imports;
     for (auto& u : inst->doc->sheet.imports) imports.push_back(url_resolve(inst->final_url, u));
@@ -953,7 +983,7 @@ void page_main(Instance* inst, std::string url) {
     std::atomic<int> ff_pending{0};
     for (auto& ff : inst->doc->sheet.fontfaces) {
       /* stb_truetype reads ttf/otf only. Rank the source list instead of
-       * taking the first entry: fast.com lists eot first and ttf third, so a
+       * taking the first entry: some lists put eot first and ttf third, so a
        * naive pick downloads something that can never be registered. */
       auto rank = [](const FontFaceSrc& s) -> int {
         std::string lf = s.format.empty() ? s.url : s.format;
@@ -1011,7 +1041,7 @@ void page_main(Instance* inst, std::string url) {
           if (src && !src->empty() && src->rfind("data:", 0) != 0)
             img_urls.insert(inst->images.resolve(*src));
         }
-        /* inline style background-image url() (React sets these via style attr) */
+        /* inline style background-image url() (frameworks set these via style attr) */
         const std::string* style = n->attr("style");
         if (style) {
           size_t p2 = 0;
@@ -1125,10 +1155,10 @@ void page_main(Instance* inst, std::string url) {
      * - GC threshold: lowered from the QuickJS default (~256 KB) to 8 MB
      *   so minor GCs run less often on hot pages (each GC pauses the
      *   interpreter). The trade-off: more memory used transiently, but
-     *   React/class-component render passes typically allocate 5-15 MB
+     *   framework render passes typically allocate 5-15 MB
      *   of short-lived objects that get freed in one sweep rather than
      *   triggering many small GCs mid-render.
-     * - max stack: 4 MB (was 2 MB), deep React call chains were hitting
+     * - max stack: 4 MB (was 2 MB), deep framework call chains were hitting
      *   the previous limit on complex component trees. */
     JS_SetMemoryLimit(inst->rt, 512 * 1024 * 1024);
     {
@@ -1334,7 +1364,7 @@ void page_main(Instance* inst, std::string url) {
     }
 
     /* scripts in DOCUMENT ORDER (inline and external interleaved),
-     * order-dependent pages (e.g. slowAES bot checks) require this */
+     * order-dependent pages (bot-check pages, for instance) require this */
     struct ScriptEntry {
       bool external;
       std::string payload;  /* url for external (with \x01type suffix), code for inline */
@@ -1353,9 +1383,9 @@ void page_main(Instance* inst, std::string url) {
         bool is_json = t.find("ld+json") != std::string::npos || t == "application/json";
         if (!is_json && is_js) {
           if (src && !src->empty()) {
-            /* Cloudflare Rocket Loader only re-orders script execution; we
-             * already execute in document order, and its fallback reload-loops
-             * on DOMs it can't instrument, skip it. */
+            /* Script-reordering loaders only re-order script execution; we
+             * already execute in document order, and their fallback reload-loops
+             * on DOMs they can't instrument, skip it. */
             if (src->find("rocket-loader") != std::string::npos) {
               engine_log(1, "[script] skipped (rocket loader): %s", src->c_str());
               return;
@@ -1391,24 +1421,13 @@ void page_main(Instance* inst, std::string url) {
           continue;
         }
         code.assign(r.body.begin(), r.body.end());
-        /* refuse HTML served as script (challenge/block pages). Only trust the
-         * leading bytes / Content-Type, big bundles legitimately contain
-         * "<body" inside template strings, so never scan the whole body. */
         ctype = r.header("Content-Type");
-        bool looks_html = false;
-        if (ctype.find("text/html") != std::string::npos) looks_html = true;
-        else if (ctype.find("javascript") != std::string::npos ||
-                 ctype.find("ecmascript") != std::string::npos)
-          looks_html = false;
-        else {
-          std::string lead = code.substr(0, 200);
-          size_t nz = lead.find_first_not_of(" \t\r\n");
-          if (nz != std::string::npos &&
-              (lead.compare(nz, 9, "<!DOCTYPE") == 0 || lead.compare(nz, 9, "<!doctype") == 0 ||
-               lead.compare(nz, 5, "<html") == 0))
-            looks_html = true;
+        /* an HTTP error response is a failed load, never script source */
+        if (r.status >= 400) {
+          engine_log(2, "[script] skipped (HTTP %d): %s", r.status, u.c_str());
+          continue;
         }
-        if (looks_html) {
+        if (looks_like_html_document(code, ctype)) {
           engine_log(2, "[script] skipped (HTML served as script, ctype='%s', lead='%.20s'): %s",
                      ctype.c_str(), code.c_str(), u.c_str());
           continue;
@@ -1452,11 +1471,10 @@ void page_main(Instance* inst, std::string url) {
       JS_FreeValue(inst->jctx, r1);
       JSContext* jcx = nullptr;
       while (JS_ExecutePendingJob(inst->rt, &jcx) > 0) {}
-      const char* winload = "globalThis.__sq_window_load && globalThis.__sq_window_load();";
-      JSValue r2 = JS_Eval(inst->jctx, winload, strlen(winload), "<windowload>", JS_EVAL_TYPE_GLOBAL);
-      if (JS_IsException(r2)) report_js_exception(inst);
-      JS_FreeValue(inst->jctx, r2);
-      while (JS_ExecutePendingJob(inst->rt, &jcx) > 0) {}
+      /* window `load` is deliberately NOT fired here: it must wait for the
+       * subresources the page inserts itself (the main bundle arrives
+       * via a timer-inserted <script>). pump_window_load dispatches it from
+       * the event loop once loading settles, as the spec requires. */
     }
     inst->js_ready = true;
   }
@@ -1474,6 +1492,10 @@ js_done:;
       std::lock_guard<std::mutex> doclk(inst->doc_mtx);
       pump_fetches(inst);
       pump_rejections(inst);
+      /* dynamic styles apply before dynamic scripts run, so a script that
+       * reads layout/computed style sees the sheet it just inserted */
+      if (pump_dynamic_styles(inst)) activity = true;
+      if (pump_dynamic_scripts(inst)) activity = true;
       fire_timers(inst);
       int jobs;
       do {
@@ -1496,6 +1518,8 @@ js_done:;
           activity = true;
         }
       }
+
+      if (pump_window_load(inst)) activity = true;
 
       if (inst->dirty) {
         refresh_page(inst);
@@ -1561,7 +1585,8 @@ js_done:;
     /* ready when assets settled + js idle */
     if (inst->state != SQ_STATE_READY) {
       bool assets_done = inst->loading <= 0;
-      bool js_idle = inst->timers.empty() && inst->fetches.empty() && inst->raf_map.empty();
+      bool js_idle = inst->timers.empty() && inst->fetches.empty() && inst->raf_map.empty() &&
+                     inst->dyn_scripts.empty() && inst->dyn_styles.empty();
       if (assets_done && (js_idle || !inst->js_ready) && now - last_activity > 250) {
         std::lock_guard<std::mutex> doclk2(inst->doc_mtx);
         refresh_page(inst);
