@@ -541,6 +541,11 @@ class SQNode {
       child._fragment = [];
       return child;
     }
+    /* reflect async=false on scripts so the native insertion hook can run
+     * them in insertion order instead of on arrival (the default) */
+    if (child && typeof child.async === 'boolean' && !child.async) {
+      try { C.setAttr(child._ptr, 'async', 'false'); } catch (e) {}
+    }
     C.append(this._ptr, child._ptr);
     return child;
   }
@@ -549,6 +554,9 @@ class SQNode {
       for (const c of child._fragment) this.insertBefore(c, ref);
       child._fragment = [];
       return child;
+    }
+    if (child && typeof child.async === 'boolean' && !child.async) {
+      try { C.setAttr(child._ptr, 'async', 'false'); } catch (e) {}
     }
     if (ref && ref._ptr !== undefined && C.parent(ref._ptr) !== null && ptrEq(C.parent(ref._ptr), this._ptr)) {
       C.insertBefore(this._ptr, child._ptr, ref._ptr);
@@ -1208,8 +1216,8 @@ class SQDocument extends SQNode {
     return this._activeElement || this.body;
   }
   get head() { return wrap(C.headElement()); }
-  /* document.scripts/images/forms/links: HTMLCollection-ish arrays. YouTube's
-   * bootstrap does Array.from(document.scripts); without this it throws
+  /* document.scripts/images/forms/links: HTMLCollection-ish arrays. Page
+   * bootstraps do Array.from(document.scripts); without this it throws
    * "cannot read property 'Symbol.iterator' of undefined". */
   get scripts() { return this.getElementsByTagName('script'); }
   get images() { return this.getElementsByTagName('img'); }
@@ -1305,7 +1313,7 @@ class SQDocument extends SQNode {
   get documentURI() { return globalThis.location.href; }
   get baseURI() { return globalThis.location.href; }
   get referrer() { return globalThis.__sq_referrer || ''; }
-  /* minimal CSSOM list: the viewport-units polyfill on fast.com walks
+  /* minimal CSSOM list: viewport-units polyfills walk
    * document.styleSheets, so expose an empty list (the engine handles vh/vw
    * natively and the polyfill then has nothing to patch). */
   get styleSheets() { return this._sheets || (this._sheets = []); }
@@ -2479,6 +2487,21 @@ globalThis.__sqDispatch = function(node, ev) {
   return r;
 };
 
+/* native dispatcher for element load/error events (dynamic scripts and
+ * stylesheets): resolves the raw handle to the cached wrapper and runs the
+ * full capture/target dispatch, which invokes onload/onerror properties
+ * and addEventListener handlers exactly like a parser-driven load */
+globalThis.__sqFireElementEvent = function(node, type) {
+  let el = node;
+  try {
+    if (el && el._ptr !== undefined && typeof el.parentNode === 'undefined') el = wrap(el);
+  } catch (e) {}
+  if (!el) return;
+  try {
+    dispatchImpl(el, new SQEvent(type, { bubbles: false, cancelable: false }));
+  } catch (e) { console.error(e && e.stack || e); }
+};
+
 globalThis.NodeFilter = {
   SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 0x1, SHOW_ATTRIBUTE: 0x2, SHOW_TEXT: 0x4,
   SHOW_CDATA_SECTION: 0x8, SHOW_COMMENT: 0x80, SHOW_DOCUMENT: 0x100,
@@ -3335,6 +3358,174 @@ void pump_fetches(Instance* inst) {
     JS_FreeValue(ctx, t->callback);
     delete t;
   }
+}
+
+/* Resolve a queued dynamic resource's element by node id at pump time.
+ * The registry is cleared on navigation (ids restart), so a stale id either
+ * misses or — belt and braces — must still hang under the current document
+ * root. Elements removed before their load finished are dropped without
+ * executing, matching the spec's "removing during load" rule. */
+static Node* dyn_resolve_node(Instance* inst, int64_t node_id) {
+  Node* n = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(g_reg_mtx);
+    auto it = g_node_registry.find(node_id);
+    if (it != g_node_registry.end()) n = it->second;
+  }
+  if (!n || !inst->doc || !inst->doc->root) return nullptr;
+  for (Node* a = n; a; a = a->parent)
+    if (a == inst->doc->root) return n;
+  return nullptr;
+}
+
+static void dyn_fire_element_event(Instance* inst, Node* n, const char* type) {
+  JSContext* ctx = inst->jctx;
+  if (!ctx || !n) return;
+  JSValue g = JS_GetGlobalObject(ctx);
+  JSValue fn = JS_GetPropertyStr(ctx, g, "__sqFireElementEvent");
+  if (JS_IsFunction(ctx, fn)) {
+    JSValue target = wrap_node(ctx, n);
+    JSValue ev_type = JS_NewString(ctx, type);
+    JSValue args[2] = {target, ev_type}; /* JS_Call borrows its arguments */
+    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    if (JS_IsException(r)) report_js_exception(inst);
+    else JS_FreeValue(ctx, r);
+    JS_FreeValue(ctx, target);
+    JS_FreeValue(ctx, ev_type);
+  }
+  JS_FreeValue(ctx, fn);
+  JS_FreeValue(ctx, g);
+}
+
+/* Execute fetched dynamic scripts on the JS thread. Async scripts run as
+ * soon as their fetch lands; ordered (async=false) scripts run strictly in
+ * insertion order. js_mtx is never held across JS execution: handlers may
+ * call fetch/setTimeout/appendChild, which take it (see fire_queued_clicks).
+ * Returns true if anything ran, so the event loop's idle accounting sees it. */
+bool pump_dynamic_scripts(Instance* inst) {
+  JSContext* ctx = inst->jctx;
+  if (!ctx || !inst->rt) return false;
+  bool executed_any = false;
+  for (;;) {
+    std::vector<std::shared_ptr<Instance::PendingScript>> ready;
+    {
+      std::lock_guard<std::mutex> lk(inst->js_mtx);
+      for (auto it = inst->dyn_scripts.begin(); it != inst->dyn_scripts.end();) {
+        Instance::PendingScript* t = it->get();
+        bool executable = t->done && (!t->ordered || t->seq == inst->dyn_next_ordered_seq);
+        if (executable) {
+          ready.push_back(*it);
+          it = inst->dyn_scripts.erase(it);
+        } else ++it;
+      }
+      /* advance the ordered cursor past the batch just taken (the queue is
+       * in insertion order, so the first remaining ordered task is next) */
+      inst->dyn_next_ordered_seq = 0;
+      for (auto& t : inst->dyn_scripts)
+        if (t->ordered) { inst->dyn_next_ordered_seq = t->seq; break; }
+    }
+    if (ready.empty()) break;
+    for (auto& t : ready) {
+      Node* n = dyn_resolve_node(inst, t->node_id);
+      if (!n || !t->ok) {
+        engine_log(2, "[script] dynamic load failed (status %d): %s", t->status,
+                   t->url.empty() ? "<inline>" : t->url.c_str());
+        if (n) dyn_fire_element_event(inst, n, "error");
+        executed_any = true;
+        continue;
+      }
+      engine_log(1, "[script] eval dynamic %s (%d bytes, %s)",
+                 t->url.empty() ? "<inline>" : t->url.c_str(), (int)t->code.size(),
+                 t->is_module ? "module" : "classic");
+      if (!t->url.empty()) inst->final_script_url = t->url;
+      {
+        JSValue g = JS_GetGlobalObject(ctx);
+        JSValue cs = wrap_node(ctx, n);
+        if (JS_IsException(cs)) cs = JS_NULL;
+        JS_SetPropertyStr(ctx, g, "__sq_current_script", cs);
+        JS_FreeValue(ctx, g);
+      }
+      const char* fname = t->url.empty() ? "<inline>" : t->url.c_str();
+      JSValue jv = JS_Eval(ctx, t->code.c_str(), t->code.size(), fname,
+                           t->is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      {
+        JSValue g = JS_GetGlobalObject(ctx);
+        JS_SetPropertyStr(ctx, g, "__sq_current_script", JS_NULL);
+        JS_FreeValue(ctx, g);
+      }
+      if (JS_IsException(jv)) report_js_exception(inst);
+      JS_FreeValue(ctx, jv);
+      JSContext* job_ctx = nullptr;
+      while (JS_ExecutePendingJob(inst->rt, &job_ctx) > 0) {
+      }
+      dyn_fire_element_event(inst, n, "load");
+      executed_any = true;
+    }
+    /* load handlers may have inserted (and completed) more scripts */
+  }
+  return executed_any;
+}
+
+bool pump_dynamic_styles(Instance* inst) {
+  if (!inst->jctx) return false;
+  std::vector<std::shared_ptr<Instance::PendingStyle>> ready;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    for (auto it = inst->dyn_styles.begin(); it != inst->dyn_styles.end();) {
+      if ((*it)->done) {
+        ready.push_back(*it);
+        it = inst->dyn_styles.erase(it);
+      } else ++it;
+    }
+  }
+  if (ready.empty()) return false;
+  int vw = 0, vh = 0;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    vw = inst->vw; vh = inst->vh;
+  }
+  for (auto& t : ready) {
+    Node* n = dyn_resolve_node(inst, t->node_id);
+    if (!n) continue;
+    if (t->ok && inst->doc && !t->body.empty()) {
+      css_parse_stylesheet(t->body, &inst->doc->sheet, vw, vh);
+      inst->dirty = true;
+    }
+    dyn_fire_element_event(inst, n, t->ok ? "load" : "error");
+  }
+  return true;
+}
+
+/* Window `load` fires once, after every subresource the page inserted is
+ * done — the same point the spec dispatches it. Firing it unconditionally
+ * right after DOMContentLoaded (the old behavior) told loaders that
+ * loading had finished before their dynamically inserted bundle had even
+ * been fetched. */
+bool pump_window_load(Instance* inst) {
+  if (!inst->jctx || inst->window_load_fired) return false;
+  if (inst->loading > 0) return false;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    if (!inst->dyn_scripts.empty() || !inst->dyn_styles.empty()) return false;
+  }
+  if (getenv("SQRL_NO_DCL")) return false;
+  inst->window_load_fired = true; /* before dispatch: handlers may insert more */
+  const char* winload = "globalThis.__sq_window_load && globalThis.__sq_window_load();";
+  JSValue r = JS_Eval(inst->jctx, winload, strlen(winload), "<windowload>", JS_EVAL_TYPE_GLOBAL);
+  if (JS_IsException(r)) report_js_exception(inst);
+  JS_FreeValue(inst->jctx, r);
+  return true;
+}
+
+void dyn_resources_reset(Instance* inst) {
+  std::lock_guard<std::mutex> lk(inst->js_mtx);
+  inst->dyn_scripts.clear();
+  inst->dyn_styles.clear();
+  inst->dyn_script_started.clear();
+  inst->dyn_style_started.clear();
+  inst->dyn_script_seq = 0;
+  inst->dyn_next_ordered_seq = 0;
+  inst->window_load_fired = false;
 }
 
 void pump_raf(Instance* inst) {

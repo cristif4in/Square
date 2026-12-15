@@ -145,6 +145,205 @@ JSValue js_create_comment(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
   return wrap_node(ctx, n);
 }
 
+/* ---- dynamically inserted subresources ----------------------------------
+ * The HTML spec triggers a script/link/style load from the "insertion
+ * steps" when the element becomes connected (or when src/href is set on an
+ * already-connected element). These hooks are the Square equivalent: every
+ * JS-driven insertion funnels through js_append_child/js_insert_before (the
+ * prelude routes appendChild/insertBefore/append/insertAdjacentHTML there),
+ * and attribute/text mutation funnels through js_set_attr/js_set_text.
+ * Parser-inserted elements never pass here (the parser links nodes directly
+ * and page_main handles them), and innerHTML-inserted scripts are excluded
+ * below, matching the spec's rule that fragment-parsed scripts never run.
+ * Fetches are submitted to the pool; execution/application happens on the
+ * JS thread in pump_dynamic_scripts/pump_dynamic_styles. */
+
+static bool dyn_connected(Instance* inst, Node* n) {
+  if (!inst || !n || !inst->doc || !inst->doc->root) return false;
+  for (Node* a = n; a; a = a->parent)
+    if (a == inst->doc->root) return true;
+  return false;
+}
+
+static std::string dyn_element_text(Node* n) {
+  std::string out;
+  if (!n) return out;
+  for (Node* c : n->children)
+    if (c->type == N_TEXT) out += c->data;
+  return out;
+}
+
+static std::string dyn_snapshot_base(Instance* inst) {
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->final_url;
+}
+
+static void dyn_maybe_start_script(Instance* inst, Node* n) {
+  if (!dyn_connected(inst, n)) return;
+  const std::string* type = n->attr("type");
+  std::string t = type ? plat_lc(*type) : std::string();
+  /* same type classification as the static script loop in page_main:
+   * rocket-loader's mangled "...-module" suffix counts as a module */
+  bool is_module = !t.empty() && t.size() >= 6 && t.compare(t.size() - 6, 6, "module") == 0;
+  bool is_js = t.empty() || t.find("javascript") != std::string::npos || is_module;
+  if (!is_js) return;
+  const std::string* src = n->attr("src");
+  std::string url, inline_code;
+  if (src && !src->empty()) {
+    if (src->find("rocket-loader") != std::string::npos) return;
+    url = url_resolve(dyn_snapshot_base(inst), *src);
+  } else {
+    inline_code = dyn_element_text(n);
+    /* empty for now: not started. Setting text later re-enters via the
+     * js_set_text/append hooks, as in the spec's prepare-the-script steps */
+    if (inline_code.empty()) return;
+  }
+  auto task = std::make_shared<Instance::PendingScript>();
+  task->node_id = node_id_for(n);
+  task->url = url;
+  task->code = inline_code;
+  task->is_module = is_module;
+  /* Dynamically created scripts are async by default; async=false (IDL
+   * reflected by the prelude as the sentinel attr async="false") joins the
+   * ordered queue. Inline scripts run at the next pump regardless. */
+  const std::string* async_attr = n->attr("async");
+  task->ordered = !url.empty() && async_attr && *async_attr == "false";
+  if (url.empty()) { task->done = true; task->ok = true; }
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    if (inst->dyn_script_started.count(n)) return; /* already started: executes at most once */
+    inst->dyn_script_started.insert(n);
+    task->seq = ++inst->dyn_script_seq;
+    if (task->ordered && inst->dyn_next_ordered_seq == 0)
+      inst->dyn_next_ordered_seq = task->seq;
+    inst->dyn_scripts.push_back(task);
+  }
+  if (!url.empty()) {
+    inst->loading++;
+    std::string u = url;
+    inst->pool.submit([inst, task, u]() {
+      HttpResult r = fetch_sync(inst, u, "script");
+      bool ok = r.ok && r.status < 400;
+      std::string code;
+      if (ok) code.assign(r.body.begin(), r.body.end());
+      if (ok && looks_like_html_document(code, r.header("Content-Type"))) ok = false;
+      {
+        std::lock_guard<std::mutex> lk(inst->js_mtx);
+        task->status = r.status;
+        if (ok) task->code = std::move(code);
+        task->ok = ok;
+        task->done = true;
+      }
+      inst->loading--;
+    });
+  }
+}
+
+static bool dyn_rel_is_stylesheet(const std::string& rel) {
+  size_t i = 0;
+  while (i < rel.size()) {
+    while (i < rel.size() && isspace((unsigned char)rel[i])) i++;
+    size_t s = i;
+    while (i < rel.size() && !isspace((unsigned char)rel[i])) i++;
+    if (plat_lc(rel.substr(s, i - s)) == "stylesheet") return true;
+  }
+  return false;
+}
+
+static void dyn_maybe_start_style_link(Instance* inst, Node* n) {
+  if (!dyn_connected(inst, n)) return;
+  const std::string* rel = n->attr("rel");
+  const std::string* href = n->attr("href");
+  if (!rel || !href || href->empty() || !dyn_rel_is_stylesheet(*rel)) return;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    if (inst->dyn_style_started.count(n)) return;
+    inst->dyn_style_started.insert(n);
+  }
+  auto task = std::make_shared<Instance::PendingStyle>();
+  task->node_id = node_id_for(n);
+  task->url = url_resolve(dyn_snapshot_base(inst), *href);
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    inst->dyn_styles.push_back(task);
+  }
+  inst->loading++;
+  std::string u = task->url;
+  inst->pool.submit([inst, task, u]() {
+    HttpResult r = fetch_sync(inst, u, "style");
+    bool ok = r.ok && r.status < 400;
+    {
+      std::lock_guard<std::mutex> lk(inst->js_mtx);
+      task->status = r.status;
+      if (ok) task->body.assign(r.body.begin(), r.body.end());
+      task->ok = ok;
+      task->done = true;
+    }
+    inst->loading--;
+  });
+}
+
+static void dyn_maybe_apply_style_element(Instance* inst, Node* n) {
+  if (!dyn_connected(inst, n) || !inst->doc) return;
+  std::string text = dyn_element_text(n);
+  if (text.empty()) return; /* text set later re-enters via the hooks */
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    if (inst->dyn_style_started.count(n)) return;
+    inst->dyn_style_started.insert(n);
+  }
+  int vw, vh;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    vw = inst->vw; vh = inst->vh;
+  }
+  /* Append-only sheet model: rules are parsed once at insertion. Later
+   * text mutation of the same element is not re-parsed (that would need a
+   * per-sheet rule store); this covers the createElement/style/text/
+   * appendChild pattern every real stylesheet injector uses. */
+  css_parse_stylesheet(text, &inst->doc->sheet, vw, vh);
+  inst->dirty = true;
+}
+
+void dyn_resource_maybe_start(Instance* inst, Node* n) {
+  if (!inst || !n) return;
+  if (n->type == N_TEXT) {
+    Node* p = n->parent;
+    if (p && p->type == N_ELEMENT && (p->tag == "script" || p->tag == "style"))
+      dyn_resource_maybe_start(inst, p);
+    return;
+  }
+  if (n->type != N_ELEMENT) return;
+  if (n->tag == "script") dyn_maybe_start_script(inst, n);
+  else if (n->tag == "link") dyn_maybe_start_style_link(inst, n);
+  else if (n->tag == "style") dyn_maybe_apply_style_element(inst, n);
+}
+
+/* Walk an inserted subtree: scripts/links/styles become connected with it.
+ * include_scripts=false implements the spec rule for innerHTML/fragment
+ * insertion, where scripts are marked already-started and never execute
+ * (stylesheets and styles still apply). */
+static void dyn_scan_inserted(Instance* inst, Node* x, bool include_scripts) {
+  if (!inst || !x) return;
+  if (x->type == N_TEXT) {
+    Node* p = x->parent;
+    if (p && p->type == N_ELEMENT &&
+        (p->tag == "style" || (include_scripts && p->tag == "script")))
+      dyn_resource_maybe_start(inst, p);
+    return;
+  }
+  if (x->type == N_ELEMENT) {
+    if (x->tag == "script") {
+      if (include_scripts) dyn_maybe_start_script(inst, x);
+    } else if (x->tag == "link") {
+      dyn_maybe_start_style_link(inst, x);
+    } else if (x->tag == "style") {
+      dyn_maybe_apply_style_element(inst, x);
+    }
+  }
+  for (Node* c : x->children) dyn_scan_inserted(inst, c, include_scripts);
+}
+
 JSValue js_append_child(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (argc < 2) return JS_ThrowTypeError(ctx, "appendChild(parent, child)");
@@ -158,6 +357,7 @@ JSValue js_append_child(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
   child->parent = parent;
   parent->children.push_back(child);
 mark_dirty_node(inst, parent);
+  dyn_scan_inserted(inst, child, true);
   return JS_DupValue(ctx, argv[1]);
 }
 
@@ -180,6 +380,7 @@ JSValue js_insert_before(JSContext* ctx, JSValueConst, int argc, JSValueConst* a
   else
     parent->children.push_back(child);
 mark_dirty_node(inst, parent);
+  dyn_scan_inserted(inst, child, true);
   return JS_DupValue(ctx, argv[1]);
 }
 
@@ -344,10 +545,16 @@ JSValue js_set_attr(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
 #ifdef LAYOUT_DEBUG
   if (getenv("SQRL_PROBE")) fprintf(stderr, "[probe] set_attr node=%p name=%s\n", (void*)n, name);
 #endif
-  n->set_attr(attr_key(n, name), val ? val : "");
+  std::string key = attr_key(n, name);
+  n->set_attr(key, val ? val : "");
   JS_FreeCString(ctx, name);
   if (val) JS_FreeCString(ctx, val);
 mark_dirty_node(inst, n);
+  /* src/href/rel/type set on an already-connected script/link starts its
+   * load (the prelude's src/href setters and setAttribute all land here) */
+  if (n->type == N_ELEMENT &&
+      (key == "src" || key == "href" || key == "rel" || key == "type"))
+    dyn_resource_maybe_start(inst, n);
   return JS_UNDEFINED;
 }
 
@@ -391,6 +598,9 @@ JSValue js_set_text(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) 
       }
     }
 mark_dirty_node(inst, n);
+    /* text set on a connected script/style (directly, or via its text node
+     * child) is its insertion point when it was appended empty */
+    dyn_resource_maybe_start(inst, n->type == N_TEXT ? n->parent : n);
   }
   if (val) JS_FreeCString(ctx, val);
   return JS_UNDEFINED;
@@ -422,6 +632,8 @@ JSValue js_set_inner_html(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
         c->parent = n;
         n->children.push_back(c);
       }
+      /* fragment-inserted styles/links apply; scripts never execute */
+      for (Node* c : frag) dyn_scan_inserted(inst, c, false);
     }
 mark_dirty_node(inst, n);
   }

@@ -2,7 +2,7 @@ SQUARE - WORKED EXAMPLE: DEBUGGING A NATIVE CRASH
 =================================================
 
 This file explains, step by step, how the "why crash" investigation was done
-for the Google-page abort. It is written as a reusable tutorial, not just as a
+for the search-page abort. It is written as a reusable tutorial, not just as a
 report. The example is real: every address, symbol, byte sequence and command
 below came from the actual crash.
 
@@ -153,7 +153,7 @@ toolbar, or any of the custom UI code.
 
 It crashed in exactly the same place. Therefore:
 
-    the crash is not in the browser chrome, not in the gear icon,
+    the crash is not in the browser UI, not in the gear icon,
     not in the settings page, and not in the UI scaling code.
 
 Next, rule out the recent change. The repository had an older build in

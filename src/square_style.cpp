@@ -1473,8 +1473,9 @@ struct MatchedRule {
 /* general performance: CSS rule index by tag.
  *
  * The cascade's hot loop is collect_rules_for(), which used to walk every
- * rule in the stylesheet and try selector_matches() on each. On a Tailwind
- * page with ~5000 rules, that's 5000 selector-match attempts per element,
+ * rule in the stylesheet and try selector_matches() on each. On a
+ * utility-generated page with ~5000 rules, that's 5000 selector-match
+ * attempts per element,
  * most of which fail at the rightmost compound because the tag or class
  * doesn't match. We pre-build a hash index keyed by the *rightmost*
  * compound's tag (and "*" / "" for universal rules), so collect_rules_for
