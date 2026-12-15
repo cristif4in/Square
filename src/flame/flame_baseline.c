@@ -556,7 +556,17 @@ static void h_typeof(FlameJitState *st)
 static void h_typeof_is(FlameJitState *st)
 {
     JSValue op1 = st->sp[-1];
-    int got = js_operator_typeof(st->ctx, op1);
+    int got;
+    h_set_pc(st);
+    got = js_operator_typeof(st->ctx, op1);
+    if (got < 0) {
+        /* conversion threw (e.g. revoked proxy): leave the slot owning op1
+         * for the frame teardown, exactly like the interpreter's exception
+         * path. Freeing and overwriting here swallowed the exception and
+         * left it pending for the next operation. */
+        st->exception = 1;
+        return;
+    }
     JS_FreeValue(st->ctx, op1);
     st->sp[-1] = JS_NewBool(st->ctx, got == (int)st->param);
 }
@@ -596,6 +606,10 @@ static void h_throw(FlameJitState *st)
 static void h_is_undefined_or_null(FlameJitState *st)
 {
     uint32_t tag = (uint32_t)JS_VALUE_GET_TAG(st->sp[-1]);
+    /* the interpreter frees the operand before overwriting the slot (in
+     * the true branch the operand is an immediate, where freeing is a
+     * no-op); skipping the free leaked one reference per check */
+    JS_FreeValue(st->ctx, st->sp[-1]);
     st->sp[-1] = JS_NewBool(st->ctx, tag == (uint32_t)JS_TAG_UNDEFINED ||
                                         tag == (uint32_t)JS_TAG_NULL);
 }
@@ -603,6 +617,7 @@ static void h_is_undefined_or_null(FlameJitState *st)
 static void h_is_tag(FlameJitState *st)
 {
     uint32_t tag = (uint32_t)JS_VALUE_GET_TAG(st->sp[-1]);
+    JS_FreeValue(st->ctx, st->sp[-1]);
     st->sp[-1] = JS_NewBool(st->ctx, tag == st->param);
 }
 
@@ -723,7 +738,20 @@ static void h_set_loc(FlameJitState *st)
 {
     int idx = (int)st->param;
     JSValue *pv = st->param2 ? &st->sfp->arg_buf[idx] : &st->sfp->var_buf[idx];
-    set_value(st->ctx, pv, st->sp[-1]);
+    /* set_* ops keep the value on the stack, so the variable must hold its
+     * own reference. Storing sp[-1] directly aliases one owned reference
+     * between the variable slot and the stack slot; whichever frees last
+     * (drop, or frame teardown) double-frees it and the object's memory is
+     * reused with a NULL shape. The interpreter dups for every set op. */
+    set_value(st->ctx, pv, JS_DupValue(st->ctx, st->sp[-1]));
+}
+
+static void h_set_loc_uninitialized(FlameJitState *st)
+{
+    int idx = (int)st->param;
+    /* set_value frees the old slot value first; overwriting the tag inline
+     * would leak whatever the slot held */
+    set_value(st->ctx, &st->sfp->var_buf[idx], JS_UNINITIALIZED);
 }
 
 #define FL_MAX_OSR_HEADERS 8   /* loop-header OSR entries per function;
@@ -1430,14 +1458,8 @@ static void emit_one(FlameCmp *c, const uint8_t *pc, uint8_t op,
         break;
     case OP_set_loc_uninitialized:
         U16();
-        /* store JS_UNINITIALIZED into the var slot (no stack traffic) */
-        u32 += b->arg_count;
-        fl_mov32_ri(e, FL_RTMP0, FL_TAG_UNINITIALIZED);
-        fl_mov_mr(e, FL_RLOC, (int32_t)(u32 * FL_SZ_VALUE + FL_OFF_TAG),
-                  FL_RTMP0);
-        fl_mov32_ri(e, FL_RTMP0, 0);
-        fl_mov32_mr(e, FL_RLOC, (int32_t)(u32 * FL_SZ_VALUE + FL_OFF_U),
-                    FL_RTMP0);
+        fc_set_param(c, u32, bc_off);
+        fc_call(c, (void *)h_set_loc_uninitialized);
         break;
 
     case OP_get_var: case OP_get_var_undef:
