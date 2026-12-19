@@ -153,7 +153,7 @@ static void host_log(square_instance* inst, const std::string& msg) {
     ud = inst->log_ud;
   }
   if (fn) fn(ud, 2, msg.c_str());
-  else fprintf(stderr, "[square_tab_process] %s\n", msg.c_str());
+  else fprintf(stderr, "[tab_process] %s\n", msg.c_str());
 }
 
 static void mark_dead(square_instance* inst, const char* why) {
@@ -174,8 +174,14 @@ static void mark_dead(square_instance* inst, const char* why) {
   }
   inst->sync_cv.notify_all();
   if (!inst->destroying.load()) {
+    int tab_no = 0;
+    {
+      std::lock_guard<std::mutex> lk(g_reg_mtx);
+      for (size_t i = 0; i < g_insts.size(); i++)
+        if (g_insts[i] == inst) { tab_no = (int)i + 1; break; }
+    }
     char buf[512];
-    snprintf(buf, sizeof(buf), "tab process died (%s); reload to recover", why);
+    snprintf(buf, sizeof(buf), "tab (%d) process died; reload to recover. (%s)", tab_no, why);
     host_log(inst, buf);
   }
   if (cb && !inst->destroying.load()) cb(ud, SQ_STATE_ERROR, 0.0f, why);
@@ -225,6 +231,8 @@ static int call_sync(square_instance* inst, uint32_t type, const std::string& re
 }
 
 static void reader_loop(square_instance* inst) {
+  long dbg_frames = 0, dbg_msgs = 0;
+  auto dbg_last = std::chrono::steady_clock::now();
   for (;;) {
     uint8_t hdr[8];
     if (!read_exact_fd(inst->rfd, hdr, 8)) break;
@@ -236,6 +244,16 @@ static void reader_loop(square_instance* inst) {
     std::string payload(len, '\0');
     if (len && !read_exact_fd(inst->rfd, &payload[0], len)) break;
     PayloadReader r(payload);
+    dbg_msgs++;
+    if (type == MSG_FRAME) dbg_frames++;
+    if (sq_debug_enabled() &&
+        std::chrono::steady_clock::now() - dbg_last > std::chrono::seconds(2)) {
+      dbg_last = std::chrono::steady_clock::now();
+      char buf[256];
+      snprintf(buf, sizeof(buf), "tab reader alive: msgs=%ld frames=%ld dead=%d",
+               dbg_msgs, dbg_frames, inst->dead.load() ? 1 : 0);
+      host_log(inst, buf);
+    }
     switch (type) {
       case MSG_FRAME: {
         int32_t w = 0, h = 0, stride = 0;
@@ -385,6 +403,7 @@ static bool spawn_tab(square_instance* inst) {
   si.hStdOutput = out_w;
   si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
   std::string cmd = "\"" + exe + "\"";
+  if (sq_debug_enabled()) cmd += " --debug"; /* switch propagation to the child */
   PROCESS_INFORMATION pi;
   memset(&pi, 0, sizeof(pi));
   BOOL ok = CreateProcessA(nullptr, &cmd[0], nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
@@ -443,7 +462,8 @@ static bool spawn_tab(square_instance* inst) {
         setrlimit(RLIMIT_NOFILE, &rl);
       }
     }
-    execl(exe.c_str(), exe.c_str(), (char*)nullptr);
+    if (sq_debug_enabled()) execl(exe.c_str(), exe.c_str(), "--debug", (char*)nullptr);
+    else execl(exe.c_str(), exe.c_str(), (char*)nullptr);
     _exit(127);
   }
   if (pid < 0) {
@@ -458,7 +478,7 @@ static bool spawn_tab(square_instance* inst) {
   inst->rfd = outpipe[0];
 #endif
   inst->dead.store(false);
-  {
+  if (sq_debug_enabled()) {
     char buf[512];
     snprintf(buf, sizeof(buf), "spawned tab process: %s", exe.c_str());
     host_log(inst, buf);
@@ -524,7 +544,7 @@ static void remote_note_render(square_instance* self) {
 
 static square_instance* as_inst(square_instance* p) { return p; }
 
-/* ---------------- public C API (host side) ---------------- */
+/* public C API (host side) */
 
 square_instance* square_create(void) {
 #ifndef _WIN32
@@ -673,7 +693,15 @@ void square_load_url(square_instance* p, const char* url) {
   square_instance* inst = as_inst(p);
   if (!inst || !url) return;
   if (!ensure_alive(inst)) return; /* respawn on (re)load: crash recovery */
-  send_cmd(inst, CMD_LOAD_URL, std::string(url));
+  {
+    bool sent = send_cmd(inst, CMD_LOAD_URL, std::string(url));
+    if (sq_debug_enabled()) {
+      char buf[512];
+      snprintf(buf, sizeof(buf), "load_url sent=%d dead=%d url=%.200s", sent ? 1 : 0,
+               inst->dead.load() ? 1 : 0, url);
+      host_log(inst, buf);
+    }
+  }
 }
 
 void square_load_html(square_instance* p, const char* html_utf8, const char* base_url) {

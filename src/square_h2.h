@@ -9,7 +9,7 @@
 
 /* included inside namespace sqrl */
 
-/* ---------------- HPACK: static table (RFC 7541 Appendix A) ---------------- */
+/* HPACK: static table (RFC 7541 Appendix A) */
 struct HpackStaticEntry {
   const char* name;
   const char* value;
@@ -79,7 +79,7 @@ inline const HpackStaticEntry kHpackStatic[62] = {
     {"www-authenticate", ""},                          /* 61 */
 };
 
-/* ---------------- HPACK: dynamic table ---------------- */
+/* HPACK: dynamic table */
 struct HpackDynTable {
   std::vector<std::pair<std::string, std::string>> ring; /* front = newest */
   size_t bytes = 0;
@@ -113,7 +113,7 @@ struct HpackDynTable {
   }
 };
 
-/* ---------------- HPACK: primitives ---------------- */
+/* HPACK: primitives */
 inline bool hpack_read_int(const uint8_t* d, size_t n, size_t& pos, uint8_t prefix_bits,
                            uint32_t* out) {
   if (pos >= n) return false;
@@ -356,7 +356,7 @@ inline void hpack_encode_block(const std::vector<std::pair<std::string, std::str
   }
 }
 
-/* ---------------- frames ---------------- */
+/* frames */
 enum : uint8_t {
   H2_DATA = 0,
   H2_HEADERS = 1,

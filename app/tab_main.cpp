@@ -103,7 +103,16 @@ static void state_cb(void*, int state, float progress, const char* info) {
 
 struct Item { uint32_t type; std::string payload; };
 
-int main() {
+int main(int argc, char** argv) {
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--debug") == 0) {
+#ifdef _WIN32
+      _putenv("SQUARE_DEBUG=1");
+#else
+      setenv("SQUARE_DEBUG", "1", 1);
+#endif
+    }
+  }
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
@@ -111,14 +120,12 @@ int main() {
   signal(SIGPIPE, SIG_IGN);
 #endif
 
-  fprintf(stderr, "[square_tab_process] starting\n");
-  fflush(stderr);
+  if (sq_debug_enabled()) { fprintf(stderr, "[tab_process] starting\n"); fflush(stderr); }
   square_instance* inst = square_create();
-  if (!inst) { fprintf(stderr, "[square_tab_process] square_create failed\n"); return 1; }
+  if (!inst) { fprintf(stderr, "[tab_process] square_create failed\n"); return 1; }
   square_set_state_callback(inst, state_cb, nullptr);
   square_set_log_callback(inst, log_cb_fwd, nullptr);
-  fprintf(stderr, "[square_tab_process] engine created, entering command loop\n");
-  fflush(stderr);
+  if (sq_debug_enabled()) { fprintf(stderr, "[tab_process] engine created, entering command loop\n"); fflush(stderr); }
 
   std::mutex q_mtx;
   std::condition_variable q_cv;
@@ -154,7 +161,14 @@ int main() {
   int last_state = -1, last_pw = -1, last_ph = -1, last_scroll = -1, last_threads = -1;
   std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
 
+  long tick_iters = 0, tick_items = 0, tick_meta = 0, tick_frames = 0;
+  size_t last_drain = 0;
   while (!eof.load() && !shutdown) {
+    if (sq_debug_enabled() && ++tick_iters % 120 == 0) {
+      fprintf(stderr, "[tab_process] tick iters=%ld items=%ld meta=%ld frames=%ld active=%d last_drain=%zu\n",
+              tick_iters, tick_items, tick_meta, tick_frames, active ? 1 : 0, last_drain);
+      fflush(stderr);
+    }
     {
       std::unique_lock<std::mutex> lk(q_mtx);
       q_cv.wait_for(lk, std::chrono::milliseconds(16),
@@ -165,6 +179,8 @@ int main() {
       std::lock_guard<std::mutex> lk(q_mtx);
       items.swap(queue);
     }
+    tick_items += (long)items.size();
+    last_drain = items.size();
     for (auto& it : items) {
       PayloadReader r(it.payload);
       uint32_t seq = 0;
@@ -274,6 +290,7 @@ int main() {
         put_i32(pl, state); put_i32(pl, pw); put_i32(pl, ph);
         put_i32(pl, scroll); put_i32(pl, threads);
         put_str(pl, title); put_str(pl, url);
+        tick_meta++;
         send_msg(MSG_META, pl);
       }
       const char* sc = square_get_setting(inst, "ui.scale");
@@ -295,6 +312,7 @@ int main() {
         pl.reserve(12 + frame_buf.size());
         put_i32(pl, vw); put_i32(pl, vh); put_i32(pl, vw * 4);
         pl.append((const char*)frame_buf.data(), frame_buf.size());
+        tick_frames++;
         send_msg(MSG_FRAME, pl);
       }
     }

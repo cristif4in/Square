@@ -1896,7 +1896,7 @@ static int flame_compile_tier(JSContext *ctx, JSFunctionBytecode *b,
         goto fail;
     if (!e->ok) { flame_log(FLAME_LOG_TIER, "body ok but e.ok=0?"); goto fail; }
 
-    /* ---- out-of-line deopt trampolines ----
+    /* out-of-line deopt trampolines
      * guard-failure landings: set exit_kind=3 + resume pc, publish sp,
      * exit to the wrapper (which resumes in the interpreter) */
     {
@@ -1923,7 +1923,7 @@ static int flame_compile_tier(JSContext *ctx, JSFunctionBytecode *b,
     fl_jmp(e, c.epilogue);
     if (!e->ok) { flame_log(FLAME_LOG_TIER, "implicit-return emission failed"); goto fail; }
 
-    /* ---- epilogue ----
+    /* epilogue
      * write sp back, restore regs, return 0. */
     fl_bind(e, c.epilogue);
     fl_mov_mr(e, FL_RSTATE, FL_OFF_SP, FL_RSP);
@@ -1932,7 +1932,7 @@ static int flame_compile_tier(JSContext *ctx, JSFunctionBytecode *b,
     fl_pop(e, FL_RSTATE);
     fl_ret(e);
 
-    /* ---- OSR entry stubs (one per loop header) ----
+    /* OSR entry stubs (one per loop header)
      * C-callable: int stub(FlameJitState *st) — loads the live frame
      * pointers from the state, pushes the callee-saved regs the epilogue
      * expects, and jumps into the loop header code. */

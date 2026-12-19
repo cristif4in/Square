@@ -8,6 +8,7 @@
 #define SQUARE_TAB_IPC_H
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -98,6 +99,19 @@ struct PayloadReader {
   }
   size_t remaining() const { return n - off; }
 };
+
+/* Debug switch: the host's --debug flag is propagated to
+ * tab child processes via the SQUARE_DEBUG environment variable and an
+ * explicit --debug argv entry. Verbose tracing (per-tab ticks, reader
+ * heartbeats, load traces, engine DEBUG logs) is gated on this; errors
+ * and necessary lifecycle lines (spawn failure, tab died) always print. */
+inline bool sq_debug_enabled() {
+  static const bool on = []() {
+    const char* e = getenv("SQUARE_DEBUG");
+    return e && *e && !(e[0] == '0' && e[1] == '\0');
+  }();
+  return on;
+}
 
 } /* namespace tabipc */
 

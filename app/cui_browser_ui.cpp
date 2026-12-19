@@ -8,9 +8,7 @@
 #define SQUARE_REMOTE_BROWSER 1 /* remote-instance backend, see square.h */
 #include <square.h>
 
-// ---------------------------------------------------------------------------
 // X11 / Win32 virtual-key -> CUI key mapping (shared by both platforms)
-// ---------------------------------------------------------------------------
 
 static bool is_modifier_vk(int vk) {
     switch (vk) {
@@ -81,9 +79,7 @@ static int cui_key_from_vk(int vk) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Init / shutdown / resize
-// ---------------------------------------------------------------------------
 
 void cui_ui_init(CUIBrowserUI& cui) {
     cui.sw = cui_sw_create();
@@ -146,9 +142,7 @@ void cui_ui_set_scale(CUIBrowserUI& cui, float scale) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Frame lifecycle
-// ---------------------------------------------------------------------------
 
 float cui_ui_begin_frame(CUIBrowserUI& cui) {
     double now = cui.ui ? cui_time(cui.ui) : 0.0;
@@ -180,7 +174,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     cui.active_tab = (active_tab < (size_t)tab_count) ? active_tab : 0;
     cui.any_loading = any_loading;
 
-    // ---- Toolbar column: dark background, full width, fixed height ----
+    // Toolbar column: dark background, full width, fixed height
     cui_color bg = CUI_TOKEN_COLOR(CUI_TOKEN_BACKGROUND);  // dark ~#101820
     cui_box col{};
     col.dir = CUI_COLUMN;
@@ -191,7 +185,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     col.gap = 0;
     cui_box_begin(cui.ui, &col);
 
-    // ==== Tab strip row ====
+    // Tab strip row
     cui_box tabs_row{};
     tabs_row.height = CUI_PX(30);
     tabs_row.pad_left = 8;
@@ -246,7 +240,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     // Gap between tab strip and address row
     cui_gap(cui.ui, 3);
 
-    // ==== Address row ====
+    // Address row
     cui_box addr_row{};
     addr_row.height = CUI_PX(28);
     addr_row.gap = 4;
@@ -325,9 +319,7 @@ void cui_ui_render(CUIBrowserUI& cui) {
                   cui.stride, CUI_SW_BGRA);
 }
 
-// ---------------------------------------------------------------------------
 // Input feeding
-// ---------------------------------------------------------------------------
 
 void cui_ui_input_mouse_move(CUIBrowserUI& cui, float x_px, float y_px) {
     if (cui.ui) cui_input_mouse_move(cui.ui, x_px / cui.ui_scale, y_px / cui.ui_scale);

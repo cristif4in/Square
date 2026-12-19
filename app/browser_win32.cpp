@@ -28,10 +28,10 @@
 #  define GET_WHEEL_DELTA_WPARAM(w) ((short)HIWORD(w))
 #endif
 
-/* ------------------------------------------------------------------------
+/*
    Per-window state (Win32-specific GDI resources live here; cross-platform
    CUI state lives in g_cui).
-   ------------------------------------------------------------------------ */
+ */
 
 struct Tab {
   square_instance* inst = nullptr;

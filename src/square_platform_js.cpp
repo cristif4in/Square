@@ -458,7 +458,7 @@ if (typeof window === 'undefined') {
 }
 (function() {
 "use strict";
-// ---- Node handles are opaque objects with .ptr = unique id; C primitives global ----
+// Node handles are opaque objects with .ptr = unique id; C primitives global
 const C = globalThis.__sq;
 
 let nodeCounter = 1;
@@ -1025,7 +1025,7 @@ class SQFragment extends SQNode {
   }
 }
 
-// ---- events ----
+// events
 const eventListeners = new Map(); // key: nodeptr + type -> Set<fn>
 
 function listenerKey(node, type) {
@@ -1253,7 +1253,7 @@ globalThis.KeyboardEvent = SQKeyboardEvent;
 globalThis.FocusEvent = SQFocusEvent;
 globalThis.InputEvent = SQInputEvent;
 
-/* ---- focus system helpers ---- */
+/* focus system helpers */
 function __sqIsFocusable(el) {
   if (!el || el.nodeType !== 1) return false;
   if (el.hasAttribute && el.hasAttribute('disabled')) return false;
@@ -1392,7 +1392,7 @@ globalThis.__sq_handle_key = function (vk, down, mods) {
   } catch (e) { return false; }
 };
 
-// ---- document ----
+// document
 class SQDocument extends SQNode {
   constructor() { super(globalThis.__sq_doc_ptr); }
   get nodeType() { return 9; }
@@ -1619,7 +1619,7 @@ class SQDocument extends SQNode {
   }
 }
 
-// ---- window / globals ----
+// window / globals
 class SQLocation {
   constructor(href) {
     const m = /^([a-z]+):\/\/([^\/?#]+)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(href) || [null, 'https:', '', '/', '', ''];
@@ -1766,8 +1766,8 @@ const navigator = {
   maxTouchPoints: 0,
   vendor: 'Square',
   appVersion: '5.0',
-  appName: 'Netscape',
-  product: 'Gecko',
+  appName: 'Square',
+  product: 'Square',
   onLine: true,
   cookieEnabled: true,
   webdriver: false,
@@ -1788,16 +1788,14 @@ const navigator = {
   },
   userAgentData: {
     brands: [
-      { brand: 'Chromium', version: '131' },
-      { brand: 'Not_A Brand', version: '24' },
-      { brand: 'Google Chrome', version: '131' }
+      { brand: 'Square', version: '1' }
     ],
     mobile: false, platform: 'Windows',
     getHighEntropyValues() {
       return Promise.resolve({
         architecture: 'x86', bitness: '64', model: '', platform: 'Windows',
-        platformVersion: '10.0.0', uaFullVersion: '131.0.0.0',
-        fullVersionList: [{ brand: 'Chromium', version: '131.0.0.0' }]
+        platformVersion: '10.0.0', uaFullVersion: '1.0.0.0',
+        fullVersionList: [{ brand: 'Square', version: '1.0.0.0' }]
       });
     },
     toJSON() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; }
@@ -2087,7 +2085,7 @@ class URLShim {
   static revokeObjectURL() {}
 }
 
-// ---- forms (GET submission) ----
+// forms (GET submission)
 function __sqFormElements(form) {
   const out = [];
   const walk = (n) => {
@@ -2538,7 +2536,7 @@ globalThis.SQDocument = SQDocument;
 globalThis.__sq_wrap = wrap;
 globalThis.__sq_event_listeners = listeners;
 
-// ---- Intl polyfill (QuickJS lacks it; enough for i18n libraries) ----
+// Intl polyfill (QuickJS lacks it; enough for i18n libraries)
 if (typeof globalThis.Intl === 'undefined') {
   class NumberFormatPolyfill {
     constructor(locale, opts) { this._locale = (locale && String(locale)) || 'en-US'; this._opts = opts || {}; }
@@ -2612,7 +2610,7 @@ if (typeof globalThis.Intl === 'undefined') {
   };
 }
 
-// ---- document readiness lifecycle ----
+// document readiness lifecycle
 globalThis.__sq_ready_state = 'loading';
 try {
   Object.defineProperty(document, 'readyState', {
@@ -2785,7 +2783,7 @@ try {
   }
 } catch (e) {}
 
-/* ---- Fetch API primitives (Headers / Request / Response) ----
+/* Fetch API primitives (Headers / Request / Response)
  * Page bootstraps and many analytics bundles construct a Request before
  * calling fetch; without these they throw "Request is not defined". */
 class SQHeaders {
@@ -3329,8 +3327,8 @@ class SQReadableStream {
 }
 globalThis.ReadableStream = SQReadableStream;
 
-/* ---- mutation notification: wrap the C DOM bindings so MutationObserver
- * observers see childList / attributes / characterData changes ---- */
+/* mutation notification: wrap the C DOM bindings so MutationObserver
+ * observers see childList / attributes / characterData changes */
 (function () {
   const W = (p) => { try { return p === null || p === undefined ? null : wrap(p); } catch (e) { return null; } };
   const wrapMut = (name, notify) => {
