@@ -110,6 +110,10 @@ struct square_instance {
   std::atomic<bool> destroying{false};
   std::atomic<bool> active{true};
   std::atomic<int> cursor_cached{0};
+  std::mutex cursor_query_mtx;
+  float cursor_query_x = 0, cursor_query_y = 0;
+  std::chrono::steady_clock::time_point cursor_query_at{};
+  bool cursor_query_pending = false;
   std::atomic<int> scrollbar_hit_cached{0};
 #ifdef _WIN32
   HANDLE proc = nullptr;
@@ -330,6 +334,8 @@ static void reader_loop(square_instance* inst) {
         if (r.u32(seq) && r.i32(v)) {
           if (seq == kSeqCursor) {
             inst->cursor_cached.store(v);
+            std::lock_guard<std::mutex> lk(inst->cursor_query_mtx);
+            inst->cursor_query_pending = false;
           } else if (seq == kSeqScrollbarHit) {
             inst->scrollbar_hit_cached.store(v);
           } else if (seq == kSeqScrollbarDrag) {
@@ -881,10 +887,26 @@ void square_send_mouse_leave(square_instance* p) {
 int square_cursor_at(square_instance* p, float x, float y) {
   square_instance* inst = as_inst(p);
   if (!inst || inst->dead.load()) return inst ? inst->cursor_cached.load() : 0;
-  std::string pl;
-  put_u32(pl, kSeqCursor);
-  put_f32(pl, x); put_f32(pl, y);
-  send_cmd(inst, CMD_CURSOR_AT, pl);
+  bool query = false;
+  {
+    std::lock_guard<std::mutex> lk(inst->cursor_query_mtx);
+    auto now = std::chrono::steady_clock::now();
+    bool moved = x != inst->cursor_query_x || y != inst->cursor_query_y;
+    bool refresh = now - inst->cursor_query_at >= std::chrono::milliseconds(200);
+    if (!inst->cursor_query_pending && (moved || refresh)) {
+      inst->cursor_query_x = x;
+      inst->cursor_query_y = y;
+      inst->cursor_query_at = now;
+      inst->cursor_query_pending = true;
+      query = true;
+    }
+  }
+  if (query) {
+    std::string pl;
+    put_u32(pl, kSeqCursor);
+    put_f32(pl, x); put_f32(pl, y);
+    send_cmd(inst, CMD_CURSOR_AT, pl);
+  }
   return inst->cursor_cached.load();
 }
 

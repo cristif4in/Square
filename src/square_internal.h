@@ -398,6 +398,7 @@ struct ComputedStyle {
   bool has_3d = false;                   /* transform uses 3D functions */
   Length tx_ox, tx_oy;                   /* transform-origin, default 50% 50% */
   ObjectFit object_fit = FIT_FILL;
+  std::string cursor = "auto";
   float aspect_ratio = 0;                /* width/height, 0 = none */
   float blur_px = 0;
   float backdrop_blur_px = 0;

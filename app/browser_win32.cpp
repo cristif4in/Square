@@ -457,6 +457,13 @@ static HCURSOR page_cursor(float x, float y) {
   switch (square_cursor_at(inst, x, y)) {
     case 1: return LoadCursor(nullptr, IDC_HAND);
     case 2: return LoadCursor(nullptr, IDC_IBEAM);
+    case 3: return LoadCursor(nullptr, IDC_WAIT);
+    case 4: return LoadCursor(nullptr, IDC_CROSS);
+    case 5: return LoadCursor(nullptr, IDC_SIZEALL);
+    case 6: return LoadCursor(nullptr, IDC_NO);
+    case 7: return LoadCursor(nullptr, IDC_SIZEWE);
+    case 8: return LoadCursor(nullptr, IDC_SIZENS);
+    case 9: return LoadCursor(nullptr, IDC_HELP);
     default: return LoadCursor(nullptr, IDC_ARROW);
   }
 }
@@ -509,6 +516,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER: {
       render_frame();
       ui_apply_scale(hwnd);
+      POINT pt;
+      GetCursorPos(&pt);
+      ScreenToClient(hwnd, &pt);
+      if (pt.y >= toolbar_px() && pt.x >= 0 && pt.x < g_vw)
+        SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }

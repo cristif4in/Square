@@ -7,6 +7,7 @@
 #include <X11/Xutil.h>
 #include <X11/Xatom.h>
 #include <X11/keysym.h>
+#include <X11/cursorfont.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -64,6 +65,10 @@ struct BrowserUI {
   double ui_scale = 1.0;
   int win_w = 0, win_h = 0;
   int image_w = 0, image_h = 0;
+  Cursor cursors[10] = {};
+  int cursor_kind = -1;
+  float pointer_x = 0, pointer_y = 0;
+  bool pointer_valid = false;
   CUIBrowserUI cui;
   square_instance* inst = nullptr;
   int last_state = -1;
@@ -76,6 +81,35 @@ struct BrowserUI {
 };
 
 static int sp(BrowserUI& ui, int v) { return (int)std::lround((double)v * ui.ui_scale); }
+
+static unsigned int x11_cursor_shape(int kind) {
+  static const unsigned int shapes[] = {
+      XC_left_ptr, XC_hand2, XC_xterm, XC_watch, XC_crosshair,
+      XC_fleur, XC_pirate, XC_sb_h_double_arrow, XC_sb_v_double_arrow,
+      XC_question_arrow};
+  if (kind < 0 || kind >= (int)(sizeof(shapes) / sizeof(shapes[0]))) kind = 0;
+  return shapes[kind];
+}
+
+static void x11_set_cursor(BrowserUI& ui, int kind) {
+  if (kind < 0 || kind >= 10) kind = 0;
+  if (ui.cursor_kind == kind) return;
+  if (!ui.cursors[kind]) ui.cursors[kind] = XCreateFontCursor(ui.dpy, x11_cursor_shape(kind));
+  if (ui.cursors[kind]) XDefineCursor(ui.dpy, ui.win, ui.cursors[kind]);
+  ui.cursor_kind = kind;
+}
+
+static int cui_cursor_kind(BrowserUI& ui) {
+  switch (ui.cui.ui ? cui_get_cursor(ui.cui.ui) : CUI_CURSOR_ARROW) {
+    case CUI_CURSOR_HAND: return 1;
+    case CUI_CURSOR_TEXT: return 2;
+    case CUI_CURSOR_RESIZE_EW: return 7;
+    case CUI_CURSOR_RESIZE_NS: return 8;
+    case CUI_CURSOR_MOVE: return 5;
+    case CUI_CURSOR_NOT_ALLOWED: return 6;
+    default: return 0;
+  }
+}
 
 static int tab_w(BrowserUI& ui) {
   int base = sp(ui, 220);
@@ -417,12 +451,20 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         }
       } else if (ev.type == MotionNotify) {
         float mx = (float)ev.xmotion.x, my = (float)ev.xmotion.y;
+        ui.pointer_x = mx;
+        ui.pointer_y = my;
+        ui.pointer_valid = true;
         if (ui.drag_sb) {
           square_scrollbar_drag(ui.cur_inst(), ev.xmotion.y - (int)kToolbarHeight);
+          x11_set_cursor(ui, 8);
         } else if (cui_ui_is_over_toolbar(ui.cui, mx, my)) {
           cui_ui_input_mouse_move(ui.cui, mx, my);
+          x11_set_cursor(ui, cui_cursor_kind(ui));
         } else if (ev.xmotion.y >= (int)kToolbarHeight) {
           square_send_mouse_move(ui.cur_inst(), mx, my - (float)kToolbarHeight);
+          x11_set_cursor(ui, square_cursor_at(ui.cur_inst(), mx, my - (float)kToolbarHeight));
+        } else {
+          x11_set_cursor(ui, 0);
         }
       } else if (ev.type == ButtonRelease && ev.xbutton.button == Button1) {
         bool was_sb = ui.drag_sb;
@@ -464,6 +506,16 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
       } else if (ev.type == FocusOut) {
         cui_ui_input_focus(ui.cui, false);
       }
+    }
+
+    if (ui.pointer_valid) {
+      if (cui_ui_is_over_toolbar(ui.cui, ui.pointer_x, ui.pointer_y))
+        x11_set_cursor(ui, cui_cursor_kind(ui));
+      else if (ui.pointer_y >= (float)(int)kToolbarHeight)
+        x11_set_cursor(ui, square_cursor_at(ui.cur_inst(), ui.pointer_x,
+                                           ui.pointer_y - (float)kToolbarHeight));
+      else
+        x11_set_cursor(ui, 0);
     }
 
     /* CUI frame */
@@ -545,6 +597,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
   }
 
   if (ui.img) XDestroyImage(ui.img);
+  for (Cursor cursor : ui.cursors) if (cursor) XFreeCursor(dpy, cursor);
   XFreeGC(dpy, ui.gc);
   XDestroyWindow(dpy, win);
   XCloseDisplay(dpy);
