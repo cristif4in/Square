@@ -2,6 +2,8 @@
 #include "square_platform_internal.h"
 #include "square_layout_internal.h"
 #include "assets/browser_settings_html.h"
+#include "assets/err_connection_timed_out_html.h"
+#include "assets/err_connection_timed_out_png.h"
 
 #include <algorithm>
 #include <atomic>
@@ -853,6 +855,78 @@ bool looks_like_html_document(const std::string& code, const std::string& ctype)
   return false;
 }
 
+/* Document fetch with a hard 30s deadline: if the origin has not
+ * responded within 30 seconds the fetch is cancelled and the caller
+ * serves the built-in ERR_CONNECTION_TIMED_OUT page (same pattern as
+ * browser:settings). Fast failures return as-is (not a timeout), and
+ * loads that complete within the deadline are unaffected. */
+static std::string base64_encode_bytes(const uint8_t* data, size_t len) {
+  static const char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((len + 2) / 3) * 4);
+  for (size_t i = 0; i < len; i += 3) {
+    size_t rem = len - i;
+    uint32_t v = (uint32_t)data[i] << 16;
+    if (rem > 1) v |= (uint32_t)data[i + 1] << 8;
+    if (rem > 2) v |= (uint32_t)data[i + 2];
+    out.push_back(kAlphabet[(v >> 18) & 63]);
+    out.push_back(kAlphabet[(v >> 12) & 63]);
+    out.push_back(rem > 1 ? kAlphabet[(v >> 6) & 63] : '=');
+    out.push_back(rem > 2 ? kAlphabet[v & 63] : '=');
+  }
+  return out;
+}
+
+static std::string error_page_html(const std::string& failed_url) {
+  std::string html = kErrConnectionTimedOutHtml;
+  /* embed the PNG as a data URI at runtime (the .html file is untouched) */
+  std::string uri = "data:image/png;base64," +
+      base64_encode_bytes(kErrConnectionTimedOutPng, sizeof(kErrConnectionTimedOutPng));
+  for (size_t pos = html.find("err_connection_timed_out.png"); pos != std::string::npos;
+       pos = html.find("err_connection_timed_out.png", pos + uri.size()))
+    html.replace(pos, strlen("err_connection_timed_out.png"), uri);
+  /* name the failed host in the message (escaped: it comes from the URL) */
+  std::string sch, host, port, pq;
+  if (url_split(failed_url, &sch, &host, &port, &pq) && !host.empty()) {
+    std::string esc;
+    for (char c : host) {
+      if (c == '&') esc += "&amp;";
+      else if (c == '<') esc += "&lt;";
+      else if (c == '>') esc += "&gt;";
+      else if (c == '"') esc += "&quot;";
+      else esc.push_back(c);
+    }
+    const std::string needle = "<strong>example.com</strong>";
+    size_t pos = html.find(needle);
+    if (pos != std::string::npos) html.replace(pos, needle.size(), "<strong>" + esc + "</strong>");
+  }
+  return html;
+}
+
+static HttpResult fetch_document_timed(Instance* inst, const std::string& url, bool* timed_out) {
+  *timed_out = false;
+  struct Job { HttpResult res; std::atomic<bool> done{false}; };
+  auto job = std::make_shared<Job>();
+  std::thread worker([inst, url, job]() {
+    job->res = fetch_sync(inst, url);
+    job->done = true;
+  });
+  auto t0 = std::chrono::steady_clock::now();
+  while (!job->done.load()) {
+    if (inst->cancel.load()) break; /* user/destroy cancellation: not a timeout */
+    if (std::chrono::steady_clock::now() - t0 >= std::chrono::seconds(30)) {
+      *timed_out = true;
+      inst->cancel = true; /* abort in-flight connect/read loops */
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  worker.join();
+  if (*timed_out) inst->cancel = false; /* error document proceeds on this instance */
+  return job->res;
+}
+
 void page_main(Instance* inst, std::string url) {
   /* Settings capability is per-document: cleared here and re-granted only
    * by the native browser:settings branch below. */
@@ -890,7 +964,17 @@ void page_main(Instance* inst, std::string url) {
      * (including history.pushState) can never set it. */
     inst->settings_trusted = true;
   } else {
-    res = fetch_sync(inst, url);
+    bool timed_out = false;
+    res = fetch_document_timed(inst, url, &timed_out);
+    if (timed_out) {
+      std::string html = error_page_html(url);
+      res = HttpResult();
+      res.ok = true;
+      res.status = 200;
+      res.final_url = url; /* address bar keeps the failed URL */
+      res.body.assign(html.begin(), html.end());
+      engine_log(2, "document load timed out after 30s: %s", url.c_str());
+    }
   }
   if (!res.ok) {
     engine_log(3, "load failed: %s", res.err.c_str());
