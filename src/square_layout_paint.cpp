@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
+#include <mutex>
 
 namespace sqrl {
 
@@ -1028,11 +1029,37 @@ RendererBackend* cpu_renderer_backend() {
   return &backend;
 }
 
+RendererBackend* configured_renderer_backend() {
+  enum class Mode { Auto, Cpu, Gpu };
+  static std::once_flag once;
+  static Mode requested = Mode::Auto;
+  static const char* mode_name = "auto";
+  std::call_once(once, []() {
+    const char* value = std::getenv("SQRL_RENDERER");
+    if (value && (std::strcmp(value, "cpu") == 0 || std::strcmp(value, "CPU") == 0)) {
+      requested = Mode::Cpu;
+      mode_name = "cpu";
+    } else if (value && (std::strcmp(value, "gpu") == 0 || std::strcmp(value, "GPU") == 0)) {
+      requested = Mode::Gpu;
+      mode_name = "gpu";
+    } else if (value && *value && std::strcmp(value, "auto") != 0 && std::strcmp(value, "AUTO") != 0) {
+      engine_log(2, "[renderer] unknown SQRL_RENDERER mode '%s'; using auto", value);
+    }
+    RendererBackend* backend = cpu_renderer_backend();
+    if (requested == Mode::Gpu)
+      engine_log(2, "[renderer] requested=%s selected=%s reason=no GPU backend is available; using CPU fallback",
+                 mode_name, backend->name());
+    else
+      engine_log(1, "[renderer] requested=%s selected=%s", mode_name, backend->name());
+  });
+  return cpu_renderer_backend();
+}
+
 void paint_document(Document* doc, Box* root, Surface* surface, ImageCacheView* images,
                     float scroll_y, const TextSelection* selection, const Rect* clip) {
   RendererBackend* backend = surface && surface->renderer
                                  ? surface->renderer
-                                 : cpu_renderer_backend();
+                                 : configured_renderer_backend();
   backend->paint_document(doc, root, surface, images, scroll_y, selection, clip);
 }
 

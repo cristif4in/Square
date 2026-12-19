@@ -767,6 +767,7 @@ class RendererBackend {
                               const TextSelection* selection, const Rect* clip) = 0;
 };
 RendererBackend* cpu_renderer_backend();
+RendererBackend* configured_renderer_backend();
 
 /* layout entry (square_layout_*.cpp) */
 struct ImageCacheView {
