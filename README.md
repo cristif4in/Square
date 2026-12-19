@@ -16,7 +16,7 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
 <table>
   <tr>
     <td align="center" valign="top">
-      <img width="480" alt="google.com in Square" src="https://github.com/user-attachments/assets/a08b0775-ee43-41e9-813a-6ad81adcfb7a" /><br />
+      <img width="1280" height="644" alt="{BE7BAA89-E0DF-46FF-942E-6CA3CDDAEF64}" src="https://github.com/user-attachments/assets/dfa19123-28fa-46bc-bc66-a0a68b0ca2e3" /><br />
       <sub><b>google.com (06/12/2026)</b></sub>
     </td>
     <td align="center" valign="top">
