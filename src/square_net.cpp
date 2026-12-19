@@ -34,6 +34,7 @@
 #else
 #  include <fcntl.h>
 #  include <netdb.h>
+#  include <netinet/in.h>
 #  include <poll.h>
 #  include <sys/socket.h>
 #  include <sys/types.h>
@@ -459,7 +460,70 @@ struct TcpSocket {
   bool valid() const { return fd >= 0; }
 };
 
-static int tcp_connect_timeout(const std::string& host, const std::string& port, int timeout_ms, std::string* err) {
+/* SSRF guard (socket layer): true when the address is loopback, private,
+ * link-local, CGNAT, ULA, multicast/reserved, documentation or otherwise
+ * non-public. Address families we do not understand fail closed. */
+static bool ip4_is_nonpublic(const uint8_t* b) {
+  unsigned b0 = b[0], b1 = b[1], b2 = b[2];
+  if (b0 == 0 || b0 == 10 || b0 == 127) return true;                  /* 0/8, 10/8, 127/8 */
+  if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;                 /* 172.16/12 */
+  if (b0 == 192 && b1 == 168) return true;                            /* 192.168/16 */
+  if (b0 == 169 && b1 == 254) return true;                            /* link-local */
+  if (b0 == 100 && (b1 & 0xc0) == 64) return true;                    /* 100.64/10 CGNAT */
+  if (b0 == 192 && b1 == 0 && b2 == 0) return true;                   /* 192.0.0/24 */
+  if (b0 == 192 && b1 == 0 && b2 == 2) return true;                   /* TEST-NET-1 */
+  if (b0 == 198 && b1 == 51 && b2 == 100) return true;                /* TEST-NET-2 */
+  if (b0 == 203 && b1 == 0 && b2 == 113) return true;                 /* TEST-NET-3 */
+  if (b0 == 198 && (b1 & 0xfe) == 18) return true;                    /* 198.18/15 benchmarking */
+  if (b0 >= 224) return true;                                         /* multicast/reserved/broadcast */
+  return false;
+}
+
+static bool sockaddr_is_nonpublic(const struct sockaddr* sa) {
+  if (!sa) return true;
+  if (sa->sa_family == AF_INET) {
+    const struct sockaddr_in* sin = (const struct sockaddr_in*)sa;
+    uint8_t b[4];
+    memcpy(b, &sin->sin_addr, 4);
+    return ip4_is_nonpublic(b);
+  }
+  if (sa->sa_family == AF_INET6) {
+    const struct sockaddr_in6* sin6 = (const struct sockaddr_in6*)sa;
+    uint8_t b_storage[16];
+    memcpy(b_storage, &sin6->sin6_addr, 16); /* s6_addr is POSIX-only spelling */
+    const uint8_t* b = b_storage;
+    /* IPv4-mapped ::ffff:a.b.c.d and NAT64 64:ff9b::/96: embedded v4 decides */
+    bool mapped = b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 &&
+                  b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0xff && b[11] == 0xff;
+    bool nat64 = b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 0 &&
+                 b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0;
+    if (mapped || nat64) return ip4_is_nonpublic(b + 12);
+    if (b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1)
+      return true; /* 64:ff9b:1::/48 local-use NAT64 */
+    if (b[0] == 0x20 && b[1] == 0x02) return ip4_is_nonpublic(b + 2); /* 6to4 embeds v4 */
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0)
+      return ip4_is_nonpublic(b + 4); /* Teredo server v4 */
+    bool all_zero = true, is_loopback = true;
+    for (int i = 0; i < 16; i++) {
+      if (b[i]) all_zero = false;
+      if (i < 15 && b[i]) is_loopback = false;
+    }
+    if (all_zero) return true;                  /* :: unspecified */
+    if (is_loopback && b[15] == 1) return true; /* ::1 */
+    if ((b[0] & 0xfe) == 0xfc) return true;     /* fc00::/7 unique-local */
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true; /* fe80::/10 link-local */
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0) return true; /* fec0::/10 site-local (deprecated) */
+    if (b[0] == 0xff) return true;              /* multicast */
+    if (b[0] == 0x01 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 &&
+        b[6] == 0 && b[7] == 0)
+      return true;                              /* 100::/64 discard-only */
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true; /* 2001:db8::/32 docs */
+    return false;
+  }
+  return true; /* unknown family: fail closed when the guard is on */
+}
+
+static int tcp_connect_timeout(const std::string& host, const std::string& port, int timeout_ms, std::string* err, bool block_private_addrs = false) {
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -471,6 +535,21 @@ static int tcp_connect_timeout(const std::string& host, const std::string& port,
   int rc = getaddrinfo(host.c_str(), port.c_str(), &hints, &res);
 #endif
   if (rc != 0 || !res) { if (err) *err = "DNS lookup failed for " + host; return -1; }
+  if (block_private_addrs) {
+    /* Validate every address from this lookup before connecting to any of
+     * them. The connect loop below consumes this same addrinfo list (no
+     * second resolution), so the checked addresses are the ones that get
+     * connected to -- no DNS-rebinding TOCTOU. net_http_get reconnects
+     * through here on every redirect hop and retry, so each hop is
+     * re-validated at the socket layer. */
+    for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
+      if (sockaddr_is_nonpublic(ai->ai_addr)) {
+        freeaddrinfo(res);
+        if (err) *err = "request to a local address is blocked";
+        return -1;
+      }
+    }
+  }
   int fd = -1;
   std::string last_err = "connect failed";
   for (struct addrinfo* ai = res; ai; ai = ai->ai_next) {
@@ -1389,7 +1468,7 @@ static bool conn_reusable(const HttpResult& r) {
 
 HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& extra_headers,
                         const std::string& method, int timeout_ms, CookieJar* jar,
-                        const std::atomic<bool>* cancel) {
+                        const std::atomic<bool>* cancel, bool block_private_addrs) {
   HttpResult out;
   std::string current = url;
   for (int hop = 0; hop < 8; hop++) {
@@ -1428,7 +1507,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
     req += "\r\n";
 
     TcpSocket sock;
-    sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+    sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
     if (!sock.valid()) return out;
 
 #ifndef _WIN32
@@ -1438,14 +1517,14 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
        * handshake entirely). h2 sessions are never pooled (single stream),
        * so a pooled conn is always spoken to over HTTP/1.1. */
       PooledConn pc;
-      if (pool_take(ckey, &pc)) {
+      if (!block_private_addrs && pool_take(ckey, &pc)) {
         TlsSession* t = (TlsSession*)pc.tls;
         StreamOps io;
         io.read = [t](char* d, size_t n) { return tls_read(d, n, t); };
         io.write = [t](const char* d, size_t n) { return tls_write(d, n, t); };
         HttpResult res;
         if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel)) {
-          if (conn_reusable(res)) pool_put(&pc);
+          if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);
           else conn_close(&pc);
           std::string loc = res.header("Location");
           if ((res.status >= 301 && res.status <= 303) || res.status == 307 || res.status == 308) {
@@ -1472,7 +1551,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
       for (int attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) {
           sock.close_fd();
-          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
           if (!sock.valid()) return out;
         }
         TlsSession* tls = nullptr;
@@ -1495,7 +1574,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
             /* h2 failed at the protocol level, fall back to HTTP/1.1 */
             delete tls;
             sock.close_fd(); /* close the h2 connection's raw socket */
-            sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+            sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
             if (!sock.valid()) return out;
             TlsSession* tls2 = nullptr;
             if (!https_session(sock, host, timeout_ms, &tls2, &out.err, nullptr)) return out;
@@ -1531,7 +1610,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
             return out;
           }
           /* h1.1 session: hand it to the pool when the server allows keep-alive */
-          if (conn_reusable(res)) {
+          if (!block_private_addrs && conn_reusable(res)) {
             PooledConn fpc;
             fpc.key = ckey;
             fpc.fd = sock.fd;
@@ -1567,14 +1646,14 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
       /* attempt 0: reuse a pooled Schannel session (skips the TCP+TLS
        * handshake entirely) */
       PooledConn pc;
-      if (pool_take(ckey, &pc)) {
+      if (!block_private_addrs && pool_take(ckey, &pc)) {
         SchannelStream* t = (SchannelStream*)pc.tls;
         StreamOps io;
         io.read = [t](char* d, size_t n) { return t->read(d, n); };
         io.write = [t](const char* d, size_t n) { return t->write(d, n); };
         HttpResult res;
         if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel)) {
-          if (conn_reusable(res)) pool_put(&pc);
+          if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);
           else conn_close(&pc);
           std::string loc = res.header("Location");
           if ((res.status >= 301 && res.status <= 303) || res.status == 307 || res.status == 308) {
@@ -1597,7 +1676,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
       for (int attempt = 0; attempt < 2; attempt++) {
         if (attempt > 0) {
           sock.close_fd();
-          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
           if (!sock.valid()) return out;
         }
         SchannelStream* tls = new SchannelStream();
@@ -1627,7 +1706,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         }
         /* h1.1 session: hand it to the pool when the server allows keep-alive;
          * the session object keeps using the socket, ownership moves with it */
-        if (conn_reusable(res)) {
+        if (!block_private_addrs && conn_reusable(res)) {
           PooledConn fpc;
           fpc.key = ckey;
           fpc.fd = sock.fd;
@@ -1659,13 +1738,13 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
        * fresh connection, retried once when the transport fails. */
       int fresh_attempts = 0;
       for (;;) {
-        bool reused = fresh_attempts == 0 && pool_take(ckey, &pc);
+        bool reused = !block_private_addrs && fresh_attempts == 0 && pool_take(ckey, &pc);
         if (!reused) {
           if (fresh_attempts >= 2) break;
           fresh_attempts++;
           pc = PooledConn();
           pc.key = ckey;
-          pc.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err);
+          pc.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
           if (pc.fd < 0) return out;
         }
         int fd = pc.fd;
@@ -1695,7 +1774,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
           if (cancel && cancel->load()) { out = res; return out; }
           continue; /* stale pooled conn or transient failure: reconnect */
         }
-        if (conn_reusable(res)) pool_put(&pc);
+        if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);
         else conn_close(&pc);
         std::string loc = res.header("Location");
         if ((res.status >= 301 && res.status <= 303) || res.status == 307 || res.status == 308) {

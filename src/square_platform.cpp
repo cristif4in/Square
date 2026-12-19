@@ -312,7 +312,7 @@ static void cache_store(const std::string& url, const std::vector<uint8_t>& body
 }
 
 HttpResult fetch_sync(Instance* inst, const std::string& url) { return fetch_sync(inst, url, "document"); }
-HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
+HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool block_private_addrs) {
   /* Snapshot the document URL under its lock: fetch_sync also runs on pool
    * threads while the page thread may reassign final_url on navigation —
    * an unlocked read could copy a torn (pointer,length) pair. */
@@ -343,6 +343,17 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
       return bad;
     }
   }
+  /* Resolved-IP guard for the socket layer (see tcp_connect_timeout in
+   * square_net.cpp): set when the caller asks for it (JS fetch) or when a
+   * non-document load issues from a public (non-file, non-private-host)
+   * http(s) page. The hostname-string check below stays as a cheap early
+   * reject, but names like localtest.me pass it while resolving to
+   * 127.0.0.1 -- only the resolved addresses are authoritative. There is
+   * deliberately no same-origin exemption: a public name can be rebound
+   * to a private address between the document load and this request.
+   * Top-level document navigation (dest == "document") is exempt so the
+   * user can still open local/dev sites by typing them. */
+  bool guard_private_addrs = block_private_addrs;
   /* Local-file and loopback rules cover every subresource load (images, CSS,
    * fonts, frames, scripts), not just fetch(): a web page must not read local
    * files or scan the user's network through a tag. */
@@ -362,11 +373,13 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
         return bad;
       }
       if (!is_doc && !doc_is_file && !doc_is_private && have_doc &&
-          (dsch == "http" || dsch == "https") && (sch == "http" || sch == "https") &&
-          url_origin(url) != url_origin(base_url) && url_is_private_host(host)) {
-        HttpResult bad;
-        bad.err = "request to a local address is blocked";
-        return bad;
+          (dsch == "http" || dsch == "https") && (sch == "http" || sch == "https")) {
+        guard_private_addrs = true;
+        if (url_origin(url) != url_origin(base_url) && url_is_private_host(host)) {
+          HttpResult bad;
+          bad.err = "request to a local address is blocked";
+          return bad;
+        }
       }
     }
   }
@@ -531,7 +544,7 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
         vh.push_back({"User-Agent", inst->ua});
         if (!ce.etag.empty()) vh.push_back({"If-None-Match", ce.etag});
         if (!ce.last_mod.empty()) vh.push_back({"If-Modified-Since", ce.last_mod});
-        HttpResult rr = net_http_get(url, vh, "GET", 15000, &inst->jar, &inst->cancel);
+        HttpResult rr = net_http_get(url, vh, "GET", 15000, &inst->jar, &inst->cancel, guard_private_addrs);
         if (rr.status == 304) {
           cache_store(url, ce.body, ce.max_age, ce.etag, ce.last_mod);
           return cached_result();
@@ -608,7 +621,7 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest) {
   };
   HttpResult r;
   for (int attempt = 0; attempt < 4; attempt++) {
-    r = net_http_get(url, hdrs, "GET", 20000, &inst->jar, &inst->cancel);
+    r = net_http_get(url, hdrs, "GET", 20000, &inst->jar, &inst->cancel, guard_private_addrs);
     if (inst->cancel) return r;
     if (!looks_blocked(r)) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(600 * (attempt + 1)));
