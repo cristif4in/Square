@@ -537,6 +537,7 @@ static bool sockaddr_is_nonpublic(const struct sockaddr* sa) {
 }
 
 static int tcp_connect_timeout(const std::string& host, const std::string& port, int timeout_ms, std::string* err, bool block_private_addrs = false) {
+  engine_log(0, "connecting %s:%s", host.c_str(), port.c_str());
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -547,7 +548,7 @@ static int tcp_connect_timeout(const std::string& host, const std::string& port,
 #else
   int rc = getaddrinfo(host.c_str(), port.c_str(), &hints, &res);
 #endif
-  if (rc != 0 || !res) { if (err) *err = "DNS lookup failed for " + host; return -1; }
+  if (rc != 0 || !res) { engine_log(2, "DNS lookup failed %s", host.c_str()); if (err) *err = "DNS lookup failed for " + host; return -1; }
   if (block_private_addrs) {
     /* Validate every address from this lookup before connecting to any of
      * them. The connect loop below consumes this same addrinfo list (no
@@ -628,6 +629,7 @@ static int tcp_connect_timeout(const std::string& host, const std::string& port,
   }
   freeaddrinfo(res);
   if (fd < 0 && err) *err = last_err + " (" + host + ":" + port + ")";
+  if (fd < 0) engine_log(2, "connect failed %s:%s (%s)", host.c_str(), port.c_str(), err && !err->empty() ? err->c_str() : "failed");
   return fd;
 }
 

@@ -626,6 +626,7 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
     if (rr.body.size() < 2500 && blc.find("ray id") != std::string::npos) return true;
     return false;
   };
+  if (is_doc) engine_log(1, "[fetch] GET %s", url.c_str());
   HttpResult r;
   for (int attempt = 0; attempt < 4; attempt++) {
     r = net_http_get(url, hdrs, "GET", 20000, &inst->jar, &inst->cancel, guard_private_addrs);
@@ -634,6 +635,7 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
     std::this_thread::sleep_for(std::chrono::milliseconds(600 * (attempt + 1)));
     engine_log(2, "[retry] %s (attempt %d, status %d)", url.c_str(), attempt + 1, r.status);
   }
+  if (is_doc) engine_log(1, "[fetch] done status=%d ok=%d bytes=%zu err=%.100s", r.status, r.ok ? 1 : 0, r.body.size(), r.err.c_str());
   if (is_img && r.ok && r.status == 200 && !looks_blocked(r) &&
       (looks_like_image(r.body) || plat_lc(r.header("Content-Type")).find("image") != std::string::npos)) {
     std::string cc = plat_lc(r.header("Cache-Control"));

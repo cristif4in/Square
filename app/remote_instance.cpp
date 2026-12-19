@@ -13,8 +13,8 @@
  * recovery with the existing UI.
  *
  * Sandbox at spawn (best-effort OS limits, applied to the child only):
- * POSIX -- RLIMIT_AS 4 GiB, RLIMIT_NOFILE 256, PR_SET_NO_NEW_PRIVS;
- * Windows -- Job Object (2 GiB process memory, kill-on-job-close).
+ * POSIX -- RLIMIT_NOFILE 256, PR_SET_NO_NEW_PRIVS;
+ * Windows -- Job Object kill-on-job-close (no memory cap).
  * The child also inherits no host pipe handles beyond its stdio. */
 #define SQUARE_REMOTE_BROWSER 1 /* plain symbols: see square.h */
 #include "square.h"
@@ -250,8 +250,8 @@ static void reader_loop(square_instance* inst) {
         std::chrono::steady_clock::now() - dbg_last > std::chrono::seconds(2)) {
       dbg_last = std::chrono::steady_clock::now();
       char buf[256];
-      snprintf(buf, sizeof(buf), "tab reader alive: msgs=%ld frames=%ld dead=%d",
-               dbg_msgs, dbg_frames, inst->dead.load() ? 1 : 0);
+      snprintf(buf, sizeof(buf), "tab reader alive: msgs=%ld frames=%ld dead=%d state=%d",
+               dbg_msgs, dbg_frames, inst->dead.load() ? 1 : 0, square_get_state(inst));
       host_log(inst, buf);
     }
     switch (type) {
@@ -416,14 +416,14 @@ static bool spawn_tab(square_instance* inst) {
   }
   CloseHandle(pi.hThread);
   inst->proc = pi.hProcess;
-  /* Job Object limits: 2 GiB process memory, children die with the job */
+  /* Job Object for lifecycle only (children die with the job). No memory
+   * cap: caps interact badly with the engine's 64 MB-stack page thread and
+   * TLS stacks in ways that wedge loads. */
   HANDLE job = CreateJobObjectA(nullptr, nullptr);
   if (job) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim;
     memset(&lim, 0, sizeof(lim));
-    lim.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    lim.ProcessMemoryLimit = (SIZE_T)2 * 1024 * 1024 * 1024;
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof(lim));
     AssignProcessToJobObject(job, pi.hProcess);
     inst->job = job;
@@ -443,17 +443,6 @@ static bool spawn_tab(square_instance* inst) {
     for (long fd = 3; fd < maxfd; fd++) close((int)fd);
 #ifdef __linux__
     prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-#endif
-#ifdef __LP64__
-    {
-      struct rlimit rl;
-      if (getrlimit(RLIMIT_AS, &rl) == 0) {
-        rlim_t lim = (rlim_t)4 * 1024 * 1024 * 1024;
-        rl.rlim_cur = lim;
-        if (rl.rlim_max < lim) rl.rlim_max = lim;
-        setrlimit(RLIMIT_AS, &rl);
-      }
-    }
 #endif
     {
       struct rlimit rl;
