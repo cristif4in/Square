@@ -835,6 +835,7 @@ void square_set_viewport(square_instance* p, int width, int height) {
     }
   }
   if (changed && inst->doc) inst->dirty = true;
+  if (changed) inst->frame_version.fetch_add(1, std::memory_order_release);
 }
 
 void square_get_viewport(square_instance* p, int* out_w, int* out_h) {
@@ -1105,6 +1106,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       inst->root_box = nullptr;
     }
     cur = next;
+    inst->frame_version.fetch_add(1, std::memory_order_release);
   }
 }
 
@@ -1132,6 +1134,7 @@ static void show_loading_placeholder(Instance* inst) {
     uint32_t* row = s.row32(y);
     for (int x = 0; x < s.w; x++) row[x] = bg;
   }
+  inst->frame_version.fetch_add(1, std::memory_order_release);
 }
 
 static void navigate_begin(Instance* inst, const std::function<void()>& start) {
@@ -1830,6 +1833,7 @@ static void apply_scroll(Instance* inst, int y) {
   } else {
     paint_document(inst->doc, inst->root_box, &s, &inst->images, (float)inst->scroll_y);
   }
+  inst->frame_version.fetch_add(1, std::memory_order_release);
 }
 
 /* returns 1 when viewport x is inside the page scrollbar */
@@ -1941,6 +1945,13 @@ int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride, int dst
   return 1;
 }
 
+/* Internal frame revision used by the multiprocess tab host to avoid
+ * comparing and transmitting identical full viewport buffers. */
+uint64_t square_frame_version(square_instance* p) {
+  Instance* inst = as_inst(p);
+  return inst ? inst->frame_version.load(std::memory_order_acquire) : 0;
+}
+
 int square_save_png(square_instance* p, const char* path, int full_page) {
   Instance* inst = as_inst(p);
   if (!inst || !path) return 0;
@@ -1966,6 +1977,7 @@ int square_save_png(square_instance* p, const char* path, int full_page) {
   if (scroll_max < 0) scroll_max = 0;
   if (inst->scroll_y > scroll_max) inst->scroll_y = scroll_max;
   paint_document(inst->doc, inst->root_box, &s, &inst->images, (float)inst->scroll_y);
+  inst->frame_version.fetch_add(1, std::memory_order_release);
   bool ok = gfx_write_png(path, s.pix, w, h, s.stride);
   s.free_pix();
   /* optional DOM/computed-style dump for diagnostics */
