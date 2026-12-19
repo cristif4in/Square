@@ -1945,13 +1945,6 @@ int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride, int dst
   return 1;
 }
 
-/* Internal frame revision used by the multiprocess tab host to avoid
- * comparing and transmitting identical full viewport buffers. */
-uint64_t sqrl::square_frame_version(square_instance* p) {
-  Instance* inst = as_inst(p);
-  return inst ? inst->frame_version.load(std::memory_order_acquire) : 0;
-}
-
 int square_save_png(square_instance* p, const char* path, int full_page) {
   Instance* inst = as_inst(p);
   if (!inst || !path) return 0;
