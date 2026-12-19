@@ -13,7 +13,7 @@
  *      (all cores) drives resource fetching, image decoding and JS tasks
  *
  *  The engine builds as a shared library (libsquare.so / square.dll).
- *  The "square_browser" application is a thin window shell that uses
+ *  The "square" application is a thin window shell that uses
  *  Square exclusively through this header.
  * ===================================================================== */
 #ifndef SQUARE_H

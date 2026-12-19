@@ -1,4 +1,4 @@
-/* square_tab: per-tab engine process. The browser host spawns one of these
+/* square_tab_process: per-tab engine process. The browser host spawns one of these
  * per tab; it owns exactly one square_instance (the real libsquare engine)
  * and talks to the host over stdin/stdout pipes using tab_ipc.h framing.
  * stderr is inherited, so engine logs go to the host's stderr.
@@ -84,6 +84,15 @@ static bool send_msg(uint32_t type, const std::string& payload) {
   return write_all_out(frame.data(), frame.size());
 }
 
+/* Forward engine logs to the host (engine_log drops them without a
+ * callback, and stderr alone bypasses the host's log file). */
+static void log_cb_fwd(void*, int level, const char* msg) {
+  std::string pl;
+  put_i32(pl, level);
+  put_str(pl, msg ? msg : "");
+  send_msg(MSG_LOG, pl);
+}
+
 static void state_cb(void*, int state, float progress, const char* info) {
   std::string pl;
   put_i32(pl, state);
@@ -102,9 +111,14 @@ int main() {
   signal(SIGPIPE, SIG_IGN);
 #endif
 
+  fprintf(stderr, "[square_tab_process] starting\n");
+  fflush(stderr);
   square_instance* inst = square_create();
-  if (!inst) return 1;
+  if (!inst) { fprintf(stderr, "[square_tab_process] square_create failed\n"); return 1; }
   square_set_state_callback(inst, state_cb, nullptr);
+  square_set_log_callback(inst, log_cb_fwd, nullptr);
+  fprintf(stderr, "[square_tab_process] engine created, entering command loop\n");
+  fflush(stderr);
 
   std::mutex q_mtx;
   std::condition_variable q_cv;

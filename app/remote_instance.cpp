@@ -1,7 +1,7 @@
 /* Remote square_instance backend for the browser host process.
  *
- * The host (square_browser) never loads the real engine. Each
- * square_instance here is a handle to a dedicated square_tab child
+ * The host (square) never loads the real engine. Each
+ * square_instance here is a handle to a dedicated square_tab_process child
  * process (see tab_main.cpp) that hosts the real libsquare engine for
  * that one tab, speaking the framed pipe protocol in tab_ipc.h.
  *
@@ -142,6 +142,20 @@ struct square_instance {
 static std::mutex g_reg_mtx;
 static std::vector<square_instance*> g_insts;
 
+/* Log through the host's registered callback when available (the
+ * browser's timestamped log), else stderr. */
+static void host_log(square_instance* inst, const std::string& msg) {
+  square_log_fn fn = nullptr;
+  void* ud = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    fn = inst->log_fn;
+    ud = inst->log_ud;
+  }
+  if (fn) fn(ud, 2, msg.c_str());
+  else fprintf(stderr, "[square_tab_process] %s\n", msg.c_str());
+}
+
 static void mark_dead(square_instance* inst, const char* why) {
   if (inst->dead.exchange(true)) return;
   square_state_fn cb = nullptr;
@@ -159,6 +173,11 @@ static void mark_dead(square_instance* inst, const char* why) {
     inst->result_val = 0;
   }
   inst->sync_cv.notify_all();
+  if (!inst->destroying.load()) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "tab process died (%s); reload to recover", why);
+    host_log(inst, buf);
+  }
   if (cb && !inst->destroying.load()) cb(ud, SQ_STATE_ERROR, 0.0f, why);
 }
 
@@ -258,6 +277,19 @@ static void reader_loop(square_instance* inst) {
         if (cb && !inst->destroying.load()) cb(ud, state, progress, info.c_str());
         break;
       }
+      case MSG_LOG: {
+        int32_t level = 0;
+        std::string msg;
+        square_log_fn fn = nullptr;
+        void* ud = nullptr;
+        if (r.i32(level) && r.str(msg)) {
+          std::lock_guard<std::mutex> lk(inst->mtx);
+          fn = inst->log_fn;
+          ud = inst->log_ud;
+        }
+        if (fn) fn(ud, level, msg.c_str());
+        break;
+      }
       case MSG_SETTING: {
         std::string k, v;
         if (r.str(k) && r.str(v)) {
@@ -297,9 +329,9 @@ static std::string tab_exe_path() {
   if (n > 0 && n < sizeof(buf)) {
     std::string p(buf, n);
     size_t slash = p.find_last_of("\\/");
-    if (slash != std::string::npos) return p.substr(0, slash + 1) + "square_tab.exe";
+    if (slash != std::string::npos) return p.substr(0, slash + 1) + "square_tab_process.exe";
   }
-  return "square_tab.exe";
+  return "square_tab_process.exe";
 #else
 #  ifdef __linux__
   char buf[4096];
@@ -307,15 +339,28 @@ static std::string tab_exe_path() {
   if (n > 0) {
     std::string p(buf, (size_t)n);
     size_t slash = p.find_last_of('/');
-    if (slash != std::string::npos) return p.substr(0, slash + 1) + "square_tab";
+    if (slash != std::string::npos) return p.substr(0, slash + 1) + "square_tab_process";
   }
 #  endif
-  return "./square_tab";
+  return "./square_tab_process";
 #endif
 }
 
 static bool spawn_tab(square_instance* inst) {
   std::string exe = tab_exe_path();
+  /* respawn cleanup: a finished predecessor reader must be joined before
+   * assigning a new std::thread (assignment over joinable terminates) */
+  if (inst->reader.joinable()) {
+    if (inst->reader.get_id() == std::this_thread::get_id()) inst->reader.detach();
+    else inst->reader.join();
+  }
+#ifdef _WIN32
+  if (inst->wfd) { CloseHandle(inst->wfd); inst->wfd = nullptr; }
+  if (inst->rfd) { CloseHandle(inst->rfd); inst->rfd = nullptr; }
+#else
+  if (inst->wfd >= 0) { close(inst->wfd); inst->wfd = -1; }
+  if (inst->rfd >= 0) { close(inst->rfd); inst->rfd = -1; }
+#endif
 #ifdef _WIN32
   SECURITY_ATTRIBUTES sa;
   memset(&sa, 0, sizeof(sa));
@@ -413,6 +458,11 @@ static bool spawn_tab(square_instance* inst) {
   inst->rfd = outpipe[0];
 #endif
   inst->dead.store(false);
+  {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "spawned tab process: %s", exe.c_str());
+    host_log(inst, buf);
+  }
   inst->reader = std::thread(reader_loop, inst);
   /* replay host-side state onto the fresh process */
   {
@@ -443,7 +493,12 @@ static bool spawn_tab(square_instance* inst) {
 static bool ensure_alive(square_instance* inst) {
   if (!inst->dead.load()) return true;
   if (inst->destroying.load()) return false;
-  return spawn_tab(inst);
+  if (!spawn_tab(inst)) {
+    std::string msg = "failed to spawn tab process: " + tab_exe_path();
+    host_log(inst, msg);
+    return false;
+  }
+  return true;
 }
 
 static void remote_note_render(square_instance* self) {

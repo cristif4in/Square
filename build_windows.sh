@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Square Browser Engine — Windows x64 cross-build (zig cc), runnable from Linux.
-# Produces build-win/square.dll + square_engine.exe + square_browser.exe
+# Produces build-win/square.dll + square_engine.exe + square_tab_process.exe + square.exe
 set -e
 cd "$(dirname "$0")"
 ZIG=${ZIG:-../tools/zig/zig}
@@ -97,7 +97,7 @@ $ZIG c++ -target $T -shared -o $OUT/square.dll \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d build-win/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/tab_main.o $OUT/libsquare.a -o $OUT/square_tab.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/remote_instance.o $CUI_OBJS -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/tab_main.o $OUT/libsquare.a -o $OUT/square_tab_process.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/remote_instance.o $CUI_OBJS -o $OUT/square.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
 
-echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_tab.exe $OUT/square_browser.exe"
+echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_tab_process.exe $OUT/square.exe"
