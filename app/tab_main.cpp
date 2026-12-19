@@ -23,6 +23,7 @@
 #include <vector>
 
 #ifdef _WIN32
+#  include <fcntl.h> /* _O_BINARY for _setmode below */
 #  include <io.h>
 #  include <windows.h>
 #else
