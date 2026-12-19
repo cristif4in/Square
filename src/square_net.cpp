@@ -405,19 +405,32 @@ void CookieJar::store(const std::string& host, const std::string& set_cookie_val
   if (name.empty()) return;
   /* cap size: a server must not be able to fill memory with cookie data */
   if (name.size() + value.size() > 4096) return;
-  bool secure = false, http_only = false;
+  bool secure = false, http_only = false, bad_domain = false;
   {
+    /* Cookies are stored host-only under the request host and only ever
+     * sent back to that exact host; a Domain attribute that is not the
+     * host or a parent domain of it is cookie tossing (drop outright). */
+    std::string host_lc = lower_copy(host);
     size_t p = 0;
     while (p < attrs.size()) {
       size_t e = attrs.find(';', p);
       std::string a = lower_copy(trim_copy(
           attrs.substr(p, e == std::string::npos ? std::string::npos : e - p)));
       if (a == "secure") secure = true;
-      else if (a == "httponly") http_only = true;
+      else if (a == "httponly") { if (!from_js) http_only = true; }
+      else if (a.rfind("domain=", 0) == 0) {
+        std::string dom = trim_copy(a.substr(7));
+        while (!dom.empty() && dom.front() == '.') dom.erase(dom.begin());
+        bool suffix = host_lc.size() > dom.size() &&
+                      host_lc.compare(host_lc.size() - dom.size(), dom.size(), dom) == 0 &&
+                      host_lc[host_lc.size() - dom.size() - 1] == '.';
+        if (!dom.empty() && host_lc != dom && !suffix) bad_domain = true;
+      }
       if (e == std::string::npos) break;
       p = e + 1;
     }
   }
+  if (bad_domain) return;
   std::lock_guard<std::mutex> lk(mtx);
   for (auto& c : cookies)
     if (c.host == host && c.name == name) {

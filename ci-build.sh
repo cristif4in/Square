@@ -134,9 +134,11 @@ if [ "$WINDOWS" = "1" ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp \
-    -o $OUT/square_browser.exe -L$OUT -lsquare -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
-  echo "Done: $OUT/square.dll $OUT/square_browser.exe"
+  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab.exe \
+    -L$OUT -lsquare -static -lpthread
+  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
+    -o $OUT/square_browser.exe -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
+  echo "Done: $OUT/square.dll $OUT/square_tab.exe $OUT/square_browser.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
     $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
@@ -147,7 +149,9 @@ else
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp \
-    -o $OUT/square_browser -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread -lX11 $CUI_OBJS -lm
-  echo "Done: $OUT/libsquare.so $OUT/square_browser"
+  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab \
+    -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
+  $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
+    -o $OUT/square_browser -lpthread -lX11 $CUI_OBJS -lm
+  echo "Done: $OUT/libsquare.so $OUT/square_tab $OUT/square_browser"
 fi

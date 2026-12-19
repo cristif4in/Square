@@ -88,6 +88,8 @@ $ZIG c++ -target $T $CXXFLAGS -c app/cui_browser_ui.cpp -o $OUT/cui_browser_ui.o
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c test/engine_main.cpp -o $OUT/engine_main.o
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c app/browser_main.cpp -o $OUT/browser_main.o
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include -c app/browser_win32.cpp -o $OUT/browser_win32.o
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c app/remote_instance.cpp -o $OUT/remote_instance.o
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c app/tab_main.cpp -o $OUT/tab_main.o
 
 echo "[8/8] square.dll + executables"
 $ZIG c++ -target $T -shared -o $OUT/square.dll \
@@ -95,6 +97,7 @@ $ZIG c++ -target $T -shared -o $OUT/square.dll \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d build-win/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
-$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $CUI_OBJS $OUT/libsquare.a -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/tab_main.o $OUT/libsquare.a -o $OUT/square_tab.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm
+$ZIG c++ -target $T -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include $OUT/browser_main.o $OUT/browser_win32.o $OUT/cui_browser_ui.o $OUT/remote_instance.o $CUI_OBJS -o $OUT/square_browser.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lgdi32 -luser32 -lshell32 -lm
 
-echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_browser.exe"
+echo "Done: $OUT/square.dll $OUT/square_engine.exe $OUT/square_tab.exe $OUT/square_browser.exe"

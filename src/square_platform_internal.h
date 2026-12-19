@@ -74,6 +74,7 @@ struct ImageCache : ImageCacheView {
   ImageInfo find(const std::string& raw_url) override {
     std::string key = resolve(raw_url);
     bool fresh = false;
+    std::function<void(const std::string&)> fetch_fn;
     {
       std::lock_guard<std::mutex> lk(mtx);
       auto it = map.find(key);
@@ -82,15 +83,22 @@ struct ImageCache : ImageCacheView {
         return it->second;
       }
       fresh = requested.insert(key).second;
+      fetch_fn = request_fetch; /* snapshot under lock; invoked unlocked */
     }
-    if (fresh && request_fetch) request_fetch(key);
+    if (fresh && fetch_fn) fetch_fn(key);
     return ImageInfo{};
+  }
+  void set_base_url(const std::string& u) {
+    std::lock_guard<std::mutex> lk(mtx);
+    base_url = u;
   }
   std::string resolve(const std::string& raw) {
     if (raw.rfind("data:", 0) == 0 || raw.rfind("http://", 0) == 0 ||
         raw.rfind("https://", 0) == 0 || raw.rfind("file:", 0) == 0)
       return raw;
-    return url_resolve(base_url, raw);
+    std::string base;
+    { std::lock_guard<std::mutex> lk(mtx); base = base_url; }
+    return url_resolve(base, raw);
   }
   void put(const std::string& resolved, ImageInfo info) {
     std::lock_guard<std::mutex> lk(mtx);
@@ -107,6 +115,11 @@ struct Timer {
   JSValue fn;
 };
 
+/* Shared ownership: the JS-thread queue (Instance::fetches), the pool
+ * worker publishing its result, and pump_fetches each hold a reference.
+ * Navigation teardown / destroy drop the queue's reference and free the
+ * callback exactly once, but never delete the object while a worker may
+ * still be about to write its result into it. */
 struct PendingFetch {
   JSValue callback;        /* JS function(status:int, body:string, err:string) */
   std::atomic<bool> done{false};
@@ -117,13 +130,13 @@ struct PendingFetch {
 
 struct Instance {
   std::mutex mtx;                 /* protects doc/root_box/state */
-  std::mutex doc_mtx;             /* serializes DOM tree access (JS thread vs layout) */
+  std::recursive_mutex doc_mtx;   /* serializes DOM tree access (JS thread vs layout); recursive so page JS invoked under doc_mtx (e.g. focus sync in square_send_click) may re-enter bindings on the same thread instead of self-deadlocking */
   std::atomic<int> state{SQ_STATE_IDLE};
   std::atomic<bool> cancel{false};
   std::atomic<bool> dirty{false}; /* DOM/style changed to relayout */
   std::atomic<int> loading{0};    /* pending resource fetches */
   int vw = 1280, vh = 800;
-  int scroll_y = 0;               /* current scroll offset (page coords) */
+  std::atomic<int> scroll_y{0};   /* current scroll offset (page coords); UI + page threads */
 #if defined(_WIN32)
   std::string ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 #elif defined(__APPLE__)
@@ -142,6 +155,11 @@ struct Instance {
   Box* root_box = nullptr;
   std::string page_title;
   std::string final_url;
+  /* Unforgeable-as-capability flag for the built-in settings page: set
+   * only by the native loader in page_main (browser:settings branch) and
+   * cleared on every other document load. Never derived from final_url,
+   * which page JS can rewrite via history.pushState. */
+  std::atomic<bool> settings_trusted{false};
   std::string final_script_url;
   std::string pending_html;      /* for load_html */
 
@@ -149,7 +167,10 @@ struct Instance {
   std::mutex paint_mtx;
   int page_h = 0;
 
-  std::thread page_thread;
+  std::thread page_thread;    /* guarded by page_thread_mtx */
+  std::mutex page_thread_mtx; /* serializes page_thread join/assign */
+  std::thread nav_thread;     /* navigation join/start thread; guarded by nav_thread_mtx, joined in square_destroy */
+  std::mutex nav_thread_mtx;
   bool page_running = false;
 
   /* graveyard: DOM nodes removed/replaced stay alive until page teardown
@@ -170,7 +191,7 @@ struct Instance {
   std::mutex js_mtx;
   std::vector<Timer> timers;
   int next_timer_id = 1;
-  std::vector<PendingFetch*> fetches;
+  std::vector<std::shared_ptr<PendingFetch>> fetches; /* js_mtx */
   int module_loads_inflight = 0; /* js_mtx; module_loader fetches in flight, counted toward the fetch cap in js_fetch_start */
   /* Dynamically inserted subresources (HTML "insertion steps" for script,
    * link and style elements created by page JS). Fetches run on the pool;
@@ -232,6 +253,7 @@ struct Instance {
   bool mouse_valid = false;
   int same_url_hops = 0;               /* reload-loop guard */
   std::atomic<bool> nav_busy{false};   /* a navigation join/start is in flight */
+  std::atomic<bool> destroying{false}; /* set by square_destroy before joining nav/page threads */
 
   Instance() : pool(std::max(2, (int)std::thread::hardware_concurrency())) {}
 };
@@ -272,6 +294,7 @@ void refresh_page(Instance* inst);
 void sqrl_refresh_hover(Instance* inst);
 void page_main(Instance* inst, std::string url);
 void fire_queued_clicks(Instance* inst);
+void sqrl_graveyard_sweep(Instance* inst); /* free removed subtrees no longer referenced; called after relayout */
 void set_state_public(Instance* inst, int st, float progress, const char* info);
 
 JSValue js_create_element(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);

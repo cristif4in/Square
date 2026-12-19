@@ -14,6 +14,15 @@
 namespace sqrl {
 
 std::string url_origin(const std::string& url) {
+  /* blob: URLs inherit the origin of the document that created them:
+   * blob:https://example.com/<uuid> has origin https://example.com. An
+   * empty/opaque origin must never be manufactured for them, or it would
+   * compare equal to every other opaque origin (data:, browser:, ...). */
+  if (url.size() > 5) {
+    std::string pfx = url.substr(0, 5);
+    for (auto& c : pfx) c = (char)tolower((unsigned char)c);
+    if (pfx == "blob:") return url_origin(url.substr(5));
+  }
   std::string sch, host, port, pq;
   if (!url_split(url, &sch, &host, &port, &pq)) return std::string();
   for (auto& c : sch) c = (char)tolower((unsigned char)c);
@@ -22,11 +31,48 @@ std::string url_origin(const std::string& url) {
   if (sch != "http" && sch != "https") return std::string();
   int p = 0;
   for (char c : port)
-    if (c >= '0' && c <= '9') p = p * 10 + (c - '0');
+    if (c >= '0' && c <= '9' && p <= 65535) p = p * 10 + (c - '0'); /* clamp: no signed overflow */
   if (p == 0) p = sch == "https" ? 443 : 80;
   if ((sch == "http" && p == 80) || (sch == "https" && p == 443))
     return sch + "://" + host;
   return sch + "://" + host + ":" + std::to_string(p);
+}
+
+/* Lowercased scheme of a URL ("https", "browser", ...), "" if none. */
+static std::string url_scheme_lower(const std::string& url) {
+  /* Browsers strip tab/LF/CR anywhere in a URL and leading C0/space before
+   * scheme parsing ("java\tscript:" is a javascript: URL). Mirror that for
+   * policy comparisons so mixed-case/obfuscated schemes cannot slip past. */
+  std::string cleaned;
+  cleaned.reserve(url.size());
+  for (char c : url)
+    if (c != '\t' && c != '\n' && c != '\r') cleaned.push_back(c);
+  size_t start = 0;
+  while (start < cleaned.size() && (unsigned char)cleaned[start] <= 0x20) start++;
+  std::string sch, host, port, pq, out;
+  if (url_split(cleaned.substr(start), &sch, &host, &port, &pq)) out = sch;
+  else {
+    size_t colon = cleaned.find(':', start);
+    if (colon == std::string::npos) return std::string();
+    out = cleaned.substr(start, colon - start);
+  }
+  for (auto& c : out) c = (char)tolower((unsigned char)c);
+  return out;
+}
+
+/* Central document-navigation scheme policy, shared by js_navigate_to()
+ * (location.href/forms) and the native link-click dispatch: only http(s)
+ * navigates freely; file:/blob:/about: only from the same scheme class;
+ * internal browser: pages only from the settings document; everything
+ * else (javascript:, data:, unknown schemes) is refused. */
+static bool url_nav_scheme_blocked(const std::string& target_sch, const std::string& cur_sch,
+                                   bool is_settings) {
+  if (target_sch == "http" || target_sch == "https") return false;
+  if (target_sch == "file") return cur_sch != "file";
+  if (target_sch == "blob") return cur_sch != "blob";
+  if (target_sch == "about") return cur_sch != "about";
+  if (target_sch == "browser") return !is_settings;
+  return true;
 }
 
 /* inet_aton-style numeric IPv4: 1 to 4 parts, each decimal, octal (0...) or
@@ -182,18 +228,24 @@ std::string settings_get(const std::string& key) {
 }
 
 void settings_set(const std::string& key, const std::string& value) {
+  if (key.size() > 512) return;
+  std::string v = value.size() > 4096 ? value.substr(0, 4096) : value;
   std::lock_guard<std::mutex> lk(g_settings_mtx);
-  if (value.empty()) g_settings.erase(key);
-  else g_settings[key] = value;
+  if (v.empty()) g_settings.erase(key);
+  else g_settings[key] = v;
 }
-/* Defense in depth: even if a binding ever leaks into another document,
- * only the built-in browser:settings page may touch host settings. */
+/* Only the built-in browser:settings page may touch host settings. The
+ * check is the per-instance capability granted by the native settings
+ * loader in page_main -- NOT the final_url string, which page JS can
+ * rewrite (history.pushState) to impersonate the settings page. The URL
+ * prefix test remains as defense in depth; by itself it proves nothing. */
 bool ctx_is_settings_page(JSContext* ctx) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
-  if (!inst) return false;
+  if (!inst || !inst->settings_trusted.load()) return false;
+  std::string u;
+  { std::lock_guard<std::mutex> lk(inst->mtx); u = inst->final_url; }
   static const char k[] = "browser:settings";
   const size_t n = sizeof(k) - 1;
-  const std::string& u = inst->final_url;
   if (u.size() < n || u.compare(0, n, k) != 0) return false;
   if (u.size() == n) return true;
   return u[n] == '/' || u[n] == '?' || u[n] == '#';
@@ -290,7 +342,7 @@ JSValue js_set_title_fn(JSContext* ctx, JSValueConst, int argc, JSValueConst* ar
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* t = argc > 0 ? JS_ToCString(ctx, argv[0]) : "";
   if (t) {
-    { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = t; }
+    { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = std::string(t).substr(0, 4096); }
     JS_FreeCString(ctx, t);
   }
   return JS_UNDEFINED;
@@ -462,11 +514,17 @@ JSValue js_navigate_to(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   const char* u = argc > 0 ? JS_ToCString(ctx, argv[0]) : nullptr;
   if (inst && u && *u) {
-    std::string target = url_resolve(inst->final_url, u);
-    /* javascript:/data: are not page loads; refuse them as document targets */
-    std::string low = target.substr(0, 11);
-    for (auto& c : low) c = (char)tolower((unsigned char)c);
-    bool bad = low.rfind("javascript:", 0) == 0 || low.rfind("data:", 0) == 0;
+    std::string cur_url;
+    { std::lock_guard<std::mutex> lk(inst->mtx); cur_url = inst->final_url; }
+    std::string target = url_resolve(cur_url, u);
+    /* javascript:/data: are not page loads; refuse them as document targets.
+     * blob: may only be navigated to from a blob: page (a web page must not
+     * turn its own script into a document), and internal browser: pages are
+     * reachable from JS only from the settings document itself. Scheme
+     * checks are case-insensitive. */
+    std::string target_sch = url_scheme_lower(target);
+    std::string cur_sch = url_scheme_lower(cur_url);
+    bool bad = url_nav_scheme_blocked(target_sch, cur_sch, ctx_is_settings_page(ctx));
     for (unsigned char ch : target)
       if (ch < 0x20 || ch == 0x7f) bad = true;
     if (bad) {
@@ -500,17 +558,28 @@ JSValue js_history_url(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (u) JS_FreeCString(ctx, u);
     return JS_UNDEFINED;
   }
-  std::string resolved = url_resolve(inst->final_url, u);
+  std::string cur_url;
+  { std::lock_guard<std::mutex> lk(inst->mtx); cur_url = inst->final_url; }
+  std::string resolved = url_resolve(cur_url, u);
   JS_FreeCString(ctx, u);
   /* A page may only rewrite its URL inside its own origin. Letting it claim
    * another origin (or browser:/file:) would spoof the address bar and, since
    * fetch and localStorage derive the page origin from final_url, let the page
-   * read that origin's data. */
-  std::string cur_origin = url_origin(inst->final_url);
+   * read that origin's data. An empty origin is opaque: it is never equal to
+   * another empty origin, except for a same-scheme rewrite within the same
+   * opaque class (e.g. data: -> data: path change) -- and never for the
+   * privileged browser:/javascript: schemes. This is what stops a blob:/data:
+   * page from pushState-ing itself to browser:settings. */
+  std::string cur_origin = url_origin(cur_url);
   std::string new_origin = url_origin(resolved);
-  if (new_origin != cur_origin || resolved.rfind("javascript:", 0) == 0) {
-    std::lock_guard<std::mutex> lk(inst->mtx);
-    return JS_NewStringLen(ctx, inst->final_url.c_str(), inst->final_url.size());
+  std::string cur_sch = url_scheme_lower(cur_url);
+  std::string new_sch = url_scheme_lower(resolved);
+  bool same_origin = !cur_origin.empty() && cur_origin == new_origin;
+  bool empty_same_scheme = cur_origin.empty() && new_origin.empty() &&
+                           !cur_sch.empty() && cur_sch == new_sch &&
+                           new_sch != "browser" && new_sch != "javascript";
+  if (!same_origin && !empty_same_scheme) {
+    return JS_NewStringLen(ctx, cur_url.c_str(), cur_url.size());
   }
   { std::lock_guard<std::mutex> lk(inst->mtx); inst->final_url = resolved; }
   if (inst->doc) inst->doc->base_url = resolved;
@@ -536,14 +605,21 @@ JSValue make_console(Instance* inst) {
  * opened (file access, private addresses, bad schemes). */
 static JSValue fetch_reject_early(JSContext* ctx, Instance* inst, JSValueConst cb,
                                   const std::string& err) {
-  PendingFetch* task = new PendingFetch();
+  /* The queue is hard-bounded here as well as at real fetch sites: a page
+   * looping invalid fetch() calls in one task allocates nothing per call
+   * once the cap is reached (dropped rejections simply never settle). */
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    if (inst->fetches.size() >= 64) return JS_UNDEFINED;
+  }
+  auto task = std::make_shared<PendingFetch>();
   task->callback = JS_DupValue(ctx, cb);
   task->status = 0;
   task->err = err;
   task->done = true;
   {
     std::lock_guard<std::mutex> lk(inst->js_mtx);
-    inst->fetches.push_back(task);
+    if (inst->fetches.size() < 64) inst->fetches.push_back(task);
   }
   return JS_UNDEFINED;
 }
@@ -606,7 +682,7 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     if (too_many) return fetch_reject_early(ctx, inst, cb, "too many pending requests");
   }
 
-  PendingFetch* task = new PendingFetch();
+  auto task = std::make_shared<PendingFetch>();
   task->callback = JS_DupValue(ctx, cb);
   inst->loading++;
   Instance* capt = inst;
@@ -653,7 +729,15 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   });
   {
     std::lock_guard<std::mutex> lk(inst->js_mtx);
-    inst->fetches.push_back(task);
+    if (inst->fetches.size() < 64) {
+      inst->fetches.push_back(task);
+    } else {
+      /* cap reached between check and push: free the duplicated callback
+       * here; the worker's shared_ptr keeps the task alive to publish its
+       * (never pumped) result into an orphan */
+      JS_FreeValue(ctx, task->callback);
+      task->callback = JS_UNDEFINED;
+    }
   }
   return JS_UNDEFINED;
 }
@@ -674,8 +758,25 @@ square_instance* square_create(void) {
 void square_destroy(square_instance* p) {
   Instance* inst = as_inst(p);
   if (!inst) return;
+  inst->destroying = true;
   inst->cancel = true;
-  if (inst->page_thread.joinable()) inst->page_thread.join();
+  /* Join the navigation thread first: it owns any in-flight join/start of
+   * page_thread (serialized by page_thread_mtx). Joining nav_thread without
+   * holding either mutex it may need avoids deadlock, and once both joins
+   * return no thread can touch inst before it is deleted below. */
+  {
+    std::lock_guard<std::mutex> lk(inst->nav_thread_mtx);
+    if (inst->nav_thread.joinable()) inst->nav_thread.join();
+  }
+  {
+    std::lock_guard<std::mutex> lk(inst->page_thread_mtx);
+    if (inst->page_thread.joinable()) inst->page_thread.join();
+  }
+  /* Drain pool workers before freeing any JS state or member: they capture
+   * this Instance* and a shared_ptr<PendingFetch> and lock js_mtx to publish
+   * results. ThreadPool's destructor would wait too, but members declared
+   * after the pool (js_mtx, fetches) are destroyed before it. */
+  inst->pool.wait_idle();
   style_reset_global_state();
   /* free JS values first, then context, then runtime */
   if (inst->jctx) {
@@ -683,11 +784,13 @@ void square_destroy(square_instance* p) {
     inst->timers.clear();
     for (auto& [id, fn] : inst->raf_map) JS_FreeValue(inst->jctx, fn);
     inst->raf_map.clear();
-    for (auto* f : inst->fetches) {
-      JS_FreeValue(inst->jctx, f->callback);
-      delete f;
+    {
+      std::lock_guard<std::mutex> lk(inst->js_mtx);
+      for (auto& f : inst->fetches) {
+        if (f) JS_FreeValue(inst->jctx, f->callback);
+      }
+      inst->fetches.clear(); /* workers (already drained) held shared_ptrs */
     }
-    inst->fetches.clear();
     for (auto& rv : inst->pending_rejections) JS_FreeValue(inst->jctx, rv);
     inst->pending_rejections.clear();
     JS_FreeContext(inst->jctx);
@@ -836,13 +939,18 @@ static void show_loading_placeholder(Instance* inst);
 
 static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   g_focus_node = nullptr; /* new document: drop :focus */
+  /* this entry path never grants the settings capability (only page_main's
+   * native browser:settings branch does); drop any stale grant */
+  inst->settings_trusted = false;
   if (as_html) {
     /* build a fake document from html string */
     { std::lock_guard<std::mutex> lk(inst->mtx);
       inst->final_url = url.empty() ? "file:///local.html" : url; }
-    inst->doc = html_parse_document(inst->pending_html);
+    std::string html_snapshot;
+    { std::lock_guard<std::mutex> lk(inst->mtx); html_snapshot = inst->pending_html; }
+    inst->doc = html_parse_document(html_snapshot);
     inst->doc->base_url = inst->final_url;
-    inst->images.base_url = inst->final_url;
+    inst->images.set_base_url(inst->final_url);
     { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
     set_state_public(inst, SQ_STATE_DOCUMENT, 0.2f, "parsed");
     /* styles inline only */
@@ -853,7 +961,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       for (Node* c : n->children) scan(c);
     };
     scan(inst->doc->root);
-    { std::lock_guard<std::mutex> lk(inst->doc_mtx); refresh_page(inst); }
+    { std::lock_guard<std::recursive_mutex> lk(inst->doc_mtx); refresh_page(inst); }
     /* images async */
     std::unordered_set<std::string> img_urls;
     std::function<void(Node*)> scan_imgs = [&](Node* n) {
@@ -889,7 +997,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
     double last = now_ms();
     while (!inst->cancel) {
       {
-        std::lock_guard<std::mutex> lk(inst->doc_mtx);
+        std::lock_guard<std::recursive_mutex> lk(inst->doc_mtx);
         if (inst->dirty) refresh_page(inst);
         if (inst->loading <= 0 && now_ms() - last > 400) {
           refresh_page(inst);
@@ -935,7 +1043,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
      * doc_mtx is held so the UI thread cannot enter a JS binding or hit-test
      * the old tree while the context and boxes are being freed (that race is
      * what a click during a redirect could hit). */
-    std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+    std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
     inst->cancel = false;
     inst->dirty = false;
     inst->loading = 0;
@@ -946,11 +1054,12 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       for (auto& t : inst->timers) JS_FreeValue(inst->jctx, t.fn);
       for (auto& v : inst->raf_queue) JS_FreeValue(inst->jctx, v);
       for (auto& kv : inst->raf_map) JS_FreeValue(inst->jctx, kv.second);
-      for (auto* pf : inst->fetches) {
-        if (pf) {
-          JS_FreeValue(inst->jctx, pf->callback);
-          delete pf;
-        }
+      /* Free each callback exactly once (here, or in pump_fetches for tasks
+       * already popped). Do not delete the tasks: in-flight pool workers
+       * hold shared_ptrs and will write their results into the orphaned
+       * objects when they finish, long after this teardown. */
+      for (auto& pf : inst->fetches) {
+        if (pf) JS_FreeValue(inst->jctx, pf->callback);
       }
       inst->timers.clear();
       inst->fetches.clear();
@@ -964,6 +1073,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
         inst->jctx = nullptr;
       }
       if (inst->rt) {
+        JS_RunGC(inst->rt);
         JS_FreeRuntime(inst->rt);
         inst->rt = nullptr;
       }
@@ -1012,20 +1122,38 @@ static void show_loading_placeholder(Instance* inst) {
 }
 
 static void navigate_begin(Instance* inst, const std::function<void()>& start) {
-  /* Runs on a throwaway thread: signal the old page to exit, join it, then
-   * start the new page thread. The CALLING (UI) thread never blocks, joining
-   * here used to freeze the whole browser whenever a page was slow to stop. */
-  std::thread([inst, start]() {
-    if (inst->nav_busy.exchange(true)) return; /* a navigation is already in flight */
-    inst->cancel = true;
-    if (inst->page_thread.joinable()) inst->page_thread.join();
-    inst->cancel = false;
-    inst->dirty = false;
-    inst->loading = 0;
-    show_loading_placeholder(inst);
-    start();
-    inst->nav_busy = false;
-  }).detach();
+  /* Runs on inst->nav_thread (a member thread, never detached): signal the
+   * old page to exit, join it, then start the new page thread. The CALLING
+   * (UI) thread never blocks on the old page exiting. square_destroy() sets
+   * destroying and joins nav_thread before page_thread -- and long before
+   * delete inst -- so this thread can neither touch a freed Instance nor
+   * race a second join() on the same std::thread object. */
+  if (!inst || inst->destroying.load()) return;
+  if (inst->nav_busy.exchange(true)) return; /* a navigation is already in flight: drop */
+  {
+    std::lock_guard<std::mutex> lk(inst->nav_thread_mtx);
+    if (inst->destroying.load()) { inst->nav_busy = false; return; }
+    if (inst->nav_thread.joinable()) inst->nav_thread.join(); /* finished predecessor */
+    inst->nav_thread = std::thread([inst, start]() {
+      if (inst->destroying.load()) { inst->nav_busy = false; return; }
+      inst->cancel = true;
+      {
+        std::lock_guard<std::mutex> lk(inst->page_thread_mtx);
+        if (inst->page_thread.joinable()) inst->page_thread.join();
+      }
+      if (inst->destroying.load()) { inst->nav_busy = false; return; }
+      inst->cancel = false;
+      inst->dirty = false;
+      inst->loading = 0;
+      show_loading_placeholder(inst);
+      if (inst->destroying.load()) { inst->nav_busy = false; return; }
+      {
+        std::lock_guard<std::mutex> lk(inst->page_thread_mtx);
+        if (!inst->destroying.load()) start(); /* page_thread assign, serialized vs destroy's join */
+      }
+      inst->nav_busy = false;
+    });
+  }
 }
 
 static std::string normalize_input_url(const std::string& raw) {
@@ -1035,10 +1163,16 @@ static std::string normalize_input_url(const std::string& raw) {
   std::string u = raw.substr(b, e - b + 1);
   std::string lower;
   for (char c : u) lower.push_back((char)tolower((unsigned char)c));
+  { /* javascript: URLs never load as documents (address-bar self-XSS) */
+    std::string cleaned;
+    for (char c : lower)
+      if (c != '\t' && c != '\n' && c != '\r') cleaned.push_back(c);
+    if (cleaned.rfind("javascript:", 0) == 0) return "about:blank";
+  }
   if (lower.rfind("http://", 0) == 0 || lower.rfind("https://", 0) == 0 ||
       lower.rfind("file://", 0) == 0 || lower.rfind("data:", 0) == 0 ||
       lower.rfind("about:", 0) == 0 || lower.rfind("blob:", 0) == 0 ||
-      lower.rfind("browser:", 0) == 0 || lower.rfind("javascript:", 0) == 0)
+      lower.rfind("browser:", 0) == 0)
     return u;
   size_t host_end = lower.find_first_of(":/?#");
   std::string host_lower = lower.substr(0, host_end == std::string::npos ? lower.size() : host_end);
@@ -1066,36 +1200,49 @@ namespace sqrl { Node* g_hover_node = nullptr; } /* :hover target (declared in s
 namespace sqrl { Node* g_focus_node = nullptr; } /* :focus target */
 using sqrl::g_hover_node;
 
+/* Iterative topmost-first hit test with an explicit heap stack: deeply
+ * nested pages must not overflow the UI thread's (small) call stack.
+ * Stage 0 pushes children (kids before out-of-flow, each in reverse paint
+ * order via LIFO), stage 1 tests the box itself, stage 2 resumes a frag
+ * whose inline-box subtree missed and yields the frag's fallback node. */
 static Node* hit_test_box(Box* b, float x, float y) {
   if (!b) return nullptr;
-  /* topmost first: later siblings paint above earlier ones */
-  for (size_t i = b->kids.size(); i-- > 0;) {
-    Node* r = hit_test_box(b->kids[i], x, y);
-    if (r) return r;
-  }
-  /* out-of-flow (absolute/fixed) boxes hit-test on their own geometry */
-  for (size_t i = b->out_of_flow.size(); i-- > 0;) {
-    Node* r = hit_test_box(b->out_of_flow[i], x, y);
-    if (r) return r;
-  }
-  /* inline fragments (text runs, inline boxes, replaced elements) */
-  for (size_t i = b->frags.size(); i-- > 0;) {
-    InlineFrag& f = b->frags[i];
-    if (f.kind == InlineFrag::F_BR) continue;
-    const Rect* rr = f.kind == InlineFrag::F_TEXT ? nullptr : &f.rect;
-    float rx = f.kind == InlineFrag::F_TEXT ? f.run.x : rr->x;
-    float ry = f.kind == InlineFrag::F_TEXT ? f.run.y - f.run.size : rr->y;
-    float rw = f.kind == InlineFrag::F_TEXT ? f.run.width : rr->w;
-    float rh = f.kind == InlineFrag::F_TEXT ? f.run.size * 1.4f : rr->h;
-    if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) {
-      if (f.kind == InlineFrag::F_BOX && f.box) {
-        Node* deep = hit_test_box(f.box, x, y);
-        if (deep) return deep;
-      }
-      return f.node ? f.node : b->node;
+  struct Frame { Box* box; int stage; Node* frag_fallback; };
+  std::vector<Frame> stack;
+  stack.push_back({b, 0, nullptr});
+  while (!stack.empty()) {
+    Frame fr = stack.back();
+    stack.pop_back();
+    if (fr.stage == 2) return fr.frag_fallback;
+    Box* cur = fr.box;
+    if (fr.stage == 0) {
+      stack.push_back({cur, 1, nullptr});
+      for (Box* o : cur->out_of_flow) stack.push_back({o, 0, nullptr});
+      for (Box* k : cur->kids) stack.push_back({k, 0, nullptr});
+      continue;
     }
+    bool pushed_deep = false;
+    for (size_t i = cur->frags.size(); i-- > 0;) {
+      InlineFrag& f = cur->frags[i];
+      if (f.kind == InlineFrag::F_BR) continue;
+      const Rect* rr = f.kind == InlineFrag::F_TEXT ? nullptr : &f.rect;
+      float rx = f.kind == InlineFrag::F_TEXT ? f.run.x : rr->x;
+      float ry = f.kind == InlineFrag::F_TEXT ? f.run.y - f.run.size : rr->y;
+      float rw = f.kind == InlineFrag::F_TEXT ? f.run.width : rr->w;
+      float rh = f.kind == InlineFrag::F_TEXT ? f.run.size * 1.4f : rr->h;
+      if (x >= rx && x < rx + rw && y >= ry && y < ry + rh) {
+        if (f.kind == InlineFrag::F_BOX && f.box) {
+          stack.push_back({cur, 2, f.node ? f.node : cur->node});
+          stack.push_back({f.box, 0, nullptr});
+          pushed_deep = true;
+          break;
+        }
+        return f.node ? f.node : cur->node;
+      }
+    }
+    if (pushed_deep) continue;
+    if (x >= cur->x && x < cur->x + cur->w && y >= cur->y && y < cur->y + cur->h) return cur->node;
   }
-  if (x >= b->x && x < b->x + b->w && y >= b->y && y < b->y + b->h) return b->node;
   return nullptr;
 }
 
@@ -1105,30 +1252,36 @@ static Node* hit_test_page(Instance* inst, float x, float y) {
 }
 
 static bool hit_text_pos(Box* b, float px, float py, Node** tn, int* off) {
-  for (auto& f : b->frags) {
-    if (f.kind != InlineFrag::F_TEXT || !f.node || f.node->type != N_TEXT) continue;
-    if (px >= f.rect.x && px <= f.rect.x + f.rect.w && py >= f.rect.y - 2 &&
-        py <= f.rect.y + f.rect.h + 2) {
-      std::vector<GlyphPos> g;
-      if (f.run.font) font_shape(f.run.font, f.run.text.c_str(), f.run.spacing, &g, f.run.wspace);
-      int k = 0;
-      while (k < (int)g.size() && f.run.x + g[k].x < px) k++;
-      *tn = f.node;
-      *off = k;
-      return true;
+  if (!b) return false;
+  /* iterative preorder (self frags, then kids, then out-of-flow) so deep
+   * nesting cannot overflow the calling thread's stack */
+  std::vector<Box*> stack{b};
+  while (!stack.empty()) {
+    Box* cur = stack.back();
+    stack.pop_back();
+    for (auto& f : cur->frags) {
+      if (f.kind != InlineFrag::F_TEXT || !f.node || f.node->type != N_TEXT) continue;
+      if (px >= f.rect.x && px <= f.rect.x + f.rect.w && py >= f.rect.y - 2 &&
+          py <= f.rect.y + f.rect.h + 2) {
+        std::vector<GlyphPos> g;
+        if (f.run.font) font_shape(f.run.font, f.run.text.c_str(), f.run.spacing, &g, f.run.wspace);
+        int k = 0;
+        while (k < (int)g.size() && f.run.x + g[k].x < px) k++;
+        *tn = f.node;
+        *off = k;
+        return true;
+      }
     }
+    for (size_t i = cur->out_of_flow.size(); i-- > 0;) stack.push_back(cur->out_of_flow[i]);
+    for (size_t i = cur->kids.size(); i-- > 0;) stack.push_back(cur->kids[i]);
   }
-  for (Box* k : b->kids)
-    if (hit_text_pos(k, px, py, tn, off)) return true;
-  for (Box* o : b->out_of_flow)
-    if (hit_text_pos(o, px, py, tn, off)) return true;
   return false;
 }
 
 SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
   Instance* inst = as_inst(p);
   if (!inst) return;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   inst->mouse_x = x;
   inst->mouse_y = y;
   inst->mouse_valid = true;
@@ -1164,7 +1317,7 @@ SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
 SQRL_API void square_send_mouse_leave(square_instance* p) {
   Instance* inst = as_inst(p);
   if (!inst) return;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   inst->mouse_valid = false;
   if (g_hover_node) {
     g_hover_node = nullptr;
@@ -1182,6 +1335,34 @@ void sqrl_forget_nodes(Node* removed) {
     if (a == removed) { g_hover_node = nullptr; break; }
   for (Node* a = g_focus_node; a; a = a->parent)
     if (a == removed) { g_focus_node = nullptr; break; }
+}
+
+/* Free graveyard subtrees that nothing references any more: no JS wrapper
+ * (node registry), no text-selection endpoint. Called from refresh_page
+ * after relayout, when the rebuilt box tree no longer points at removed
+ * nodes, so a repeatedly-removing page stays memory-bounded. Subtrees JS
+ * still holds wrappers for are kept until navigation teardown. */
+void sqrl_graveyard_sweep(Instance* inst) {
+  if (!inst || inst->graveyard.size() <= 256) return;
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::mutex> rlk(g_reg_mtx);
+  std::vector<Node*> keep;
+  keep.reserve(inst->graveyard.size());
+  for (Node* root : inst->graveyard) {
+    bool referenced = false;
+    std::vector<Node*> stack{root};
+    while (!stack.empty() && !referenced) {
+      Node* n = stack.back();
+      stack.pop_back();
+      if (!n) continue;
+      if (n == inst->sel.anchor || n == inst->sel.focus) { referenced = true; break; }
+      if (g_node_ids.find(n) != g_node_ids.end()) { referenced = true; break; }
+      for (Node* c : n->children) stack.push_back(c);
+    }
+    if (referenced) keep.push_back(root);
+    else node_free(root);
+  }
+  inst->graveyard.swap(keep);
 }
 
 static Instance* g_synth_inst = nullptr;   /* last synthetic pass */
@@ -1224,7 +1405,7 @@ void sqrl_refresh_hover(Instance* inst) {
 SQRL_API int square_cursor_at(square_instance* p, float x, float y) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   if (square_scrollbar_hit(p, (int)x)) return 0;
   Node* hit = hit_test_page(inst, x, y + inst->scroll_y);
   for (Node* n = hit; n; n = n->parent) {
@@ -1289,9 +1470,16 @@ void fire_queued_clicks(Instance* inst) {
     for (Node* cur = n; cur; cur = cur->parent) {
       if (cur->type == N_ELEMENT && cur->tag == "a") {
         const std::string* href = cur->attr("href");
-        if (href && !href->empty() && href->rfind("javascript:", 0) != 0 &&
-            href->rfind("#", 0) != 0)
-          nav = url_resolve(inst->final_url, *href);
+        if (href && !href->empty() && url_scheme_lower(*href) != "javascript" &&
+            href->rfind("#", 0) != 0) {
+          /* same scheme blocks as js_navigate_to: this native dispatch sets
+           * nav_request directly and must not bypass them */
+          std::string cand = url_resolve(inst->final_url, *href);
+          std::string cand_sch = url_scheme_lower(cand);
+          bool blocked = url_nav_scheme_blocked(cand_sch, url_scheme_lower(inst->final_url),
+                                                ctx_is_settings_page(ctx));
+          if (!blocked) nav = cand;
+        }
         break;
       }
     }
@@ -1341,7 +1529,7 @@ void fire_queued_clicks(Instance* inst) {
 SQRL_API void square_send_mouse_down(square_instance* p, float x, float y, int button) {
   Instance* inst = as_inst(p);
   if (!inst || button != 0) return;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   if (square_scrollbar_hit(p, (int)x)) return;
   inst->press_valid = true;
   inst->press_x = x;
@@ -1371,7 +1559,7 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
   bool was_dragging = inst->sel_dragging;
   bool is_click = false;
   {
-    std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+    std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
     if (square_scrollbar_hit(p, (int)x)) return 0;
     if (was_dragging) {
       inst->sel_dragging = false;
@@ -1420,15 +1608,17 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
           const std::string* forid = n->attr("for");
           Node* target = nullptr;
           if (forid && !forid->empty() && inst->doc && inst->doc->body) {
-            std::function<void(Node*)> scan = [&](Node* m) {
-              if (target) return;
+            /* iterative preorder scan for the labelled control */
+            std::vector<Node*> stack{inst->doc->body};
+            while (!stack.empty() && !target) {
+              Node* m = stack.back();
+              stack.pop_back();
               if (m->type == N_ELEMENT) {
                 const std::string* ida = m->attr("id");
-                if (ida && *ida == *forid) { target = m; return; }
+                if (ida && *ida == *forid) { target = m; break; }
               }
-              for (Node* k : m->children) scan(k);
-            };
-            scan(inst->doc->body);
+              for (size_t i = m->children.size(); i-- > 0;) stack.push_back(m->children[i]);
+            }
           } else {
             for (Node* k : n->children)
               if (k->type == N_ELEMENT && (k->tag == "input" || k->tag == "select" ||
@@ -1449,7 +1639,11 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
           } else if (t == "radio") {
             const std::string* nm = ctrl->attr("name");
             if (nm && inst->doc && inst->doc->body) {
-              std::function<void(Node*)> uncheck = [&](Node* m) {
+              /* iterative walk: uncheck same-name radios */
+              std::vector<Node*> stack{inst->doc->body};
+              while (!stack.empty()) {
+                Node* m = stack.back();
+                stack.pop_back();
                 if (m->type == N_ELEMENT && m->tag == "input" && m != ctrl) {
                   const std::string* mt = m->attr("type");
                   const std::string* mn = m->attr("name");
@@ -1458,9 +1652,8 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
                     mark_dirty_node(inst, m);
                   }
                 }
-                for (Node* k : m->children) uncheck(k);
-              };
-              uncheck(inst->doc->body);
+                for (size_t i = m->children.size(); i-- > 0;) stack.push_back(m->children[i]);
+              }
             }
             ctrl->set_attr("checked", "");
             mark_dirty_node(inst, ctrl);
@@ -1486,7 +1679,7 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
 void square_load_html(square_instance* p, const char* html_utf8, const char* base_url) {
   Instance* inst = as_inst(p);
   if (!inst || !html_utf8) return;
-  inst->pending_html = html_utf8;
+  { std::lock_guard<std::mutex> lk(inst->mtx); inst->pending_html = html_utf8; }
   std::string base = base_url ? base_url : "";
   navigate_begin(inst, [inst, base]() {
     run_page_thread(inst, [inst, base]() { page_thread_entry(inst, base, true); }, inst->page_thread);
@@ -1552,7 +1745,7 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
  * Fast path: blit-scroll, shift the already-rendered content and repaint only
  * the exposed strip instead of rasterizing the whole page on every scroll. */
 static void apply_scroll(Instance* inst, int y) {
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   int vh = inst->vh;
   int scroll_max = inst->page_h - vh;
   if (scroll_max < 0) scroll_max = 0;
@@ -1668,7 +1861,7 @@ SQRL_API void square_set_scroll(square_instance* p, int y) {
 SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   JSContext* ctx = nullptr;
   {
     /* never keep js_mtx while a key handler runs (see fire_queued_clicks) */
@@ -1695,7 +1888,7 @@ SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
 SQRL_API int square_focus_next(square_instance* p, int reverse) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   JSContext* ctx = nullptr;
   {
     std::lock_guard<std::mutex> jlk(inst->js_mtx);
@@ -1738,7 +1931,7 @@ int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride, int dst
 int square_save_png(square_instance* p, const char* path, int full_page) {
   Instance* inst = as_inst(p);
   if (!inst || !path) return 0;
-  std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   std::lock_guard<std::mutex> lk(inst->mtx);
   if (!inst->doc || !inst->doc->body) return 0;
   int w = inst->vw;

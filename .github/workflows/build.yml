@@ -43,6 +43,7 @@ jobs:
           path: |
             build/libsquare.so
             build/square_engine
+            build/square_tab
             build/square_browser
 
   windows:
@@ -85,6 +86,7 @@ jobs:
             build/square.dll
             build/libsquare.a
             build/square_engine.exe
+            build/square_tab.exe
             build/square_browser.exe
 
   # ---------------------------------------------------------------------------
