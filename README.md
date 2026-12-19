@@ -96,6 +96,12 @@ Project code is licensed under **MIT**. Vendored dependencies:
 
 When using Square, link against `libsquare.so` (Linux) or `square.dll` (Windows). The import library `libsquare.a` is included.
 
+## Renderer mode
+
+The engine accepts a process-level `SQRL_RENDERER` setting: `auto` (default), `cpu`, or `gpu`.
+The current renderer backend is CPU for all three modes; requesting `gpu` logs that GPU drawing
+is unavailable and falls back to CPU. The setting is inherited by per-tab engine processes.
+
 
 ## AI Disclaimer
 
