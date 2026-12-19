@@ -16,6 +16,7 @@
  * POSIX -- RLIMIT_AS 4 GiB, RLIMIT_NOFILE 256, PR_SET_NO_NEW_PRIVS;
  * Windows -- Job Object (2 GiB process memory, kill-on-job-close).
  * The child also inherits no host pipe handles beyond its stdio. */
+#define SQUARE_REMOTE_BROWSER 1 /* plain symbols: see square.h */
 #include "square.h"
 #include "tab_ipc.h"
 

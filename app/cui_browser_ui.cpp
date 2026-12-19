@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#define SQUARE_REMOTE_BROWSER 1 /* remote-instance backend, see square.h */
 #include <square.h>
 
 // ---------------------------------------------------------------------------
