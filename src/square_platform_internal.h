@@ -165,6 +165,7 @@ struct Instance {
 
   Surface latest;                 /* latest painted frame (viewport-sized or full) */
   std::mutex paint_mtx;
+  std::atomic<uint64_t> frame_version{0}; /* increments whenever latest pixels may change */
   int page_h = 0;
 
   std::thread page_thread;    /* guarded by page_thread_mtx */
@@ -257,6 +258,9 @@ struct Instance {
 
   Instance() : pool(std::max(2, (int)std::thread::hardware_concurrency())) {}
 };
+
+/* Internal revision of the latest painted frame; used by the tab IPC loop. */
+uint64_t square_frame_version(square_instance* inst);
 
 extern std::unordered_map<int64_t, Node*> g_node_registry;
 extern std::mutex g_reg_mtx;

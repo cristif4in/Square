@@ -63,6 +63,7 @@ struct BrowserUI {
   int vw = 0, vh = 0;
   double ui_scale = 1.0;
   int win_w = 0, win_h = 0;
+  int image_w = 0, image_h = 0;
   CUIBrowserUI cui;
   square_instance* inst = nullptr;
   int last_state = -1;
@@ -279,11 +280,15 @@ static void render_engine_frame(BrowserUI& ui) {
       square_set_viewport(ui.cur_inst(), ui.vw, ui.vh);
     }
   }
-  /* Recreate XImage to point at the current CUI buffer (full window size) */
-  if (ui.img) XDestroyImage(ui.img);
-  ui.img = XCreateImage(ui.dpy, DefaultVisual(ui.dpy, DefaultScreen(ui.dpy)),
-                        24, ZPixmap, 0, (char*)ui.cui.buffer,
-                        ui.win_w, ui.win_h, 32, ui.win_w * 4);
+  /* The image borrows CUI's stable buffer; recreate it only after resize. */
+  if (!ui.img || ui.image_w != ui.win_w || ui.image_h != ui.win_h) {
+    if (ui.img) XDestroyImage(ui.img);
+    ui.img = XCreateImage(ui.dpy, DefaultVisual(ui.dpy, DefaultScreen(ui.dpy)),
+                          24, ZPixmap, 0, (char*)ui.cui.buffer,
+                          ui.win_w, ui.win_h, 32, ui.win_w * 4);
+    ui.image_w = ui.img ? ui.win_w : 0;
+    ui.image_h = ui.img ? ui.win_h : 0;
+  }
   if (!ui.img) return;
   int stride = ui.win_w * 4;
   uint8_t* dst = ui.cui.buffer + (size_t)(int)(kToolbarHeight * ui.cui.ui_scale + 0.5f) * stride;

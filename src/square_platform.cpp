@@ -718,6 +718,7 @@ static void paint_current_frame(Instance* inst, int vw, int vh) {
     if (!getenv("SQRL_NO_PAINT"))
       paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images, (float)inst->scroll_y,
                      &inst->sel);
+    inst->frame_version.fetch_add(1, std::memory_order_release);
   }
 }
 
@@ -1645,6 +1646,7 @@ js_done:;
           if (!getenv("SQRL_NO_PAINT"))
             paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
                            (float)inst->scroll_y, &inst->sel);
+          inst->frame_version.fetch_add(1, std::memory_order_release);
         }
         activity = true;
       }
@@ -1678,6 +1680,7 @@ js_done:;
         if (!getenv("SQRL_NO_PAINT"))
           paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
                          (float)inst->scroll_y, &inst->sel);
+        inst->frame_version.fetch_add(1, std::memory_order_release);
       } else {
         inst->dirty = true; /* other changes pending: full refresh */
       }

@@ -8,6 +8,7 @@
  * Job Object); if it crashes, the host marks the tab crashed and can
  * respawn a fresh process on reload/navigation. */
 #include "square.h"
+#include "../src/square_platform_internal.h"
 #include "tab_ipc.h"
 
 #include <atomic>
@@ -263,7 +264,8 @@ int main(int argc, char** argv) {
 
   int vw = 1280, vh = 800;
   square_set_viewport(inst, vw, vh);
-  std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0), last_frame;
+  std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0);
+  uint64_t last_frame_version = UINT64_MAX;
   bool active = true, shutdown = false;
 
   /* META change tracking */
@@ -319,7 +321,7 @@ int main(int argc, char** argv) {
             vw = w; vh = h;
             square_set_viewport(inst, vw, vh);
             frame_buf.assign((size_t)vw * vh * 4, 0);
-            last_frame.clear();
+            last_frame_version = UINT64_MAX;
           }
           break;
         }
@@ -361,16 +363,26 @@ int main(int argc, char** argv) {
     }
     if (shutdown || eof.load()) break;
 
-    if (active && !frame_buf.empty() &&
-        square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
-      if (frame_buf != last_frame) {
-        last_frame = frame_buf;
+    if (active && !frame_buf.empty()) {
+      uint64_t version = square_frame_version(inst);
+      if (version != last_frame_version &&
+          square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
+        uint64_t copied_version = square_frame_version(inst);
+        /* A paint can overlap the copy (it is published after dropping the
+         * paint lock); retry until the copied pixels correspond to one stable
+         * revision. */
+        while (copied_version != version &&
+               square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
+          version = copied_version;
+          copied_version = square_frame_version(inst);
+        }
         std::string pl;
         pl.reserve(12 + frame_buf.size());
         put_i32(pl, vw); put_i32(pl, vh); put_i32(pl, vw * 4);
         pl.append((const char*)frame_buf.data(), frame_buf.size());
         tick_frames++;
         send_msg(MSG_FRAME, pl);
+        last_frame_version = version;
       }
     }
   }
