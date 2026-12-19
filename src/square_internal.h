@@ -646,6 +646,7 @@ struct Surface {
   int w = 0, h = 0, stride = 0;          /* stride in bytes */
   uint8_t* pix = nullptr;
   bool own = false;
+  class RendererBackend* renderer = nullptr; /* paint backend; CPU by default */
   Surface() {}
   Surface(int ww, int hh) { alloc(ww, hh); }
   ~Surface() { free_pix(); }
@@ -752,6 +753,20 @@ struct TextSelection {
   Node* focus = nullptr;
   int focus_off = 0;
 };
+
+/* Internal page-paint boundary. Layout and paint ordering stay in the engine;
+ * a backend owns rasterization of a complete document frame. The CPU backend
+ * remains the reference implementation and is used by headless rendering. */
+struct ImageCacheView;
+class RendererBackend {
+ public:
+  virtual ~RendererBackend() = default;
+  virtual const char* name() const = 0;
+  virtual void paint_document(Document* doc, Box* root, Surface* surface,
+                              ImageCacheView* images, float scroll_y,
+                              const TextSelection* selection, const Rect* clip) = 0;
+};
+RendererBackend* cpu_renderer_backend();
 
 /* layout entry (square_layout_*.cpp) */
 struct ImageCacheView {

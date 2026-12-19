@@ -936,8 +936,8 @@ static void draw_scrollbar(Surface& s, const Document* doc, Box* root, float scr
   gfx_fill_rect(s, th, tc, rad, nullptr, nullptr);
 }
 
-void paint_document(Document* doc, Box* root, Surface* s, ImageCacheView* images,
-                    float scroll_y, const TextSelection* sel, const Rect* clip) {
+static void paint_document_cpu(Document* doc, Box* root, Surface* s, ImageCacheView* images,
+                               float scroll_y, const TextSelection* sel, const Rect* clip) {
   g_painted_boxes = g_painted_frags = g_painted_images = 0;
   if (getenv("SQRL_DUMP_TREE") && root)
     dump_box_tree(root, 0, getenv("SQRL_DUMP_DEPTH") ? atoi(getenv("SQRL_DUMP_DEPTH")) : 4);
@@ -1009,6 +1009,31 @@ void paint_document(Document* doc, Box* root, Surface* s, ImageCacheView* images
   for (auto& sp : sticky) offset_box_recursive(sp.first, 0, -sp.second);
   if (shifted) offset_box_recursive(root, 0, scroll_y);
   draw_scrollbar(*s, doc, root, scroll_y);
+}
+
+namespace {
+class CpuRendererBackend final : public RendererBackend {
+ public:
+  const char* name() const override { return "cpu"; }
+  void paint_document(Document* doc, Box* root, Surface* surface,
+                      ImageCacheView* images, float scroll_y,
+                      const TextSelection* selection, const Rect* clip) override {
+    paint_document_cpu(doc, root, surface, images, scroll_y, selection, clip);
+  }
+};
+} // namespace
+
+RendererBackend* cpu_renderer_backend() {
+  static CpuRendererBackend backend;
+  return &backend;
+}
+
+void paint_document(Document* doc, Box* root, Surface* surface, ImageCacheView* images,
+                    float scroll_y, const TextSelection* selection, const Rect* clip) {
+  RendererBackend* backend = surface && surface->renderer
+                                 ? surface->renderer
+                                 : cpu_renderer_backend();
+  backend->paint_document(doc, root, surface, images, scroll_y, selection, clip);
 }
 
 } /* namespace sqrl */

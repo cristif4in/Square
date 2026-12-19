@@ -14,6 +14,7 @@ namespace sqrl {
 
 void Surface::alloc(int ww, int hh) {
   free_pix();
+  renderer = cpu_renderer_backend();
   w = ww;
   h = hh;
   stride = (w * 4 + 31) & ~31;
