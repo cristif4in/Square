@@ -617,7 +617,7 @@ struct CookieJar {
 /* implemented in square_net.cpp */
 HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& extra_headers,
                         const std::string& method, int timeout_ms, CookieJar* jar,
-                        const std::atomic<bool>* cancel);
+                        const std::atomic<bool>* cancel, bool block_private_addrs = false);
 void net_init();
 std::string url_resolve(const std::string& base, const std::string& rel);
 bool url_split(const std::string& url, std::string* scheme, std::string* host,

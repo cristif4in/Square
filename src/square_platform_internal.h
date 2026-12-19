@@ -251,7 +251,8 @@ extern void* g_log_ud;
 std::string url_origin(const std::string& url);
 /* loopback / RFC1918 / link-local / .local host names */
 bool url_is_private_host(const std::string& host);
-HttpResult fetch_sync(Instance* inst, std::string url, const char* dest);
+HttpResult fetch_sync(Instance* inst, std::string url, const char* dest,
+                      bool block_private_addrs = false);
 HttpResult fetch_sync(Instance* inst, const std::string& url);
 double now_ms();
 void node_finalizer(JSRuntime* rt, JSValue val);

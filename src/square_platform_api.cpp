@@ -613,12 +613,13 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   std::string u = url;
   bool doc_file = doc_is_file, doc_private = doc_is_private;
   capt->pool.submit([capt, u, doc_origin, task, doc_file, doc_private]() {
-    HttpResult r = fetch_sync(capt, u);
+    HttpResult r = fetch_sync(capt, u, "fetch", !doc_file && !doc_private);
     std::string err = r.err;
     std::vector<uint8_t> body = std::move(r.body);
     int status = r.status;
-    /* A redirect can point at a local service. The rule is checked again on
-     * the final URL, even when the response carries CORS headers. */
+    /* A redirect can point at a local service. The resolved-IP guard in the
+     * socket layer already rejects every hop that resolves non-public; the
+     * hostname-string check on the final URL below is defense in depth. */
     if (err.empty() && r.ok && !doc_file && !doc_private) {
       std::string fsch, fhost, fport, fpq;
       if (url_split(r.final_url.empty() ? u : r.final_url, &fsch, &fhost, &fport, &fpq) &&
