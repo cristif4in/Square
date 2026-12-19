@@ -629,7 +629,11 @@ void square_set_user_agent(square_instance* p, const char* ua) {
     std::lock_guard<std::mutex> lk(inst->mtx);
     inst->ua = ua ? ua : "";
   }
-  if (!inst->dead.load() && ua) send_cmd(inst, CMD_SET_UA, std::string(ua));
+  if (!inst->dead.load() && ua) {
+    std::string pl;
+    put_str(pl, ua); /* tab parses CMD_SET_UA as a length-prefixed string */
+    send_cmd(inst, CMD_SET_UA, pl);
+  }
 }
 
 void square_set_log_callback(square_instance* p, square_log_fn fn, void* ud) {
@@ -683,7 +687,9 @@ void square_load_url(square_instance* p, const char* url) {
   if (!inst || !url) return;
   if (!ensure_alive(inst)) return; /* respawn on (re)load: crash recovery */
   {
-    bool sent = send_cmd(inst, CMD_LOAD_URL, std::string(url));
+    std::string pl;
+    put_str(pl, url); /* tab parses CMD_LOAD_URL as a length-prefixed string */
+    bool sent = send_cmd(inst, CMD_LOAD_URL, pl);
     if (sq_debug_enabled()) {
       char buf[512];
       snprintf(buf, sizeof(buf), "load_url sent=%d dead=%d url=%.200s", sent ? 1 : 0,
