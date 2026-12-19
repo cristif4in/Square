@@ -1,0 +1,291 @@
+/* square_tab: per-tab engine process. The browser host spawns one of these
+ * per tab; it owns exactly one square_instance (the real libsquare engine)
+ * and talks to the host over stdin/stdout pipes using tab_ipc.h framing.
+ * stderr is inherited, so engine logs go to the host's stderr.
+ *
+ * Isolation: this process has its own address space. The host applies
+ * resource limits at spawn (POSIX setrlimit + PR_SET_NO_NEW_PRIVS, Windows
+ * Job Object); if it crashes, the host marks the tab crashed and can
+ * respawn a fresh process on reload/navigation. */
+#include "square.h"
+#include "tab_ipc.h"
+
+#include <atomic>
+#include <cerrno>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#  include <io.h>
+#  include <windows.h>
+#else
+#  include <csignal>
+#  include <poll.h>
+#  include <unistd.h>
+#endif
+
+using namespace tabipc;
+
+static bool write_all_out(const void* buf, size_t n) {
+  const char* p = (const char*)buf;
+  size_t done = 0;
+#ifdef _WIN32
+  HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+  while (done < n) {
+    DWORD w = 0;
+    if (!WriteFile(h, p + done, (DWORD)(n - done), &w, nullptr) || w == 0) return false;
+    done += w;
+  }
+#else
+  while (done < n) {
+    ssize_t w = ::write(STDOUT_FILENO, p + done, n - done);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return false;
+    done += (size_t)w;
+  }
+#endif
+  return true;
+}
+
+static bool read_exact_in(void* buf, size_t n) {
+  char* p = (char*)buf;
+  size_t done = 0;
+#ifdef _WIN32
+  HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+  while (done < n) {
+    DWORD r = 0;
+    if (!ReadFile(h, p + done, (DWORD)(n - done), &r, nullptr) || r == 0) return false;
+    done += r;
+  }
+#else
+  while (done < n) {
+    ssize_t r = ::read(STDIN_FILENO, p + done, n - done);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return false;
+    done += (size_t)r;
+  }
+#endif
+  return true;
+}
+
+static std::mutex g_write_mtx;
+static bool send_msg(uint32_t type, const std::string& payload) {
+  std::lock_guard<std::mutex> lk(g_write_mtx);
+  std::string frame = frame_header(type, (uint32_t)payload.size());
+  frame += payload;
+  return write_all_out(frame.data(), frame.size());
+}
+
+static void state_cb(void*, int state, float progress, const char* info) {
+  std::string pl;
+  put_i32(pl, state);
+  put_f32(pl, progress);
+  put_str(pl, info ? info : "");
+  send_msg(MSG_STATE, pl);
+}
+
+struct Item { uint32_t type; std::string payload; };
+
+int main() {
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#else
+  signal(SIGPIPE, SIG_IGN);
+#endif
+
+  square_instance* inst = square_create();
+  if (!inst) return 1;
+  square_set_state_callback(inst, state_cb, nullptr);
+
+  std::mutex q_mtx;
+  std::condition_variable q_cv;
+  std::deque<Item> queue;
+  std::atomic<bool> eof{false};
+  std::thread reader([&]() {
+    for (;;) {
+      uint8_t hdr[8];
+      if (!read_exact_in(hdr, 8)) break;
+      uint32_t type = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8) |
+                      ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
+      uint32_t len = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
+                     ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+      if (len > 256u * 1024 * 1024) break;
+      std::string payload(len, '\0');
+      if (len && !read_exact_in(&payload[0], len)) break;
+      {
+        std::lock_guard<std::mutex> lk(q_mtx);
+        queue.push_back(Item{type, std::move(payload)});
+      }
+      q_cv.notify_one();
+    }
+    eof = true;
+    q_cv.notify_all();
+  });
+
+  int vw = 1280, vh = 800;
+  square_set_viewport(inst, vw, vh);
+  std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0), last_frame;
+  bool active = true, shutdown = false;
+
+  /* META change tracking */
+  int last_state = -1, last_pw = -1, last_ph = -1, last_scroll = -1, last_threads = -1;
+  std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
+
+  while (!eof.load() && !shutdown) {
+    {
+      std::unique_lock<std::mutex> lk(q_mtx);
+      q_cv.wait_for(lk, std::chrono::milliseconds(16),
+                    [&]() { return !queue.empty() || eof.load(); });
+    }
+    std::deque<Item> items;
+    {
+      std::lock_guard<std::mutex> lk(q_mtx);
+      items.swap(queue);
+    }
+    for (auto& it : items) {
+      PayloadReader r(it.payload);
+      uint32_t seq = 0;
+      int32_t iv = 0;
+      float fx = 0, fy = 0;
+      std::string s1, s2;
+      auto reply = [&](int v) {
+        std::string pl;
+        put_u32(pl, seq);
+        put_i32(pl, v);
+        send_msg(MSG_RESULT, pl);
+      };
+      switch (it.type) {
+        case CMD_VIEWPORT: {
+          int32_t w = 0, h = 0;
+          if (r.i32(w) && r.i32(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384) {
+            vw = w; vh = h;
+            square_set_viewport(inst, vw, vh);
+            frame_buf.assign((size_t)vw * vh * 4, 0);
+            last_frame.clear();
+          }
+          break;
+        }
+        case CMD_LOAD_URL:
+          if (r.str(s1)) square_load_url(inst, s1.c_str());
+          break;
+        case CMD_LOAD_HTML:
+          if (r.str(s1) && r.str(s2)) square_load_html(inst, s2.c_str(), s1.c_str());
+          break;
+        case CMD_STOP: square_stop(inst); break;
+        case CMD_SCROLL:
+          if (r.i32(iv)) square_set_scroll(inst, iv);
+          break;
+        case CMD_MOUSE_MOVE:
+          if (r.f32(fx) && r.f32(fy)) square_send_mouse_move(inst, fx, fy);
+          break;
+        case CMD_MOUSE_DOWN: {
+          int32_t btn = 0;
+          if (r.f32(fx) && r.f32(fy) && r.i32(btn)) square_send_mouse_down(inst, fx, fy, btn);
+          break;
+        }
+        case CMD_MOUSE_LEAVE: square_send_mouse_leave(inst); break;
+        case CMD_CLICK: {
+          int32_t btn = 0;
+          if (r.u32(seq) && r.f32(fx) && r.f32(fy) && r.i32(btn))
+            reply(square_send_click(inst, fx, fy, btn));
+          break;
+        }
+        case CMD_KEY: {
+          int32_t vk = 0, down = 0, mods = 0;
+          if (r.u32(seq) && r.i32(vk) && r.i32(down) && r.i32(mods))
+            reply(square_send_key(inst, vk, down, mods));
+          break;
+        }
+        case CMD_FOCUS_NEXT:
+          if (r.u32(seq) && r.i32(iv)) reply(square_focus_next(inst, iv));
+          break;
+        case CMD_CURSOR_AT:
+          if (r.u32(seq) && r.f32(fx) && r.f32(fy)) reply(square_cursor_at(inst, fx, fy));
+          break;
+        case CMD_SCROLLBAR_HIT:
+          if (r.u32(seq) && r.i32(iv)) reply(square_scrollbar_hit(inst, iv));
+          break;
+        case CMD_SCROLLBAR_DRAG:
+          if (r.u32(seq) && r.i32(iv)) reply(square_scrollbar_drag(inst, iv));
+          break;
+        case CMD_SAVE_PNG: {
+          int32_t full = 0;
+          if (r.u32(seq) && r.i32(full) && r.str(s1))
+            reply(square_save_png(inst, s1.c_str(), full));
+          break;
+        }
+        case CMD_SET_UA:
+          if (r.str(s1)) square_set_user_agent(inst, s1.c_str());
+          break;
+        case CMD_SET_SETTING:
+          if (r.str(s1) && r.str(s2)) square_set_setting(inst, s1.c_str(), s2.c_str());
+          break;
+        case CMD_ACTIVE:
+          if (r.i32(iv)) active = iv != 0;
+          break;
+        case CMD_SHUTDOWN:
+          shutdown = true;
+          break;
+        default:
+          break;
+      }
+      if (shutdown) break;
+    }
+    if (shutdown || eof.load()) break;
+
+    /* META + setting sync (cheap getters; send only on change) */
+    {
+      int state = square_get_state(inst);
+      const char* t = square_get_title(inst);
+      const char* u = square_get_url(inst);
+      std::string title = t ? t : "", url = u ? u : "";
+      int pw = 0, ph = 0;
+      square_get_page_size(inst, &pw, &ph);
+      int scroll = square_get_scroll(inst);
+      int threads = square_get_thread_count(inst);
+      if (state != last_state || title != last_title || url != last_url ||
+          pw != last_pw || ph != last_ph || scroll != last_scroll || threads != last_threads) {
+        last_state = state; last_title = title; last_url = url;
+        last_pw = pw; last_ph = ph; last_scroll = scroll; last_threads = threads;
+        std::string pl;
+        put_i32(pl, state); put_i32(pl, pw); put_i32(pl, ph);
+        put_i32(pl, scroll); put_i32(pl, threads);
+        put_str(pl, title); put_str(pl, url);
+        send_msg(MSG_META, pl);
+      }
+      const char* sc = square_get_setting(inst, "ui.scale");
+      std::string scs = sc ? sc : "";
+      if (scs != last_scale) {
+        last_scale = scs;
+        std::string pl;
+        put_str(pl, "ui.scale");
+        put_str(pl, scs);
+        send_msg(MSG_SETTING, pl);
+      }
+    }
+
+    if (active && !frame_buf.empty() &&
+        square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
+      if (frame_buf != last_frame) {
+        last_frame = frame_buf;
+        std::string pl;
+        pl.reserve(12 + frame_buf.size());
+        put_i32(pl, vw); put_i32(pl, vh); put_i32(pl, vw * 4);
+        pl.append((const char*)frame_buf.data(), frame_buf.size());
+        send_msg(MSG_FRAME, pl);
+      }
+    }
+  }
+
+  square_destroy(inst);
+  if (reader.joinable()) reader.join();
+  return 0;
+}

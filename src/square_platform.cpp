@@ -771,6 +771,7 @@ void refresh_page(Instance* inst) {
       inst->dirty = false;
       /* a layout change under a still pointer can put a new element there */
       sqrl_refresh_hover(inst);
+      sqrl_graveyard_sweep(inst);
       return;
     }
   }
@@ -807,6 +808,7 @@ void refresh_page(Instance* inst) {
   paint_current_frame(inst, vw, vh);
   inst->dirty = false;
   sqrl_refresh_hover(inst);
+  sqrl_graveyard_sweep(inst);
 }
 
 static void set_state(Instance* inst, int st, float progress, const char* info) {
@@ -843,6 +845,9 @@ bool looks_like_html_document(const std::string& code, const std::string& ctype)
 }
 
 void page_main(Instance* inst, std::string url) {
+  /* Settings capability is per-document: cleared here and re-granted only
+   * by the native browser:settings branch below. */
+  inst->settings_trusted = false;
   transitions_reset();
   js_module_cache_clear();
   inst->images.mtx.lock();
@@ -872,6 +877,9 @@ void page_main(Instance* inst, std::string url) {
     res.status = 200;
     res.final_url = "browser:settings";
     res.body.assign(html.begin(), html.end());
+    /* Only this native branch may grant the settings capability; page JS
+     * (including history.pushState) can never set it. */
+    inst->settings_trusted = true;
   } else {
     res = fetch_sync(inst, url);
   }
@@ -889,7 +897,7 @@ void page_main(Instance* inst, std::string url) {
   inst->doc = html_parse_document(html);
   g_document_node = inst->doc ? inst->doc->root : nullptr;
   inst->doc->base_url = inst->final_url;
-  inst->images.base_url = inst->final_url;
+  inst->images.set_base_url(inst->final_url);
   /* lazy image loading: paint/layout requests missing urls on demand */
   inst->images.request_fetch = [inst](const std::string& u) {
     inst->loading++;
@@ -1041,7 +1049,7 @@ void page_main(Instance* inst, std::string url) {
   }
 
   /* initial layout so something renders even without JS */
-  { std::lock_guard<std::mutex> lk(inst->doc_mtx); refresh_page(inst); }
+  { std::lock_guard<std::recursive_mutex> lk(inst->doc_mtx); refresh_page(inst); }
 
   /* --- images (async) --- */
   {
@@ -1502,7 +1510,7 @@ js_done:;
   while (!inst->cancel) {
     bool activity = false;
     {
-      std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+      std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
       pump_fetches(inst);
       pump_rejections(inst);
       /* dynamic styles apply before dynamic scripts run, so a script that
@@ -1555,7 +1563,7 @@ js_done:;
                       css_starting_active()) &&
         now_ms() - last_anim_frame >= 33) {
       last_anim_frame = now_ms();
-      std::lock_guard<std::mutex> doclk(inst->doc_mtx);
+      std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
       if (!inst->dirty && !inst->cancel && inst->doc->body) {
         /* feed current scroll/page metrics so scroll-driven animations
          * (animation-timeline: scroll()/view()) can compute progress. */
@@ -1601,7 +1609,7 @@ js_done:;
       bool js_idle = inst->timers.empty() && inst->fetches.empty() && inst->raf_map.empty() &&
                      inst->dyn_scripts.empty() && inst->dyn_styles.empty();
       if (assets_done && (js_idle || !inst->js_ready) && now - last_activity > 250) {
-        std::lock_guard<std::mutex> doclk2(inst->doc_mtx);
+        std::lock_guard<std::recursive_mutex> doclk2(inst->doc_mtx);
         refresh_page(inst);
         set_state(inst, SQ_STATE_READY, 1.f, "ready");
       }

@@ -43,26 +43,80 @@ char* module_normalize(JSContext* ctx, const char* base_name, const char* name, 
 }
 
 static std::unordered_map<std::string, std::string> g_module_cache;
+static std::deque<std::string> g_module_cache_order; /* insertion order for eviction */
+static const size_t kModuleCacheMaxEntries = 128;
 /* module bytecode cache: keyed by URL + a version tag; the disk cache is
  * written via temp+rename so a crash doesn't leave a corrupt .sqbc
  * (parse+compile of a 200 KB bundle costs ~30-60 ms, reading cached
  * bytecode ~1-3 ms). */
 static std::unordered_map<std::string, std::vector<uint8_t>> g_module_bytecode;
+static std::deque<std::string> g_module_bytecode_order;
+static size_t g_module_bytecode_bytes = 0;
+static const size_t kBytecodeCacheMaxEntries = 256;
+static const size_t kBytecodeCacheMaxBytes = 32 * 1024 * 1024;
 static std::mutex g_bytecode_mtx;
-static const char* k_bytecode_version_tag = "sqbc1";
+static const char* k_bytecode_version_tag = "sqbc2"; /* bumped: invalidates prefix-keyed blobs */
 
 static std::mutex g_module_mtx;
 void js_module_cache_clear() {
   std::lock_guard<std::mutex> lk(g_module_mtx);
   g_module_cache.clear();
+  g_module_cache_order.clear();
   std::lock_guard<std::mutex> blk(g_bytecode_mtx);
   g_module_bytecode.clear();
+  g_module_bytecode_order.clear();
+  g_module_bytecode_bytes = 0;
 }
 
-/* disk cache: dir from SQRL_BYTECODE_CACHE_DIR, file <sha1(version+URL+first 4 KB of source)>.sqbc;
+/* Bounded insert helpers (oldest-first eviction): a page importing many
+ * unique module URLs must not grow these process-global caches without
+ * limit. Both lock their own mutex; callers must not hold it. */
+static void module_cache_put(const std::string& key, const std::string& code) {
+  std::lock_guard<std::mutex> lk(g_module_mtx);
+  bool is_new = g_module_cache.find(key) == g_module_cache.end();
+  g_module_cache[key] = code;
+  if (is_new) g_module_cache_order.push_back(key);
+  while (g_module_cache_order.size() > kModuleCacheMaxEntries) {
+    g_module_cache.erase(g_module_cache_order.front());
+    g_module_cache_order.pop_front();
+  }
+}
+
+static bool bytecode_cache_get(const std::string& key, std::vector<uint8_t>* out) {
+  std::lock_guard<std::mutex> lk(g_bytecode_mtx);
+  auto it = g_module_bytecode.find(key);
+  if (it == g_module_bytecode.end()) return false;
+  *out = it->second;
+  return true;
+}
+
+static void bytecode_cache_put(const std::string& key, const std::vector<uint8_t>& blob) {
+  std::lock_guard<std::mutex> lk(g_bytecode_mtx);
+  auto it = g_module_bytecode.find(key);
+  if (it != g_module_bytecode.end()) {
+    g_module_bytecode_bytes -= it->second.size();
+    it->second = blob;
+  } else {
+    g_module_bytecode[key] = blob;
+    g_module_bytecode_order.push_back(key);
+  }
+  g_module_bytecode_bytes += blob.size();
+  while (g_module_bytecode_order.size() > kBytecodeCacheMaxEntries ||
+         g_module_bytecode_bytes > kBytecodeCacheMaxBytes) {
+    std::string old = g_module_bytecode_order.front();
+    g_module_bytecode_order.pop_front();
+    auto oit = g_module_bytecode.find(old);
+    if (oit != g_module_bytecode.end()) {
+      g_module_bytecode_bytes -= oit->second.size();
+      g_module_bytecode.erase(oit);
+    }
+  }
+}
+
+/* disk cache: dir from SQRL_BYTECODE_CACHE_DIR, file <sha1(version+URL+full source)>.sqbc;
  * self-contained sha1 avoids an openssl dependency. */
 static void sha1_bytes(const uint8_t* m, size_t n, uint8_t out[20]) {
-  uint32_t h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+  uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
   uint64_t bits = (uint64_t)n * 8;
   /* pad: append 0x80, then zeros, then 8-byte big-endian length, total multiple of 64 */
   std::vector<uint8_t> buf(m, m + n);
@@ -79,7 +133,7 @@ static void sha1_bytes(const uint8_t* m, size_t n, uint8_t out[20]) {
       uint32_t v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
       w[i] = (v << 1) | (v >> 31);
     }
-    uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
     for (int i = 0; i < 80; i++) {
       uint32_t f, k;
       if (i < 20)      { f = (b & c) | ((~b) & d); k = 0x5A827999; }
@@ -89,21 +143,22 @@ static void sha1_bytes(const uint8_t* m, size_t n, uint8_t out[20]) {
       uint32_t t = ((a << 5) | (a >> 27)) + f + e + k + w[i];
       e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = t;
     }
-    h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
   }
   for (int i = 0; i < 5; i++) {
-    out[i * 4]     = (uint8_t)(((&h0)[i] >> 24) & 0xFF);
-    out[i * 4 + 1] = (uint8_t)(((&h0)[i] >> 16) & 0xFF);
-    out[i * 4 + 2] = (uint8_t)(((&h0)[i] >> 8) & 0xFF);
-    out[i * 4 + 3] = (uint8_t)(((&h0)[i]) & 0xFF);
+    out[i * 4]     = (uint8_t)((h[i] >> 24) & 0xFF);
+    out[i * 4 + 1] = (uint8_t)((h[i] >> 16) & 0xFF);
+    out[i * 4 + 2] = (uint8_t)((h[i] >> 8) & 0xFF);
+    out[i * 4 + 3] = (uint8_t)((h[i]) & 0xFF);
   }
 }
 
 static std::string bytecode_cache_path(const std::string& url, const std::string& code) {
   const char* dir = getenv("SQRL_BYTECODE_CACHE_DIR");
   if (!dir || !*dir) return {};
-  /* hash the version tag + URL + first 4 KB of source */
-  std::string key = std::string(k_bytecode_version_tag) + "|" + url + "|" + code.substr(0, 4096);
+  /* Hash the FULL source: a 4 KB prefix key lets a changed tail silently
+   * execute stale (or planted) bytecode for this URL. */
+  std::string key = std::string(k_bytecode_version_tag) + "|" + url + "|" + code;
   uint8_t digest[20];
   sha1_bytes((const uint8_t*)key.data(), key.size(), digest);
   static const char hex[] = "0123456789abcdef";
@@ -136,6 +191,51 @@ static bool sparkplug_disk_load(const std::string& url, const std::string& code,
   return true;
 }
 
+struct DiskCacheEntry { std::string path; uint64_t size; uint64_t mtime; };
+
+/* Bound the on-disk cache: evict oldest .sqbc files past 512 entries or
+ * 256 MB total. Called after each successful store. */
+static void sparkplug_disk_prune(const std::string& path) {
+  size_t slash = path.find_last_of('/');
+  if (slash == std::string::npos) return;
+  std::string dir = path.substr(0, slash + 1);
+  std::vector<DiskCacheEntry> entries;
+#ifdef _WIN32
+  WIN32_FIND_DATAA fd;
+  HANDLE h = FindFirstFileA((dir + "*.sqbc").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    uint64_t sz = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
+    uint64_t mt = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) |
+                  (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
+    entries.push_back({dir + fd.cFileName, sz, mt});
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+#else
+  DIR* d = opendir(dir.c_str());
+  if (!d) return;
+  while (struct dirent* e = readdir(d)) {
+    std::string name = e->d_name;
+    if (name.size() < 5 || name.compare(name.size() - 5, 5, ".sqbc") != 0) continue;
+    std::string full = dir + name;
+    struct stat st;
+    if (stat(full.c_str(), &st) != 0) continue;
+    entries.push_back({full, (uint64_t)st.st_size, (uint64_t)st.st_mtime});
+  }
+  closedir(d);
+#endif
+  std::sort(entries.begin(), entries.end(),
+            [](const DiskCacheEntry& a, const DiskCacheEntry& b) { return a.mtime < b.mtime; });
+  uint64_t total = 0;
+  for (auto& e : entries) total += e.size;
+  size_t count = entries.size();
+  for (auto& e : entries) {
+    if (count <= 512 && total <= 256ull * 1024 * 1024) break;
+    if (remove(e.path.c_str()) == 0) { count--; total -= e.size; }
+    else break;
+  }
+}
+
 static void sparkplug_disk_store(const std::string& url, const std::string& code,
                                  const std::vector<uint8_t>& blob) {
   std::string path = bytecode_cache_path(url, code);
@@ -143,7 +243,8 @@ static void sparkplug_disk_store(const std::string& url, const std::string& code
   /* write to a temp file then rename, so a crash mid-write doesn't leave a
    * corrupt .sqbc that the next run would try to read. */
   std::string tmp = path + ".tmp";
-  FILE* f = fopen(tmp.c_str(), "wb");
+  remove(tmp.c_str()); /* drop any pre-planted symlink at the temp path */
+  FILE* f = fopen(tmp.c_str(), "wbx"); /* exclusive create: never follow a symlink */
   if (!f) return;
   size_t wr = fwrite(blob.data(), 1, blob.size(), f);
   fclose(f);
@@ -151,6 +252,7 @@ static void sparkplug_disk_store(const std::string& url, const std::string& code
     /* rename is portable via <cstdio>; unlink the temp on failure. On
      * Windows, unlink isn't always available so we use remove() instead. */
     if (rename(tmp.c_str(), path.c_str()) != 0) remove(tmp.c_str());
+    else sparkplug_disk_prune(path);
   } else {
     remove(tmp.c_str());
   }
@@ -278,8 +380,7 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
         }
       }
     }
-    std::lock_guard<std::mutex> lk(g_module_mtx);
-    g_module_cache[cache_key] = code;
+    module_cache_put(cache_key, code);
 #ifdef LAYOUT_DEBUG
     engine_log(1, "[module] loaded %s (%d bytes)", url.c_str(), (int)code.size());
 #endif
@@ -289,19 +390,17 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
    * prepend a 5-byte version tag to each cached blob so an upgrade of
    * QuickJS or our loader logic invalidates stale entries automatically. */
   std::vector<uint8_t> cached_bc;
-  {
-    std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-    auto it = g_module_bytecode.find(cache_key);
-    if (it != g_module_bytecode.end()) cached_bc = it->second;
-  }
-  /* persistent disk cache: on a hit, populate the in-memory cache too */
-  if (cached_bc.empty()) {
+  bytecode_cache_get(cache_key, &cached_bc);
+  /* Persistent disk bytecode is trusted only for trusted documents
+   * (file:/private-host): a shared cache directory must not be able to
+   * plant bytecode that a public page then deserializes. Guarded loads
+   * use the in-memory cache only (keyed by full-source hash below). */
+  if (cached_bc.empty() && policy.trusted) {
     std::vector<uint8_t> disk_bc;
     if (sparkplug_disk_load(cache_key, code, &disk_bc) && !disk_bc.empty() &&
         disk_bc.size() >= 6 && memcmp(disk_bc.data(), k_bytecode_version_tag, 5) == 0) {
       cached_bc = std::move(disk_bc);
-      std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-      g_module_bytecode[cache_key] = cached_bc;
+      bytecode_cache_put(cache_key, cached_bc);
     }
   }
   if (!cached_bc.empty() && cached_bc.size() >= 6 &&
@@ -333,12 +432,9 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
       blob.insert(blob.end(), k_bytecode_version_tag, k_bytecode_version_tag + 5);
       blob.insert(blob.end(), bc, bc + bc_size);
       js_free(ctx, bc);
-      {
-        std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-        g_module_bytecode[cache_key] = blob;
-      }
-      /* sparkplug: persist to disk so the next process run is also fast */
-      sparkplug_disk_store(cache_key, code, blob);
+      bytecode_cache_put(cache_key, blob);
+      /* sparkplug: persist to disk (trusted documents only, see above) */
+      if (policy.trusted) sparkplug_disk_store(cache_key, code, blob);
     } else if (bc) {
       js_free(ctx, bc);
     }
@@ -3427,7 +3523,7 @@ static void fire_timer(Instance* inst, Timer& t) {
 
 void pump_fetches(Instance* inst) {
   JSContext* ctx = inst->jctx;
-  std::vector<PendingFetch*> done;
+  std::vector<std::shared_ptr<PendingFetch>> done;
   {
     std::lock_guard<std::mutex> lk(inst->js_mtx);
     for (auto it = inst->fetches.begin(); it != inst->fetches.end();) {
@@ -3437,7 +3533,7 @@ void pump_fetches(Instance* inst) {
       } else ++it;
     }
   }
-  for (PendingFetch* t : done) {
+  for (auto& t : done) { /* local shared_ptrs keep each task alive through its callback */
     JSValue args[3];
     args[0] = JS_NewInt32(ctx, t->status);
     std::string body(t->body.begin(), t->body.end());
@@ -3452,7 +3548,7 @@ void pump_fetches(Instance* inst) {
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, args[2]);
     JS_FreeValue(ctx, t->callback);
-    delete t;
+    /* task object released when the loop's shared_ptr copy dies */
   }
 }
 

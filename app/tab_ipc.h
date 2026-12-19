@@ -1,0 +1,103 @@
+/* Tab IPC protocol between the browser host process and a per-tab engine
+ * process (square_tab). Framing on the child's stdin/stdout pipes:
+ *   [u32 type][u32 payload_len][payload]   (little-endian)
+ * All payload integers are fixed-width little-endian (host and tab are
+ * built for the same target). Strings are [u32 len][bytes, no NUL].
+ */
+#ifndef SQUARE_TAB_IPC_H
+#define SQUARE_TAB_IPC_H
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+namespace tabipc {
+
+enum Cmd : uint32_t {
+  CMD_VIEWPORT = 1,   /* i32 w, i32 h */
+  CMD_LOAD_URL = 2,   /* str url */
+  CMD_LOAD_HTML = 3,  /* str base, str html */
+  CMD_STOP = 4,       /* empty */
+  CMD_SCROLL = 5,     /* i32 y */
+  CMD_MOUSE_MOVE = 6, /* f32 x, f32 y */
+  CMD_MOUSE_DOWN = 7, /* f32 x, f32 y, i32 button */
+  CMD_MOUSE_LEAVE = 8,/* empty */
+  CMD_CLICK = 9,      /* sync: u32 seq, f32 x, f32 y, i32 button -> RESULT */
+  CMD_KEY = 10,       /* sync: u32 seq, i32 vk, i32 down, i32 mods -> RESULT */
+  CMD_FOCUS_NEXT = 11,/* sync: u32 seq, i32 reverse -> RESULT */
+  CMD_CURSOR_AT = 12, /* sync: u32 seq, f32 x, f32 y -> RESULT */
+  CMD_SCROLLBAR_HIT = 13,  /* sync: u32 seq, i32 x -> RESULT */
+  CMD_SCROLLBAR_DRAG = 14, /* sync: u32 seq, i32 y -> RESULT */
+  CMD_SAVE_PNG = 15,  /* sync: u32 seq, i32 full_page, str path -> RESULT */
+  CMD_SET_UA = 16,    /* str ua */
+  CMD_SET_SETTING = 17, /* str key, str value */
+  CMD_ACTIVE = 18,    /* i32 active (only the active tab renders/sends frames) */
+  CMD_SHUTDOWN = 19,  /* empty: exit cleanly */
+};
+
+enum Msg : uint32_t {
+  MSG_FRAME = 1,   /* i32 w, i32 h, i32 stride, BGRA bytes (stride*h) */
+  MSG_META = 2,    /* i32 state, i32 page_w, i32 page_h, i32 scroll,
+                      i32 thread_count, str title, str url */
+  MSG_STATE = 3,   /* i32 state, f32 progress, str info */
+  MSG_SETTING = 4, /* str key, str value */
+  MSG_RESULT = 5,  /* u32 seq, i32 value */
+};
+
+inline void put_u32(std::string& out, uint32_t v) {
+  char b[4] = {(char)(v & 0xff), (char)((v >> 8) & 0xff), (char)((v >> 16) & 0xff),
+               (char)((v >> 24) & 0xff)};
+  out.append(b, 4);
+}
+inline void put_i32(std::string& out, int32_t v) { put_u32(out, (uint32_t)v); }
+inline void put_f32(std::string& out, float v) {
+  uint32_t u;
+  memcpy(&u, &v, 4);
+  put_u32(out, u);
+}
+inline void put_str(std::string& out, const std::string& s) {
+  put_u32(out, (uint32_t)s.size());
+  out.append(s);
+}
+inline std::string frame_header(uint32_t type, uint32_t len) {
+  std::string h;
+  put_u32(h, type);
+  put_u32(h, len);
+  return h;
+}
+
+struct PayloadReader {
+  const uint8_t* p = nullptr;
+  size_t n = 0, off = 0;
+  PayloadReader() = default;
+  PayloadReader(const uint8_t* ptr, size_t len) : p(ptr), n(len) {}
+  explicit PayloadReader(const std::string& s)
+      : p((const uint8_t*)s.data()), n(s.size()) {}
+  bool u32(uint32_t& v) {
+    if (off + 4 > n) return false;
+    v = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) | ((uint32_t)p[off + 2] << 16) |
+        ((uint32_t)p[off + 3] << 24);
+    off += 4;
+    return true;
+  }
+  bool i32(int32_t& v) { uint32_t u; if (!u32(u)) return false; memcpy(&v, &u, 4); return true; }
+  bool f32(float& v) { uint32_t u; if (!u32(u)) return false; memcpy(&v, &u, 4); return true; }
+  bool str(std::string& out) {
+    uint32_t len;
+    if (!u32(len) || off + len > n) return false;
+    out.assign((const char*)p + off, len);
+    off += len;
+    return true;
+  }
+  bool bytes(size_t count, const uint8_t*& out) {
+    if (off + count > n) return false;
+    out = p + off;
+    off += count;
+    return true;
+  }
+  size_t remaining() const { return n - off; }
+};
+
+} /* namespace tabipc */
+
+#endif /* SQUARE_TAB_IPC_H */
