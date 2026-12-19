@@ -99,14 +99,14 @@ echo "[9/10] square_engine (engine test harness)"
 $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
 
-echo "[9b/10] square_tab (per-tab engine process)"
-$CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab \
+echo "[9b/10] square_tab_process (per-tab engine process)"
+$CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab_process \
   -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
 
-echo "[10/10] square_browser (browser app with CUI; engine runs in square_tab processes)"
+echo "[10/10] square (browser app with CUI; engine runs in square_tab_process processes)"
 $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
   $CUI_OBJS \
-  -o $OUT/square_browser \
+  -o $OUT/square \
   -lpthread -lX11 -lm
 
-echo "Done: $OUT/libsquare.so $OUT/square_engine $OUT/square_tab $OUT/square_browser"
+echo "Done: $OUT/libsquare.so $OUT/square_engine $OUT/square_tab_process $OUT/square"

@@ -48,7 +48,7 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
 
 **Requires:** `g++`, `libssl-dev`, `zlib1g-dev`, `libx11-dev`
 
-**Outputs to `build/`:** `libsquare.so`, `square_engine`, `square_browser`
+**Outputs to `build/`:** `libsquare.so`, `square_engine`, `square_tab_process`, `square`
 
 ### Windows
 

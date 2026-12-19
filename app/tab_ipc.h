@@ -1,5 +1,5 @@
 /* Tab IPC protocol between the browser host process and a per-tab engine
- * process (square_tab). Framing on the child's stdin/stdout pipes:
+ * process (square_tab_process). Framing on the child's stdin/stdout pipes:
  *   [u32 type][u32 payload_len][payload]   (little-endian)
  * All payload integers are fixed-width little-endian (host and tab are
  * built for the same target). Strings are [u32 len][bytes, no NUL].
@@ -42,6 +42,7 @@ enum Msg : uint32_t {
   MSG_STATE = 3,   /* i32 state, f32 progress, str info */
   MSG_SETTING = 4, /* str key, str value */
   MSG_RESULT = 5,  /* u32 seq, i32 value */
+  MSG_LOG = 6,     /* i32 level, str message (engine log forwarding) */
 };
 
 inline void put_u32(std::string& out, uint32_t v) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Square Browser Engine — CI build (Linux g++ + OpenSSL, or Windows MinGW-w64
 # with Schannel and vendored zlib/libwebp). Produces build/libsquare(.so|dll),
-# build/square_engine(.exe) and build/square_browser(.exe).
+# build/square_engine(.exe), square_tab_process(.exe) and square(.exe).
 set -e
 cd "$(dirname "$0")"
 OUT=build
@@ -134,11 +134,11 @@ if [ "$WINDOWS" = "1" ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab.exe \
+  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab_process.exe \
     -L$OUT -lsquare -static -lpthread
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
-    -o $OUT/square_browser.exe -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
-  echo "Done: $OUT/square.dll $OUT/square_tab.exe $OUT/square_browser.exe"
+    -o $OUT/square.exe -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
+  echo "Done: $OUT/square.dll $OUT/square_tab_process.exe $OUT/square.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \
     $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
@@ -149,9 +149,9 @@ else
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   fi
-  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab \
+  $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab_process \
     -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_x11.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
-    -o $OUT/square_browser -lpthread -lX11 $CUI_OBJS -lm
-  echo "Done: $OUT/libsquare.so $OUT/square_tab $OUT/square_browser"
+    -o $OUT/square -lpthread -lX11 $CUI_OBJS -lm
+  echo "Done: $OUT/libsquare.so $OUT/square_tab_process $OUT/square"
 fi
