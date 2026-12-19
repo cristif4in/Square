@@ -31,6 +31,13 @@ square_log_fn g_log_fn = nullptr;
 void* g_log_ud = nullptr;
 
 void engine_log(int level, const char* fmt, ...) {
+  if (level == SQ_LOG_DEBUG) {
+    static const bool dbg = []() {
+      const char* e = getenv("SQUARE_DEBUG");
+      return e && *e && !(e[0] == '0' && e[1] == '\0');
+    }();
+    if (!dbg) return;
+  }
   char buf[2048];
   va_list ap;
   va_start(ap, fmt);

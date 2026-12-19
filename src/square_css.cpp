@@ -6,7 +6,7 @@
 #include <cstdlib>
 
 namespace sqrl {
-/* selector parsing ----------------------------------------------------- */
+/* selector parsing */
 static uint16_t sel_specificity(const std::vector<SelPart>& parts) {
   int ids = 0, classes = 0, tags = 0;
   for (auto& p : parts) {
@@ -214,7 +214,7 @@ bool parse_selector(const std::string& in, Selector* out) {
   return true;
 }
 
-/* media query parse ---------------------------------------------------- */
+/* media query parse */
 static bool parse_media_query(const std::string& q, MediaQuery* mq) {
   std::string s = lc(trim(q));
   if (starts_with(s, "only ")) s = s.substr(5);
@@ -257,7 +257,7 @@ static bool parse_media_query(const std::string& q, MediaQuery* mq) {
   return true;
 }
 
-/* declaration block parse ---------------------------------------------- */
+/* declaration block parse */
 void parse_declarations(const std::string& body, std::vector<Declaration>* out) {
   size_t i = 0, n = body.size();
   while (i < n) {

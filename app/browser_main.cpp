@@ -258,8 +258,10 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh);
 int run_win32(square_instance* inst, const std::string& url, int vw, int vh);
 #endif
 
+static bool g_debug = false; /* --debug: include DEBUG-level engine logs + verbose tracing */
+
 static void log_cb(void*, int level, const char* msg) {
-  (void)level;
+  if (level == SQ_LOG_DEBUG && !g_debug) return;
   fprintf(stderr, "[square] %s\n", msg);
 }
 
@@ -305,7 +307,7 @@ static bool is_url(const std::string& s) {
          s.rfind("browser:", 0) == 0;
 }
 
-/* ============================ headless ============================ */
+/* headless */
 int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
                         const std::string& out, int full_page) {
   square_set_viewport(inst, vw, vh);
@@ -328,7 +330,7 @@ int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
   return 3;
 }
 
-/* ============================ main ============================ */
+/* main */
 int main(int argc, char** argv) {
   log_init();
   std::string url = "https://example.com/";
@@ -346,7 +348,17 @@ int main(int argc, char** argv) {
       if (i + 1 < argc && argv[i + 1][0] != '-') out = argv[++i];
     } else if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--full-page") full_page = 1;
+    else if (a == "--debug") g_debug = true;
     else url = a;
+  }
+  if (g_debug) {
+    /* propagate to the remote shim (same process) and tab children (env is
+     * inherited across spawn) */
+#ifdef _WIN32
+    _putenv("SQUARE_DEBUG=1");
+#else
+    setenv("SQUARE_DEBUG", "1", 1);
+#endif
   }
   /* local file → file:// */
   if (!is_url(url)) {

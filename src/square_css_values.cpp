@@ -306,7 +306,7 @@ bool parse_length(const std::string& raw, Length* out, const ResolveCtx& rc) {
   return true;
 }
 
-/* colors ---------------------------------------------------------------- */
+/* colors */
 bool parse_css_color(const std::string& raw, const ResolveCtx& rc, Color* out) {
   std::string s = trim(raw);
   /* light-dark(a, b): light scheme by default (SQRL_COLOR_SCHEME=dark picks b) */
@@ -506,7 +506,7 @@ bool parse_css_color(const std::string& raw, const ResolveCtx& rc, Color* out) {
   return false;
 }
 
-/* gradients -------------------------------------------------------------- */
+/* gradients */
 bool parse_gradient(const std::string& raw, BgLayer* layer, const ResolveCtx& rc) {
   size_t a = raw.find('(');
   if (a == std::string::npos) return false;

@@ -145,7 +145,7 @@ JSValue js_create_comment(JSContext* ctx, JSValueConst, int argc, JSValueConst* 
   return wrap_node(ctx, n);
 }
 
-/* ---- dynamically inserted subresources ----------------------------------
+/* dynamically inserted subresources
  * The HTML spec triggers a script/link/style load from the "insertion
  * steps" when the element becomes connected (or when src/href is set on an
  * already-connected element). These hooks are the Square equivalent: every

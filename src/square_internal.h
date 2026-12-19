@@ -41,7 +41,7 @@ struct RoundedClip {
   float radius[4] = {0, 0, 0, 0}; /* tl tr br bl */
 };
 
-/* length / units ------------------------------------------------------ */
+/* length / units */
 enum LUnit : uint8_t { L_AUTO = 0, L_PX, L_PCT, L_EM, L_REM, L_VW, L_VH, L_CH, L_FR, L_DEG, L_CALC, L_NORMAL, L_CLAMP, L_MM, L_VMIN, L_VMAX };
 struct CalcTerm { float val = 0; uint8_t unit = L_PX; float mul = 1; };
 struct Length {
@@ -61,7 +61,7 @@ struct Length {
 /* zero length (margins/paddings/borders default to 0, not auto) */
 static inline Length length_zero() { Length L; L.unit = L_PX; L.val = 0; return L; }
 
-/* resolved gradients -------------------------------------------------- */
+/* resolved gradients */
 struct GradStop { float pos = -1; Color c; };
 struct GradSpec {
   int kind = 2;                  /* 2=linear, 3=radial, 4=conic */
@@ -752,7 +752,7 @@ struct TextSelection {
   int focus_off = 0;
 };
 
-/* ============================ layout entry (square_layout_*.cpp) ============================ */
+/* layout entry (square_layout_*.cpp) */
 struct ImageCacheView {
   /* returns a COPY (the underlying map may rehash while pool threads decode) */
   virtual ImageInfo find(const std::string& url) = 0;
