@@ -213,12 +213,15 @@ void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_cro
   }
   if (!im || im->w == 0 || im->h == 0) return;
   float sx0 = 0, sy0 = 0, sw = (float)im->w, sh = (float)im->h;
+  Rect draw = dst;
+  Rect object_clip = dst;
+  const Rect* effective_clip = clip;
   bool fit_none = false;
   if (src_crop && src_crop->w > 0 && src_crop->h > 0) {
     sx0 = src_crop->x; sy0 = src_crop->y; sw = src_crop->w; sh = src_crop->h;
-    fit = 0; /* stretch crop into dst */
-  } else if (fit == 1 || fit == 2) { /* cover / contain */
-    float scale = fit == 1 ? std::max(dst.w / sw, dst.h / sh) : std::min(dst.w / sw, dst.h / sh);
+    fit = 0;
+  } else if (fit == 1) {
+    float scale = std::max(dst.w / sw, dst.h / sh);
     sx0 = (sw - dst.w / scale) / 2;
     sy0 = (sh - dst.h / scale) / 2;
     sw = dst.w / scale;
@@ -227,21 +230,39 @@ void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_cro
     if (sy0 < 0) sy0 = 0;
     if (sx0 + sw > im->w) { sw = (float)im->w - sx0; }
     if (sy0 + sh > im->h) { sh = (float)im->h - sy0; }
-  } else if (fit == 3) { /* none: intrinsic size, unscaled, clipped to dst */
+  } else if (fit == 2) {
+    float scale = std::min(dst.w / sw, dst.h / sh);
+    draw.w = sw * scale;
+    draw.h = sh * scale;
+    draw.x = dst.x + (dst.w - draw.w) * 0.5f;
+    draw.y = dst.y + (dst.h - draw.h) * 0.5f;
+  } else if (fit == 3) {
     fit_none = true;
+    draw.w = sw;
+    draw.h = sh;
+    draw.x = dst.x + (dst.w - draw.w) * 0.5f;
+    draw.y = dst.y + (dst.h - draw.h) * 0.5f;
+    if (clip) {
+      float x0 = std::max(dst.x, clip->x);
+      float y0 = std::max(dst.y, clip->y);
+      float x1 = std::min(dst.x + dst.w, clip->x + clip->w);
+      float y1 = std::min(dst.y + dst.h, clip->y + clip->h);
+      object_clip = {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
+    }
+    effective_clip = &object_clip;
   }
   int x0, y0, x1, y1;
-  bounds_intersect(dst, clip, &x0, &y0, &x1, &y1, s);
+  bounds_intersect(draw, effective_clip, &x0, &y0, &x1, &y1, s);
   for (int y = y0; y < y1; y++) {
     uint32_t* row = s.row32(y);
     float py = y + 0.5f;
-    float fy = fit_none ? sy0 + (py - dst.y) : sy0 + (py - dst.y) * sh / dst.h;
+    float fy = sy0 + (py - draw.y) * sh / draw.h;
     for (int x = x0; x < x1; x++) {
       float px = x + 0.5f;
-      float cov = clip_cov(px, py, clip, rc);
+      float cov = clip_cov(px, py, effective_clip, rc);
       if (cov <= 0) continue;
-      float fx = fit_none ? sx0 + (px - dst.x) : sx0 + (px - dst.x) * sw / dst.w;
-      if (fit_none && (fx >= (float)im->w || fy >= (float)im->h)) continue; /* dst larger than image */
+      float fx = sx0 + (px - draw.x) * sw / draw.w;
+      if (fit_none && (fx < 0 || fy < 0 || fx >= (float)im->w || fy >= (float)im->h)) continue;
       uint32_t sc = sample_bilinear(*im, fx, fy);
       uint32_t src = scale_alpha(sc, alpha * cov);
       row[x] = blend_src_over(row[x], src);
