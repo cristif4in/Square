@@ -22,7 +22,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef _WIN32
+#if defined(SQUARE_REMOTE_BROWSER)
+/* Browser host build: square_* is implemented locally by the remote
+ * instance shim (app/remote_instance.cpp) and forwarded to per-tab engine
+ * processes -- plain symbols, no dllimport/dllexport. */
+#  define SQRL_API
+#elif defined(_WIN32)
 #  ifdef SQUARE_BUILD_DLL
 #    define SQRL_API __declspec(dllexport)
 #  else
