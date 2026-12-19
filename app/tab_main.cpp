@@ -157,6 +157,7 @@ int main(int argc, char** argv) {
    * inst->mtx); the sync worker absorbs blocking input calls (click/key/
    * cursor/...) so command processing and rendering keep flowing. */
   std::atomic<bool> poll_stop{false}, stop_sync{false};
+  std::atomic<long> tick_meta{0}; /* declared here: the poller thread below increments it */
   std::mutex sync_mtx;
   std::condition_variable sync_cv;
   std::deque<Item> sync_queue;
@@ -267,10 +268,10 @@ int main(int argc, char** argv) {
 
   /* META change tracking */
 
-  std::atomic<long> tick_iters{0}, tick_items{0}, tick_meta{0}, tick_frames{0};
+  std::atomic<long> tick_iters{0}, tick_items{0}, tick_frames{0}; /* tick_meta declared above */
   size_t last_drain = 0;
   while (!eof.load() && !shutdown) {
-    if (sq_debug_enabled() && ++tick_iters % 120 == 0) {
+    if (sq_debug_enabled() && ++tick_iters % 313 == 0) { /* ~5s at the 16ms loop cadence */
       int st = square_get_state(inst);
       const char* tt = square_get_title(inst);
       const char* uu = square_get_url(inst);

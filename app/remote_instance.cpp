@@ -255,7 +255,7 @@ static void reader_loop(square_instance* inst) {
     dbg_msgs++;
     if (type == MSG_FRAME) dbg_frames++;
     if (sq_debug_enabled() &&
-        std::chrono::steady_clock::now() - dbg_last > std::chrono::seconds(2)) {
+        std::chrono::steady_clock::now() - dbg_last > std::chrono::seconds(5)) {
       dbg_last = std::chrono::steady_clock::now();
       char buf[256];
       snprintf(buf, sizeof(buf), "tab reader alive: msgs=%ld frames=%ld dead=%d state=%d",
