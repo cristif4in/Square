@@ -165,8 +165,13 @@ int main(int argc, char** argv) {
   size_t last_drain = 0;
   while (!eof.load() && !shutdown) {
     if (sq_debug_enabled() && ++tick_iters % 120 == 0) {
-      fprintf(stderr, "[tab_process] tick iters=%ld items=%ld meta=%ld frames=%ld active=%d last_drain=%zu\n",
-              tick_iters, tick_items, tick_meta, tick_frames, active ? 1 : 0, last_drain);
+      int st = square_get_state(inst);
+      const char* tt = square_get_title(inst);
+      const char* uu = square_get_url(inst);
+      std::string title = tt ? tt : "", url = uu ? uu : "";
+      fprintf(stderr, "[tab_process] tick iters=%ld items=%ld meta=%ld frames=%ld active=%d last_drain=%zu state=%d title=%.40s url=%.60s\n",
+              tick_iters, tick_items, tick_meta, tick_frames, active ? 1 : 0, last_drain,
+              st, title.c_str(), url.c_str());
       fflush(stderr);
     }
     {
