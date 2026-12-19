@@ -897,7 +897,16 @@ static DWORD WINAPI stack_thread_entry(LPVOID self) {
 static void run_with_big_stack(std::function<void()> fn, std::thread& out) {
   StackThreadWrapper* w = new StackThreadWrapper{std::move(fn)};
   HANDLE h = CreateThread(nullptr, 64ull * 1024 * 1024, stack_thread_entry, w, 0, nullptr);
-  if (!h) { delete w; return; }
+  if (!h) {
+    /* Never drop the work silently: a failed big-stack thread would leave
+     * the tab permanently IDLE with no log. Fall back to a regular thread. */
+    engine_log(2, "[engine] big-stack CreateThread failed (%lu), using default stack",
+               (unsigned long)GetLastError());
+    std::function<void()> local = std::move(w->fn);
+    delete w;
+    out = std::thread(std::move(local));
+    return;
+  }
   out = std::thread([h]() { WaitForSingleObject(h, INFINITE); CloseHandle(h); });
 }
 #else
@@ -909,8 +918,11 @@ static void run_with_big_stack(std::function<void()> fn, std::thread& out) {
   StackThreadWrapper* w = new StackThreadWrapper{std::move(fn)};
   pthread_t tid;
   if (pthread_create(&tid, &attr, stack_thread_posix, w) != 0) {
+    engine_log(2, "[engine] big-stack pthread_create failed, using default stack");
     pthread_attr_destroy(&attr);
+    std::function<void()> local = std::move(w->fn);
     delete w;
+    out = std::thread(std::move(local));
     return;
   }
   pthread_attr_destroy(&attr);
@@ -1014,6 +1026,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   /* page loop: navigate in-place when a link click requested a new URL */
   std::string cur = url;
   for (int hop = 0; hop < 64; hop++) {
+    engine_log(1, "[engine] page thread loading %.120s", cur.c_str());
     show_loading_placeholder(inst);
     page_main(inst, cur);
     if (inst->cancel) break;
