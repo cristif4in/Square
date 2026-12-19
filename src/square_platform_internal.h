@@ -299,6 +299,7 @@ void refresh_page(Instance* inst);
 /* Re-run the hit test at the last pointer position after a layout change, so
  * :hover follows the element that is now under a still pointer. */
 void sqrl_refresh_hover(Instance* inst);
+int event_cursor_at(Instance* inst, Node* hit);
 void page_main(Instance* inst, std::string url);
 void fire_queued_clicks(Instance* inst);
 void sqrl_graveyard_sweep(Instance* inst); /* free removed subtrees no longer referenced; called after relayout */

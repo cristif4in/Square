@@ -81,7 +81,7 @@ $ZIG cc -target $T -O2 -c thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 echo "[7/8] engine modules (C++)"
 CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -Ithirdparty/CUI/include"
-for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api; do
+for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api EventStateManager; do
   $ZIG c++ -target $T $CXXFLAGS -c src/$f.cpp -o $OUT/$f.o
 done
 $ZIG c++ -target $T $CXXFLAGS -c app/cui_browser_ui.cpp -o $OUT/cui_browser_ui.o

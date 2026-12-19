@@ -224,8 +224,13 @@ static float layout_replaced_item(InlineItem* it, LayoutCtx& lc, float avail_w) 
   ComputedStyle* cs = el->cs;
   float w, h;
   replaced_intrinsic(el, lc, &w, &h);
+  float intrinsic_w = w > 0 ? w : 1;
+  float intrinsic_h = h > 0 ? h : 1;
+  float ratio = cs->aspect_ratio > 0 ? cs->aspect_ratio : intrinsic_w / intrinsic_h;
   float cw = res_l(cs->width, avail_w, cs->font_size, lc);
   float chh = res_l(cs->height, avail_w, cs->font_size, lc);
+  bool width_auto = cs->width.unit == L_AUTO || cs->width.unit == L_NORMAL;
+  bool height_auto = cs->height.unit == L_AUTO || cs->height.unit == L_NORMAL;
   bool real_replaced = el->tag == "img" || el->tag == "svg" || el->tag == "video" ||
                        el->tag == "canvas" || el->tag == "iframe" || el->tag == "input" ||
                        el->tag == "picture" || el->tag == "embed" || el->tag == "object";
@@ -236,16 +241,29 @@ static float layout_replaced_item(InlineItem* it, LayoutCtx& lc, float avail_w) 
     float minw = measure_min_content_width(el, lc);
     w = std::min(maxw, std::max(0.f, avail_w));
     w = std::max(w, minw);
-  } else if (cs->width.unit != L_AUTO) {
+  } else if (!width_auto) {
     w = cw;
   }
-  if (cs->height.unit != L_AUTO) h = chh;
-  if (cs->width.unit != L_AUTO && cs->height.unit == L_AUTO && cs->aspect_ratio > 0) h = w / cs->aspect_ratio;
-  if (cs->height.unit != L_AUTO && cs->width.unit == L_AUTO && cs->aspect_ratio > 0) w = h * cs->aspect_ratio;
-  if (cs->max_w.unit != L_AUTO && cs->max_w.unit != L_NORMAL)
-    w = std::min(w, res_l(cs->max_w, avail_w, cs->font_size, lc));
-  if (cs->max_h.unit != L_AUTO && cs->max_h.unit != L_NORMAL)
-    h = std::min(h, res_l(cs->max_h, avail_w, cs->font_size, lc));
+  if (!height_auto) h = chh;
+  if (!width_auto && height_auto && ratio > 0) h = w / ratio;
+  if (!height_auto && width_auto && ratio > 0) w = h * ratio;
+  if (cs->min_w.unit != L_AUTO && cs->min_w.unit != L_NORMAL)
+    w = std::max(w, res_l(cs->min_w, avail_w, cs->font_size, lc));
+  if (cs->max_w.unit != L_AUTO && cs->max_w.unit != L_NORMAL) {
+    float clamped = std::min(w, res_l(cs->max_w, avail_w, cs->font_size, lc));
+    if (height_auto && !width_auto && ratio > 0) h = clamped / ratio;
+    w = clamped;
+  }
+  if (cs->min_h.unit != L_AUTO && cs->min_h.unit != L_NORMAL) {
+    float clamped = std::max(h, res_l(cs->min_h, avail_w, cs->font_size, lc));
+    if (width_auto && !height_auto && ratio > 0) w = clamped * ratio;
+    h = clamped;
+  }
+  if (cs->max_h.unit != L_AUTO && cs->max_h.unit != L_NORMAL) {
+    float clamped = std::min(h, res_l(cs->max_h, avail_w, cs->font_size, lc));
+    if (width_auto && !height_auto && ratio > 0) w = clamped * ratio;
+    h = clamped;
+  }
   if (is_atomic_inline(cs->display)) {
     Box* sub = new_box(el, nullptr);
     it->box = sub;

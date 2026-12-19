@@ -1416,23 +1416,12 @@ void sqrl_refresh_hover(Instance* inst) {
 }
 } /* namespace sqrl */
 
-/* The "auto" cursor: I-beam only over text you can select or type into, a
- * hand over links and controls, an arrow everywhere else. */
 SQRL_API int square_cursor_at(square_instance* p, float x, float y) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   if (square_scrollbar_hit(p, (int)x)) return 0;
-  Node* hit = hit_test_page(inst, x, y + inst->scroll_y);
-  for (Node* n = hit; n; n = n->parent) {
-    if (n->type != N_ELEMENT) continue;
-    if (n->tag == "a" && n->attr("href")) return 1;
-    if (n->tag == "button" || n->tag == "select" || n->tag == "option" ||
-        n->tag == "label" || n->tag == "summary")
-      return 1;
-    if (n->tag == "input" || n->tag == "textarea") return 2;
-  }
-  return (hit && hit->type == N_TEXT) ? 2 : 0;
+  return event_cursor_at(inst, hit_test_page(inst, x, y + inst->scroll_y));
 }
 
 /* ev.preventDefault(), sets defaultPrevented on the event object (this);

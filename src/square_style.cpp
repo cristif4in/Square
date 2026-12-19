@@ -82,6 +82,16 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     cs->visibility_hidden = s == "hidden" || s == "collapse";
     return true;
   }
+  if (prop == "cursor") {
+    std::string s = lc(trim(v));
+    static const char* values[] = {"auto", "default", "pointer", "text", "wait", "progress",
+                                   "crosshair", "move", "not-allowed", "ew-resize", "ns-resize",
+                                   "help", "grab", "grabbing"};
+    for (const char* value : values) {
+      if (s == value) { cs->cursor = s; return true; }
+    }
+    return false;
+  }
   if (prop == "position") {
     std::string s = lc(v);
     if (s == "static") cs->position = P_STATIC;
@@ -1344,10 +1354,10 @@ static bool apply_declaration(ComputedStyle* cs, const std::string& prop_in, con
     if (!cs->trans_list.empty()) g_any_transitions = true;
     return true;
   }
-  /* ignored-but-consumed properties (animations, transitions, cursor, will-change, etc.) */
+  /* ignored-but-consumed properties (animations, transitions, will-change, etc.) */
   static const char* kIgnored[] = {
     "transition", "transition-property", "transition-duration", "transition-timing-function",
-    "transition-delay", "cursor", "will-change", "pointer-events", "user-select", "touch-action",
+    "transition-delay", "will-change", "pointer-events", "user-select", "touch-action",
     "outline", "outline-width", "outline-style", "outline-color", "outline-offset", "resize",
     "scroll-behavior", "scroll-margin", "scroll-padding", "visibility",
     "unicode-bidi", "direction", "quotes", "tab-size",
@@ -1441,6 +1451,7 @@ static void init_computed(ComputedStyle* cs, const ComputedStyle* parent) {
   if (parent) {
     /* inherited props */
     cs->color = parent->color;
+    cs->cursor = parent->cursor;
     cs->font_family = parent->font_family;
     cs->font_weight = parent->font_weight;
     cs->italic = parent->italic;
