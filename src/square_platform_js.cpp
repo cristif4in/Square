@@ -156,17 +156,98 @@ static void sparkplug_disk_store(const std::string& url, const std::string& code
   }
 }
 
+/* Module-load policy, mirroring js_fetch_start/fetch_sync. Enforced at the
+ * top of module_loader -- before the (process-global) module and bytecode
+ * caches are consulted -- so a cache entry populated under a trusted
+ * document (file:, private host) cannot be replayed to a public page, and
+ * file:/data: specifiers or private hosts are rejected even on a cache hit.
+ * The resolved-IP check itself stays in fetch_sync/the socket layer; this
+ * is the same early string/policy gate js_fetch_start applies. */
+struct ModulePolicy {
+  bool doc_is_file = false;
+  bool doc_is_private = false;
+  bool trusted = false; /* file document or private-host document */
+  std::string doc_origin;
+};
+
+static bool module_policy_check(Instance* inst, const std::string& url,
+                                ModulePolicy* pol, std::string* err) {
+  if (!inst) { *err = "module loader has no instance"; return false; }
+  std::string doc_url;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    doc_url = inst->final_url;
+  }
+  std::string dsch, dhost, dport, dpq;
+  bool have_doc = url_split(doc_url, &dsch, &dhost, &dport, &dpq);
+  pol->doc_is_file = have_doc && plat_lc(dsch) == "file";
+  pol->doc_is_private = have_doc && url_is_private_host(dhost);
+  pol->trusted = pol->doc_is_file || pol->doc_is_private;
+  pol->doc_origin = url_origin(doc_url);
+  for (unsigned char ch : url) {
+    if (ch < 0x20 || ch == 0x7f) { *err = "invalid module URL"; return false; }
+  }
+  std::string sch, host, port, pq;
+  if (!url_split(url, &sch, &host, &port, &pq)) { *err = "unsupported module URL"; return false; }
+  sch = plat_lc(sch);
+  if (sch != "http" && sch != "https" && sch != "file" && sch != "data") {
+    *err = "unsupported module URL scheme";
+    return false;
+  }
+  if (sch == "file" && !pol->doc_is_file) {
+    *err = "local file access is blocked for web pages";
+    return false;
+  }
+  if (sch == "data" && !pol->doc_is_file) {
+    *err = "data: module imports are blocked for web pages";
+    return false;
+  }
+  if ((sch == "http" || sch == "https") && !pol->trusted && url_is_private_host(host)) {
+    *err = "request to a local address is blocked";
+    return false;
+  }
+  return true;
+}
+
 JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque) {
   Instance* inst = (Instance*)opaque;
   std::string url = module_name;
+  ModulePolicy policy;
+  std::string policy_err;
+  if (!module_policy_check(inst, url, &policy, &policy_err)) {
+    JS_ThrowReferenceError(ctx, "%s", policy_err.c_str());
+    return nullptr;
+  }
+  /* Cache entries are namespaced by policy context: a module fetched under a
+   * trusted document (file:/private host) or validated against one origin's
+   * CORS rules must never be served to a differently-trusted document. */
+  std::string cache_key = policy.trusted ? ("T\x01" + url)
+                                         : ("G\x01" + policy.doc_origin + "\x01" + url);
   std::string code;
   {
     std::lock_guard<std::mutex> lk(g_module_mtx);
-    auto it = g_module_cache.find(url);
+    auto it = g_module_cache.find(cache_key);
     if (it != g_module_cache.end()) code = it->second;
   }
   if (code.empty()) {
-    HttpResult r = fetch_sync(inst, url, "script");
+    /* Count against the same outstanding-request cap as js_fetch_start. */
+    {
+      bool too_many = false;
+      {
+        std::lock_guard<std::mutex> lk(inst->js_mtx);
+        too_many = inst->fetches.size() + (size_t)inst->module_loads_inflight >= 64;
+        if (!too_many) inst->module_loads_inflight++;
+      }
+      if (too_many) {
+        JS_ThrowReferenceError(ctx, "too many pending requests");
+        return nullptr;
+      }
+    }
+    HttpResult r = fetch_sync(inst, url, "script", !policy.trusted);
+    {
+      std::lock_guard<std::mutex> lk(inst->js_mtx);
+      inst->module_loads_inflight--;
+    }
     if (!r.ok || r.status >= 400) {
       JS_ThrowReferenceError(ctx, "could not load module %s: %s", url.c_str(), r.err.c_str());
       return nullptr;
@@ -182,8 +263,23 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
         return nullptr;
       }
     }
+    /* Cross-origin module responses require a matching
+     * Access-Control-Allow-Origin (ES modules are CORS-mode fetches). */
+    if (!policy.trusted && !policy.doc_origin.empty()) {
+      std::string final_origin = url_origin(r.final_url.empty() ? url : r.final_url);
+      if (!final_origin.empty() && final_origin != policy.doc_origin) {
+        std::string acao = r.header("access-control-allow-origin");
+        size_t ab = acao.find_first_not_of(" \t");
+        size_t ae = acao.find_last_not_of(" \t");
+        acao = ab == std::string::npos ? std::string() : acao.substr(ab, ae - ab + 1);
+        if (acao != "*" && acao != policy.doc_origin) {
+          JS_ThrowReferenceError(ctx, "module %s blocked by CORS policy", url.c_str());
+          return nullptr;
+        }
+      }
+    }
     std::lock_guard<std::mutex> lk(g_module_mtx);
-    g_module_cache[url] = code;
+    g_module_cache[cache_key] = code;
 #ifdef LAYOUT_DEBUG
     engine_log(1, "[module] loaded %s (%d bytes)", url.c_str(), (int)code.size());
 #endif
@@ -195,17 +291,17 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
   std::vector<uint8_t> cached_bc;
   {
     std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-    auto it = g_module_bytecode.find(url);
+    auto it = g_module_bytecode.find(cache_key);
     if (it != g_module_bytecode.end()) cached_bc = it->second;
   }
   /* persistent disk cache: on a hit, populate the in-memory cache too */
   if (cached_bc.empty()) {
     std::vector<uint8_t> disk_bc;
-    if (sparkplug_disk_load(url, code, &disk_bc) && !disk_bc.empty() &&
+    if (sparkplug_disk_load(cache_key, code, &disk_bc) && !disk_bc.empty() &&
         disk_bc.size() >= 6 && memcmp(disk_bc.data(), k_bytecode_version_tag, 5) == 0) {
       cached_bc = std::move(disk_bc);
       std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-      g_module_bytecode[url] = cached_bc;
+      g_module_bytecode[cache_key] = cached_bc;
     }
   }
   if (!cached_bc.empty() && cached_bc.size() >= 6 &&
@@ -239,10 +335,10 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
       js_free(ctx, bc);
       {
         std::lock_guard<std::mutex> blk(g_bytecode_mtx);
-        g_module_bytecode[url] = blob;
+        g_module_bytecode[cache_key] = blob;
       }
       /* sparkplug: persist to disk so the next process run is also fast */
-      sparkplug_disk_store(url, code, blob);
+      sparkplug_disk_store(cache_key, code, blob);
     } else if (bc) {
       js_free(ctx, bc);
     }

@@ -171,6 +171,7 @@ struct Instance {
   std::vector<Timer> timers;
   int next_timer_id = 1;
   std::vector<PendingFetch*> fetches;
+  int module_loads_inflight = 0; /* js_mtx; module_loader fetches in flight, counted toward the fetch cap in js_fetch_start */
   /* Dynamically inserted subresources (HTML "insertion steps" for script,
    * link and style elements created by page JS). Fetches run on the pool;
    * execution/application and load/error events run on the JS thread from
