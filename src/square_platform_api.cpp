@@ -1912,7 +1912,7 @@ SQRL_API int square_focus_next(square_instance* p, int reverse) {
 
 SQRL_API int square_get_scroll(square_instance* p) {
   Instance* inst = as_inst(p);
-  return inst ? inst->scroll_y : 0;
+  return inst ? inst->scroll_y.load() : 0;
 }
 
 int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride, int dst_h_px) {
