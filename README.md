@@ -38,6 +38,43 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
   - **TLS 1.2/1.3** via OpenSSL (Linux) or Schannel (Windows), with certificate verification
 - **JIT engine**: Flame, our own tiered JIT for QuickJS. ARM64 is not yet fully tested or verified.
 
+## Supported Versions
+
+Supported versions are listed in the **Supported Versions** section of [SECURITY.md](SECURITY.md). Check it before reporting an issue to make sure your version is supported.
+
+## Versioning
+
+Each release adds 11 to the patch number:
+
+`1.a.0001 → 1.a.0012 → 1.a.0023 → …`
+
+If the patch would pass 9999/9998, the major number goes up and the patch restarts:
+
+`1.a.9990 → 2.a.0001 → 2.a.0012`
+
+The second segment (`.a`) marks the milestone. It is currently **Alpha** and may change as milestones are reached.
+
+## Todo
+
+1. **`<dialog>`, Popover API, Fullscreen API**: `showModal()`, the `popover` attribute, and `requestFullscreen()` are all missing. Modals, menus, and tooltips on real pages increasingly rely on these instead of hand-rolled `<div>`s.
+
+## Contributing
+
+Read [SECURITY.md](SECURITY.md) before opening a PR or when you find a bug or UX issue.
+
+## License
+
+Project code is licensed under **MIT**. Vendored dependencies:
+
+| Component | License |
+|---|---|
+| QuickJS | MIT |
+| HarfBuzz | MIT |
+| stb | Public domain |
+| Inter font | SIL OFL 1.1 |
+| zlib | zlib license |
+| LunaSVG and PlutoVG | MIT |
+
 ## Building
 
 ### Linux
@@ -59,44 +96,6 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
 
 When using Square, link against `libsquare.so` (Linux) or `square.dll` (Windows). The import library `libsquare.a` is included.
 
-## Versioning
-
-Each release adds 11 to the patch number:
-
-`1.a.0001 → 1.a.0012 → 1.a.0023 → …`
-
-If the patch would pass 9999/9998, the major number goes up and the patch restarts:
-
-`1.a.9990 → 2.a.0001 → 2.a.0012`
-
-The second segment (`.a`) marks the milestone. It is currently **Alpha** and may change as milestones are reached.
-
-## Supported Versions
-
-Supported versions are listed in the **Supported Versions** section of [SECURITY.md](SECURITY.md). Check it before reporting an issue to make sure your version is supported.
-
-## Todo
-
-1. **Multi-process / sandbox architecture**: per-site isolation and crash recovery
-2. **Form completeness**: FormData, constraint validation (`ValidityState`, `reportValidity()`, `:invalid`), file inputs, date and color input rendering
-3. **`<dialog>`, Popover API, Fullscreen API**: `showModal()`, the `popover` attribute, and `requestFullscreen()` are all missing. Modals, menus, and tooltips on real pages increasingly rely on these instead of hand-rolled `<div>`s.
-
-## Contributing
-
-Read [SECURITY.md](SECURITY.md) before opening a PR or when you find a bug or UX issue.
-
-## License
-
-Project code is licensed under **MIT**. Vendored dependencies:
-
-| Component | License |
-|---|---|
-| QuickJS | MIT |
-| HarfBuzz | MIT |
-| stb | Public domain |
-| Inter font | SIL OFL 1.1 |
-| zlib | zlib license |
-| LunaSVG and PlutoVG | MIT |
 
 ## AI Disclaimer
 
