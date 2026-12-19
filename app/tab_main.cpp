@@ -364,17 +364,17 @@ int main(int argc, char** argv) {
     if (shutdown || eof.load()) break;
 
     if (active && !frame_buf.empty()) {
-      uint64_t version = square_frame_version(inst);
+      uint64_t version = sqrl::square_frame_version(inst);
       if (version != last_frame_version &&
           square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
-        uint64_t copied_version = square_frame_version(inst);
+        uint64_t copied_version = sqrl::square_frame_version(inst);
         /* A paint can overlap the copy (it is published after dropping the
          * paint lock); retry until the copied pixels correspond to one stable
          * revision. */
         while (copied_version != version &&
                square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
           version = copied_version;
-          copied_version = square_frame_version(inst);
+          copied_version = sqrl::square_frame_version(inst);
         }
         std::string pl;
         pl.reserve(12 + frame_buf.size());
