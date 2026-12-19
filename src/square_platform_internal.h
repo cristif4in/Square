@@ -260,7 +260,10 @@ struct Instance {
 };
 
 /* Internal revision of the latest painted frame; used by the tab IPC loop. */
-uint64_t square_frame_version(square_instance* inst);
+inline uint64_t square_frame_version(square_instance* inst) {
+  const Instance* internal = reinterpret_cast<const Instance*>(inst);
+  return internal ? internal->frame_version.load(std::memory_order_acquire) : 0;
+}
 
 extern std::unordered_map<int64_t, Node*> g_node_registry;
 extern std::mutex g_reg_mtx;
