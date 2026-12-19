@@ -152,46 +152,71 @@ int main(int argc, char** argv) {
     q_cv.notify_all();
   });
 
-  int vw = 1280, vh = 800;
-  square_set_viewport(inst, vw, vh);
-  std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0), last_frame;
-  bool active = true, shutdown = false;
-
-  /* META change tracking */
-  int last_state = -1, last_pw = -1, last_ph = -1, last_scroll = -1, last_threads = -1;
-  std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
-
-  long tick_iters = 0, tick_items = 0, tick_meta = 0, tick_frames = 0;
-  size_t last_drain = 0;
-  while (!eof.load() && !shutdown) {
-    if (sq_debug_enabled() && ++tick_iters % 120 == 0) {
-      int st = square_get_state(inst);
-      const char* tt = square_get_title(inst);
-      const char* uu = square_get_url(inst);
-      std::string title = tt ? tt : "", url = uu ? uu : "";
-      fprintf(stderr, "[tab_process] tick iters=%ld items=%ld meta=%ld frames=%ld active=%d last_drain=%zu state=%d title=%.40s url=%.60s\n",
-              tick_iters, tick_items, tick_meta, tick_frames, active ? 1 : 0, last_drain,
-              st, title.c_str(), url.c_str());
-      fflush(stderr);
+  /* Off-loop workers: the command loop must never block on engine locks.
+   * The poller may stall harmlessly behind a long layout (refresh holds
+   * inst->mtx); the sync worker absorbs blocking input calls (click/key/
+   * cursor/...) so command processing and rendering keep flowing. */
+  std::atomic<bool> poll_stop{false}, stop_sync{false};
+  std::mutex sync_mtx;
+  std::condition_variable sync_cv;
+  std::deque<Item> sync_queue;
+  std::thread poller([&]() {
+    int last_state = -99, last_pw = -1, last_ph = -1, last_scroll = -99, last_threads = -1;
+    std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
+    while (!poll_stop.load()) {
+      int state = square_get_state(inst);
+      if (poll_stop.load()) break;
+      const char* t = square_get_title(inst);
+      if (poll_stop.load()) break;
+      std::string title = t ? t : "";
+      const char* u = square_get_url(inst);
+      if (poll_stop.load()) break;
+      std::string url = u ? u : "";
+      int pw = 0, ph = 0;
+      square_get_page_size(inst, &pw, &ph);
+      if (poll_stop.load()) break;
+      int scroll = square_get_scroll(inst);
+      int threads = square_get_thread_count(inst);
+      if (state != last_state || title != last_title || url != last_url ||
+          pw != last_pw || ph != last_ph || scroll != last_scroll || threads != last_threads) {
+        last_state = state; last_title = title; last_url = url;
+        last_pw = pw; last_ph = ph; last_scroll = scroll; last_threads = threads;
+        std::string pl;
+        put_i32(pl, state); put_i32(pl, pw); put_i32(pl, ph);
+        put_i32(pl, scroll); put_i32(pl, threads);
+        put_str(pl, title); put_str(pl, url);
+        tick_meta++;
+        send_msg(MSG_META, pl);
+      }
+      if (poll_stop.load()) break;
+      const char* sc = square_get_setting(inst, "ui.scale");
+      std::string scs = sc ? sc : "";
+      if (scs != last_scale) {
+        last_scale = scs;
+        std::string pl;
+        put_str(pl, "ui.scale");
+        put_str(pl, scs);
+        send_msg(MSG_SETTING, pl);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    {
-      std::unique_lock<std::mutex> lk(q_mtx);
-      q_cv.wait_for(lk, std::chrono::milliseconds(16),
-                    [&]() { return !queue.empty() || eof.load(); });
-    }
-    std::deque<Item> items;
-    {
-      std::lock_guard<std::mutex> lk(q_mtx);
-      items.swap(queue);
-    }
-    tick_items += (long)items.size();
-    last_drain = items.size();
-    for (auto& it : items) {
+  });
+  std::thread sync_worker([&]() {
+    for (;;) {
+      Item it;
+      {
+        std::unique_lock<std::mutex> lk(sync_mtx);
+        sync_cv.wait(lk, [&]() { return stop_sync.load() || !sync_queue.empty(); });
+        if (stop_sync.load() && sync_queue.empty()) break;
+        it = std::move(sync_queue.front());
+        sync_queue.pop_front();
+      }
+      if (stop_sync.load()) break;
       PayloadReader r(it.payload);
       uint32_t seq = 0;
       int32_t iv = 0;
       float fx = 0, fy = 0;
-      std::string s1, s2;
+      std::string s1;
       auto reply = [&](int v) {
         std::string pl;
         put_u32(pl, seq);
@@ -199,35 +224,6 @@ int main(int argc, char** argv) {
         send_msg(MSG_RESULT, pl);
       };
       switch (it.type) {
-        case CMD_VIEWPORT: {
-          int32_t w = 0, h = 0;
-          if (r.i32(w) && r.i32(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384) {
-            vw = w; vh = h;
-            square_set_viewport(inst, vw, vh);
-            frame_buf.assign((size_t)vw * vh * 4, 0);
-            last_frame.clear();
-          }
-          break;
-        }
-        case CMD_LOAD_URL:
-          if (r.str(s1)) square_load_url(inst, s1.c_str());
-          break;
-        case CMD_LOAD_HTML:
-          if (r.str(s1) && r.str(s2)) square_load_html(inst, s2.c_str(), s1.c_str());
-          break;
-        case CMD_STOP: square_stop(inst); break;
-        case CMD_SCROLL:
-          if (r.i32(iv)) square_set_scroll(inst, iv);
-          break;
-        case CMD_MOUSE_MOVE:
-          if (r.f32(fx) && r.f32(fy)) square_send_mouse_move(inst, fx, fy);
-          break;
-        case CMD_MOUSE_DOWN: {
-          int32_t btn = 0;
-          if (r.f32(fx) && r.f32(fy) && r.i32(btn)) square_send_mouse_down(inst, fx, fy, btn);
-          break;
-        }
-        case CMD_MOUSE_LEAVE: square_send_mouse_leave(inst); break;
         case CMD_CLICK: {
           int32_t btn = 0;
           if (r.u32(seq) && r.f32(fx) && r.f32(fy) && r.i32(btn))
@@ -258,6 +254,93 @@ int main(int argc, char** argv) {
             reply(square_save_png(inst, s1.c_str(), full));
           break;
         }
+        default:
+          break;
+      }
+    }
+  });
+
+  int vw = 1280, vh = 800;
+  square_set_viewport(inst, vw, vh);
+  std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0), last_frame;
+  bool active = true, shutdown = false;
+
+  /* META change tracking */
+
+  std::atomic<long> tick_iters{0}, tick_items{0}, tick_meta{0}, tick_frames{0};
+  size_t last_drain = 0;
+  while (!eof.load() && !shutdown) {
+    if (sq_debug_enabled() && ++tick_iters % 120 == 0) {
+      int st = square_get_state(inst);
+      const char* tt = square_get_title(inst);
+      const char* uu = square_get_url(inst);
+      std::string title = tt ? tt : "", url = uu ? uu : "";
+      fprintf(stderr, "[tab_process] tick iters=%ld items=%ld meta=%ld frames=%ld active=%d last_drain=%zu state=%d title=%.40s url=%.60s\n",
+              (long)tick_iters.load(), (long)tick_items.load(), (long)tick_meta.load(), (long)tick_frames.load(), active ? 1 : 0, last_drain,
+              st, title.c_str(), url.c_str());
+      fflush(stderr);
+    }
+    {
+      std::unique_lock<std::mutex> lk(q_mtx);
+      q_cv.wait_for(lk, std::chrono::milliseconds(16),
+                    [&]() { return !queue.empty() || eof.load(); });
+    }
+    std::deque<Item> items;
+    {
+      std::lock_guard<std::mutex> lk(q_mtx);
+      items.swap(queue);
+    }
+    tick_items += (long)items.size();
+    last_drain = items.size();
+    for (auto& it : items) {
+      PayloadReader r(it.payload);
+      uint32_t seq = 0;
+      int32_t iv = 0;
+      float fx = 0, fy = 0;
+      std::string s1, s2;
+      auto reply = [&](int v) {
+        std::string pl;
+        put_u32(pl, seq);
+        put_i32(pl, v);
+        send_msg(MSG_RESULT, pl);
+      };
+      if (it.type == CMD_CLICK || it.type == CMD_KEY || it.type == CMD_FOCUS_NEXT ||
+          it.type == CMD_CURSOR_AT || it.type == CMD_SCROLLBAR_HIT ||
+          it.type == CMD_SCROLLBAR_DRAG || it.type == CMD_SAVE_PNG) {
+        { std::lock_guard<std::mutex> lk(sync_mtx); sync_queue.push_back(it); }
+        sync_cv.notify_one();
+        continue;
+      }
+      switch (it.type) {
+        case CMD_VIEWPORT: {
+          int32_t w = 0, h = 0;
+          if (r.i32(w) && r.i32(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384) {
+            vw = w; vh = h;
+            square_set_viewport(inst, vw, vh);
+            frame_buf.assign((size_t)vw * vh * 4, 0);
+            last_frame.clear();
+          }
+          break;
+        }
+        case CMD_LOAD_URL:
+          if (r.str(s1)) square_load_url(inst, s1.c_str());
+          break;
+        case CMD_LOAD_HTML:
+          if (r.str(s1) && r.str(s2)) square_load_html(inst, s2.c_str(), s1.c_str());
+          break;
+        case CMD_STOP: square_stop(inst); break;
+        case CMD_SCROLL:
+          if (r.i32(iv)) square_set_scroll(inst, iv);
+          break;
+        case CMD_MOUSE_MOVE:
+          if (r.f32(fx) && r.f32(fy)) square_send_mouse_move(inst, fx, fy);
+          break;
+        case CMD_MOUSE_DOWN: {
+          int32_t btn = 0;
+          if (r.f32(fx) && r.f32(fy) && r.i32(btn)) square_send_mouse_down(inst, fx, fy, btn);
+          break;
+        }
+        case CMD_MOUSE_LEAVE: square_send_mouse_leave(inst); break;
         case CMD_SET_UA:
           if (r.str(s1)) square_set_user_agent(inst, s1.c_str());
           break;
@@ -277,38 +360,6 @@ int main(int argc, char** argv) {
     }
     if (shutdown || eof.load()) break;
 
-    /* META + setting sync (cheap getters; send only on change) */
-    {
-      int state = square_get_state(inst);
-      const char* t = square_get_title(inst);
-      const char* u = square_get_url(inst);
-      std::string title = t ? t : "", url = u ? u : "";
-      int pw = 0, ph = 0;
-      square_get_page_size(inst, &pw, &ph);
-      int scroll = square_get_scroll(inst);
-      int threads = square_get_thread_count(inst);
-      if (state != last_state || title != last_title || url != last_url ||
-          pw != last_pw || ph != last_ph || scroll != last_scroll || threads != last_threads) {
-        last_state = state; last_title = title; last_url = url;
-        last_pw = pw; last_ph = ph; last_scroll = scroll; last_threads = threads;
-        std::string pl;
-        put_i32(pl, state); put_i32(pl, pw); put_i32(pl, ph);
-        put_i32(pl, scroll); put_i32(pl, threads);
-        put_str(pl, title); put_str(pl, url);
-        tick_meta++;
-        send_msg(MSG_META, pl);
-      }
-      const char* sc = square_get_setting(inst, "ui.scale");
-      std::string scs = sc ? sc : "";
-      if (scs != last_scale) {
-        last_scale = scs;
-        std::string pl;
-        put_str(pl, "ui.scale");
-        put_str(pl, scs);
-        send_msg(MSG_SETTING, pl);
-      }
-    }
-
     if (active && !frame_buf.empty() &&
         square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
       if (frame_buf != last_frame) {
@@ -323,7 +374,12 @@ int main(int argc, char** argv) {
     }
   }
 
+  poll_stop = true;
+  stop_sync = true;
+  sync_cv.notify_all();
   square_destroy(inst);
+  if (poller.joinable()) poller.join();
+  if (sync_worker.joinable()) sync_worker.join();
   if (reader.joinable()) reader.join();
   return 0;
 }

@@ -109,6 +109,8 @@ struct square_instance {
   std::atomic<bool> dead{true};
   std::atomic<bool> destroying{false};
   std::atomic<bool> active{true};
+  std::atomic<int> cursor_cached{0};
+  std::atomic<int> scrollbar_hit_cached{0};
 #ifdef _WIN32
   HANDLE proc = nullptr;
   HANDLE job = nullptr;
@@ -138,6 +140,12 @@ struct square_instance {
   bool has_result = false;
   int result_val = 0;
 };
+
+/* Dummy seqs for async query replies (cursor/scrollbar): never used as
+ * real call_sync seqs (those start at 1 and skip 0 on wrap). */
+static const uint32_t kSeqCursor = 0xFFFFFFF0u;
+static const uint32_t kSeqScrollbarHit = 0xFFFFFFF1u;
+static const uint32_t kSeqScrollbarDrag = 0xFFFFFFF2u;
 
 static std::mutex g_reg_mtx;
 static std::vector<square_instance*> g_insts;
@@ -320,14 +328,22 @@ static void reader_loop(square_instance* inst) {
         uint32_t seq = 0;
         int32_t v = 0;
         if (r.u32(seq) && r.i32(v)) {
-          {
-            std::lock_guard<std::mutex> lk(inst->sync_mtx);
-            if (seq == inst->pending_seq) {
-              inst->result_val = v;
-              inst->has_result = true;
+          if (seq == kSeqCursor) {
+            inst->cursor_cached.store(v);
+          } else if (seq == kSeqScrollbarHit) {
+            inst->scrollbar_hit_cached.store(v);
+          } else if (seq == kSeqScrollbarDrag) {
+            /* scroll position arrives via META; nothing to cache here */
+          } else {
+            {
+              std::lock_guard<std::mutex> lk(inst->sync_mtx);
+              if (seq == inst->pending_seq) {
+                inst->result_val = v;
+                inst->has_result = true;
+              }
             }
+            inst->sync_cv.notify_all();
           }
-          inst->sync_cv.notify_all();
         }
         break;
       }
@@ -794,18 +810,24 @@ int square_get_scroll(square_instance* p) {
 
 int square_scrollbar_hit(square_instance* p, int viewport_x) {
   square_instance* inst = as_inst(p);
-  if (!inst) return 0;
-  std::string rest;
-  put_i32(rest, viewport_x);
-  return call_sync(inst, CMD_SCROLLBAR_HIT, rest, 10000);
+  if (!inst || inst->dead.load()) return inst ? inst->scrollbar_hit_cached.load() : 0;
+  /* async: per-mouse-move queries must never block the UI thread on a
+   * wedged tab; the reply refreshes the cached value for the next call */
+  std::string pl;
+  put_u32(pl, kSeqScrollbarHit);
+  put_i32(pl, viewport_x);
+  send_cmd(inst, CMD_SCROLLBAR_HIT, pl);
+  return inst->scrollbar_hit_cached.load();
 }
 
 int square_scrollbar_drag(square_instance* p, int viewport_y) {
   square_instance* inst = as_inst(p);
-  if (!inst) return 0;
-  std::string rest;
-  put_i32(rest, viewport_y);
-  return call_sync(inst, CMD_SCROLLBAR_DRAG, rest, 10000);
+  if (!inst || inst->dead.load()) return square_get_scroll(p);
+  std::string pl;
+  put_u32(pl, kSeqScrollbarDrag);
+  put_i32(pl, viewport_y);
+  send_cmd(inst, CMD_SCROLLBAR_DRAG, pl);
+  return square_get_scroll(p);
 }
 
 int square_send_key(square_instance* p, int vk, int down, int mods) {
@@ -858,10 +880,12 @@ void square_send_mouse_leave(square_instance* p) {
 
 int square_cursor_at(square_instance* p, float x, float y) {
   square_instance* inst = as_inst(p);
-  if (!inst) return 0;
-  std::string rest;
-  put_f32(rest, x); put_f32(rest, y);
-  return call_sync(inst, CMD_CURSOR_AT, rest, 10000);
+  if (!inst || inst->dead.load()) return inst ? inst->cursor_cached.load() : 0;
+  std::string pl;
+  put_u32(pl, kSeqCursor);
+  put_f32(pl, x); put_f32(pl, y);
+  send_cmd(inst, CMD_CURSOR_AT, pl);
+  return inst->cursor_cached.load();
 }
 
 int square_send_click(square_instance* p, float x, float y, int button) {
