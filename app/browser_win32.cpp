@@ -291,6 +291,21 @@ static std::string ui_paste_from_clipboard(HWND hwnd) {
   return out;
 }
 
+/* Connect CUI's text-field copy/paste to the Win32 clipboard. CUI keeps the
+   pointer from get_clipboard until the next call, so the string is cached. */
+static void ui_set_cui_clipboard() {
+  static cui_platform_iface pi{};
+  pi.set_clipboard = [](void*, const char* utf8) {
+    if (utf8) ui_copy_to_clipboard(g_hwnd, utf8 ? utf8 : "");
+  };
+  pi.get_clipboard = [](void*) -> const char* {
+    static std::string text;
+    text = ui_paste_from_clipboard(g_hwnd);
+    return text.c_str();
+  };
+  cui_set_platform(g_cui.ui, &pi);
+}
+
 static bool tab_is_loading(square_instance* inst) {
   int st = square_get_state(inst);
   return st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR;
@@ -504,6 +519,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetTimer(hwnd, kTimerTick, 90, nullptr);
       SetFocus(hwnd);
       cui_ui_init(g_cui);
+      ui_set_cui_clipboard();
       RECT rc;
       GetClientRect(hwnd, &rc);
       cui_ui_resize(g_cui, rc.right, rc.bottom);
