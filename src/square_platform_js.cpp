@@ -703,6 +703,59 @@ class SQNode {
     return this._dataset;
   }
   getAttribute(name) { return C.attr(this._ptr, String(name)); }
+  /* Dialog, popover and fullscreen are implemented in the page shim. The
+   * open attribute remains the source of truth so CSS and selectors update
+   * through the regular native attribute mutation path. */
+  get open() { return this.hasAttribute('open'); }
+  set open(v) { if (v) this.setAttribute('open', ''); else this.removeAttribute('open'); }
+  show() {
+    if (String(this.tagName || '').toLowerCase() !== 'dialog') throw new TypeError('show() is only valid on dialog');
+    this.open = true;
+    this.dispatchEvent(new SQEvent('beforetoggle', { cancelable: true }));
+    this.dispatchEvent(new SQEvent('toggle'));
+  }
+  showModal() {
+    if (String(this.tagName || '').toLowerCase() !== 'dialog') throw new TypeError('showModal() is only valid on dialog');
+    if (this.open) throw new Error('dialog is already open');
+    this.setAttribute('open', '');
+    this.setAttribute('data-sq-modal', '');
+    this.dispatchEvent(new SQEvent('beforetoggle', { cancelable: true }));
+    this.dispatchEvent(new SQEvent('toggle'));
+    const first = this.querySelector('[autofocus]');
+    if (first && first.focus) first.focus(); else if (this.focus) this.focus();
+  }
+  close(value) {
+    if (String(this.tagName || '').toLowerCase() !== 'dialog') throw new TypeError('close() is only valid on dialog');
+    if (!this.open) return;
+    this.returnValue = value === undefined ? '' : String(value);
+    this.removeAttribute('open');
+    this.removeAttribute('data-sq-modal');
+    this.dispatchEvent(new SQEvent('close'));
+  }
+  showPopover() {
+    if (!this.hasAttribute('popover')) throw new TypeError('element is not a popover');
+    if (this.open) return;
+    this.setAttribute('open', '');
+    this.dispatchEvent(new SQEvent('toggle'));
+  }
+  hidePopover() {
+    if (!this.hasAttribute('popover')) throw new TypeError('element is not a popover');
+    if (!this.open) return;
+    this.removeAttribute('open');
+    this.dispatchEvent(new SQEvent('toggle'));
+  }
+  togglePopover(force) {
+    const next = force === undefined ? !this.open : !!force;
+    if (next) this.showPopover(); else this.hidePopover();
+    return this.open;
+  }
+  requestFullscreen() {
+    this.setAttribute('data-sq-fullscreen', '');
+    document.fullscreenElement = this;
+    this.dispatchEvent(new SQEvent('fullscreenchange'));
+    document.dispatchEvent(new SQEvent('fullscreenchange'));
+    return Promise.resolve();
+  }
   /* deep clone implemented on the JS side (attributes copied by name) */
   cloneNode(deep) {
     const self = this;
@@ -928,6 +981,11 @@ class SQNode {
         if (href) globalThis.__sq_navigate(href);
       } else if (tag === 'button' || tag === 'input') {
         const ty = String(this.type || '').toLowerCase();
+        const popTarget = this.getAttribute ? this.getAttribute('popovertarget') : null;
+        if (popTarget) {
+          const pop = document.getElementById(popTarget);
+          if (pop && pop.togglePopover) pop.togglePopover();
+        }
         const form = this.closest ? this.closest('form') : null;
         if (form && (ty === 'submit' || ty === 'image')) form.submit();
       } else if (tag === 'label') {
@@ -1420,6 +1478,15 @@ class SQDocument extends SQNode {
   /* standard Document properties apps expect; defaultView in particular is
    * how Closure-style bundles reach window.devicePixelRatio */
   get defaultView() { return globalThis.window; }
+  get fullscreenEnabled() { return true; }
+  exitFullscreen() {
+    const old = this.fullscreenElement || null;
+    if (old) old.removeAttribute('data-sq-fullscreen');
+    this.fullscreenElement = null;
+    if (old) old.dispatchEvent(new SQEvent('fullscreenchange'));
+    this.dispatchEvent(new SQEvent('fullscreenchange'));
+    return Promise.resolve();
+  }
   get currentScript() {
     const raw = globalThis.__sq_current_script;
     if (!raw) return null;

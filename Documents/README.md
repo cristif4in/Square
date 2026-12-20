@@ -1,7 +1,3 @@
-# Square Engine Documentation
-
-This folder is the working map for the Square browser engine. Read `ARCHITECTURE.md` first, then use the topic guides when changing a subsystem. The goal is to explain ownership, data flow, important constraints, and source entry points without requiring a source-tree tour for every task.
-
 ## Guide index
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — layers, core data model, navigation lifecycle, threading, and change paths.

@@ -28,6 +28,12 @@ A DOM mutation must preserve node ownership, mark the right state dirty, and arr
 
 The prelude implements common DOM/event/focus/forms/scroll/history behavior and shims for APIs used by pages. `ResizeObserver` and `IntersectionObserver` are present as JS classes driven by native/page visual updates. Some API objects are intentionally no-op or simplified. Examples visible in the prelude include simplified `requestIdleCallback`, animation behavior, `AbortController`/signals, XHR, and popup handling. Inspect the specific binding before assuming cancellation, streaming, security origins, or full event semantics.
 
+## Dialog, popover and fullscreen subset
+
+Elements expose an `open` attribute property. Dialog elements support `show()`, `showModal()`, and `close(value)`. Popover-marked elements (`popover` attribute) support `showPopover()`, `hidePopover()`, and `togglePopover(force)`; a button with `popovertarget` toggles its target. The UA stylesheet hides closed popovers and positions open popovers in the viewport. `requestFullscreen()`/`document.exitFullscreen()` update `document.fullscreenElement`, apply viewport-sized fixed styling, and dispatch `fullscreenchange`.
+
+This is a renderer-level subset: there is no native OS fullscreen transition, modal backdrop/top-layer stacking model, full light-dismiss/focus trap, popover placement algorithm, or complete cancel/ toggle event ordering. Dialog/popover visibility and basic scripted toggling work through normal attribute restyles.
+
 ## Debugging
 
 For script failures, distinguish transport/rejection, syntax/evaluation, missing binding, and dirty-refresh issues. Check the `square_platform_js.cpp` pump and native binding registration. `SQRL_NO_JS` disables normal JS work for diagnostic comparison; it is useful for isolating layout/network behavior, not a production feature toggle.

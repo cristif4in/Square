@@ -56,7 +56,6 @@ The second segment (`.a`) marks the milestone. It is currently **Alpha** and may
 
 ## Todo
 
-1. **`<dialog>`, Popover API, Fullscreen API**: `showModal()`, the `popover` attribute, and `requestFullscreen()` are all missing. Modals, menus, and tooltips on real pages increasingly rely on these instead of hand-rolled `<div>`s.
 
 ## Contributing
 
