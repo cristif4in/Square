@@ -3453,4 +3453,22 @@ globalThis.ReadableStream = SQReadableStream;
 
 )PRELUDE";
 
+const char* k_js_prelude_tail = "";
+
+JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  std::string message;
+  for (int i = 0; i < argc; ++i) {
+    const char* value = JS_ToCString(ctx, argv[i]);
+    if (!value) {
+      JS_FreeValue(ctx, JS_GetException(ctx));
+      continue;
+    }
+    if (!message.empty()) message += " ";
+    message += value;
+    JS_FreeCString(ctx, value);
+  }
+  engine_log(SQ_LOG_INFO, "%s", message.c_str());
+  return JS_UNDEFINED;
+}
+
 } // namespace sqrl

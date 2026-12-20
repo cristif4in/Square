@@ -72,7 +72,7 @@ int g_vw = 0, g_vh = 0;
 int g_scroll_y = 0;
 double g_ui_scale = 1.0;
 bool g_pointer_in_page = false;
-ULONGLONG g_last_pointer_activity = 0;
+DWORD g_last_pointer_activity = 0;
 const UINT_PTR kTimerTick = 1;
 const UINT_PTR kTimerPointer = 2;
 CUIBrowserUI g_cui;
@@ -501,7 +501,7 @@ static void repaint_now() {
    background tick. */
 static void frame_on_pointer_move() {
   if (!g_hwnd) return;
-  ULONGLONG now = GetTickCount64();
+  DWORD now = GetTickCount();
   g_last_pointer_activity = now;
   update_pointer_cursor();
   static ULONGLONG last_render = 0;
@@ -560,7 +560,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER: {
       if (wp == kTimerPointer) {
-        if (GetTickCount64() - g_last_pointer_activity > 150) {
+        if ((DWORD)(GetTickCount() - g_last_pointer_activity) > 150) {
           KillTimer(hwnd, kTimerPointer);
           return 0;
         }
