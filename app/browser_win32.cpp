@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "cui_browser_ui.h"
+#include "tab_ipc.h"
 
 #ifndef GET_WHEEL_DELTA_WPARAM
 #  define GET_WHEEL_DELTA_WPARAM(w) ((short)HIWORD(w))
@@ -442,6 +443,7 @@ static void render_frame() {
     uint8_t* dst = g_cui.buffer + (size_t)toolbar_px() * stride;
     square_render_bgra(g_cur_inst(), dst, stride, g_vh);
   }
+  square_telemetry_tick();
 }
 
 /* Cursor for the toolbar: CUI asks for one while it builds the frame. */

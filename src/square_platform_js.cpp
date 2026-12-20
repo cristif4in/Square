@@ -420,8 +420,10 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
     func = JS_NULL;
   }
   if (JS_IsNull(func) || JS_IsException(func)) {
-    func = JS_Eval(ctx, code.c_str(), code.size(), url.c_str(),
-                   JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    { PerfScope jsp(g_perf.js_us, perf_js_depth());
+      func = JS_Eval(ctx, code.c_str(), code.size(), url.c_str(),
+                     JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+    }
     if (JS_IsException(func)) return nullptr;
     /* serialize the compiled module to the bytecode cache for next time */
     size_t bc_size = 0;
@@ -3475,7 +3477,10 @@ void report_js_exception(Instance* inst) {
     JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_dispatch_error");
     if (JS_IsFunction(ctx, fn)) {
       JSValue dup = JS_DupValue(ctx, exc);
-      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &dup);
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &dup);
+      }
       JS_FreeValue(ctx, dup);
       if (JS_IsException(r)) { JSValue e2 = JS_GetException(ctx); JS_FreeValue(ctx, e2); }
       JS_FreeValue(ctx, r);
@@ -3502,7 +3507,10 @@ void pump_rejections(Instance* inst) {
   JS_FreeValue(ctx, g);
   for (JSValue reason : pending) {
     if (have_fn) {
-      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &reason);
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &reason);
+      }
       if (JS_IsException(r)) { JSValue e2 = JS_GetException(ctx); JS_FreeValue(ctx, e2); }
       JS_FreeValue(ctx, r);
     }
@@ -3514,7 +3522,10 @@ void pump_rejections(Instance* inst) {
 static void fire_timer(Instance* inst, Timer& t) {
   JSContext* ctx = inst->jctx;
   if (!JS_IsFunction(ctx, t.fn)) return;
-  JSValue r = JS_Call(ctx, t.fn, JS_UNDEFINED, 0, nullptr);
+  JSValue r;
+  { PerfScope jsp(g_perf.js_us, perf_js_depth());
+    r = JS_Call(ctx, t.fn, JS_UNDEFINED, 0, nullptr);
+  }
   if (JS_IsException(r)) report_js_exception(inst);
   JS_FreeValue(ctx, r);
 }
@@ -3538,7 +3549,10 @@ void pump_fetches(Instance* inst) {
     args[1] = JS_NewStringLen(ctx, body.c_str(), body.size());
     args[2] = JS_NewStringLen(ctx, t->err.c_str(), t->err.size());
     if (JS_IsFunction(ctx, t->callback)) {
-      JSValue r = JS_Call(ctx, t->callback, JS_UNDEFINED, 3, args);
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, t->callback, JS_UNDEFINED, 3, args);
+      }
       if (JS_IsException(r)) report_js_exception(inst);
       JS_FreeValue(ctx, r);
     }
@@ -3577,7 +3591,10 @@ static void dyn_fire_element_event(Instance* inst, Node* n, const char* type) {
     JSValue target = wrap_node(ctx, n);
     JSValue ev_type = JS_NewString(ctx, type);
     JSValue args[2] = {target, ev_type}; /* JS_Call borrows its arguments */
-    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    JSValue r;
+    { PerfScope jsp(g_perf.js_us, perf_js_depth());
+      r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+    }
     if (JS_IsException(r)) report_js_exception(inst);
     else JS_FreeValue(ctx, r);
     JS_FreeValue(ctx, target);
@@ -3636,8 +3653,11 @@ bool pump_dynamic_scripts(Instance* inst) {
         JS_FreeValue(ctx, g);
       }
       const char* fname = t->url.empty() ? "<inline>" : t->url.c_str();
-      JSValue jv = JS_Eval(ctx, t->code.c_str(), t->code.size(), fname,
-                           t->is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      JSValue jv;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        jv = JS_Eval(ctx, t->code.c_str(), t->code.size(), fname,
+                     t->is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      }
       {
         JSValue g = JS_GetGlobalObject(ctx);
         JS_SetPropertyStr(ctx, g, "__sq_current_script", JS_NULL);
@@ -3646,7 +3666,9 @@ bool pump_dynamic_scripts(Instance* inst) {
       if (JS_IsException(jv)) report_js_exception(inst);
       JS_FreeValue(ctx, jv);
       JSContext* job_ctx = nullptr;
-      while (JS_ExecutePendingJob(inst->rt, &job_ctx) > 0) {
+      for (;;) {
+        PerfScope jsp(g_perf.js_us, perf_js_depth());
+        if (JS_ExecutePendingJob(inst->rt, &job_ctx) <= 0) break;
       }
       dyn_fire_element_event(inst, n, "load");
       executed_any = true;
@@ -3701,9 +3723,13 @@ bool pump_window_load(Instance* inst) {
   if (getenv("SQRL_NO_DCL")) return false;
   inst->window_load_fired = true; /* before dispatch: handlers may insert more */
   const char* winload = "globalThis.__sq_window_load && globalThis.__sq_window_load();";
-  JSValue r = JS_Eval(inst->jctx, winload, strlen(winload), "<windowload>", JS_EVAL_TYPE_GLOBAL);
+  JSValue r;
+  { PerfScope jsp(g_perf.js_us, perf_js_depth());
+    r = JS_Eval(inst->jctx, winload, strlen(winload), "<windowload>", JS_EVAL_TYPE_GLOBAL);
+  }
   if (JS_IsException(r)) report_js_exception(inst);
   JS_FreeValue(inst->jctx, r);
+  perf_milestone(g_perf.load_us);
   return true;
 }
 
@@ -3728,7 +3754,10 @@ void pump_raf(Instance* inst) {
   for (auto& [id, fn] : fire) {
     if (JS_IsFunction(ctx, fn)) {
       JSValue ts = JS_NewFloat64(ctx, now_ms() - inst->js_epoch);
-      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &ts);
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &ts);
+      }
       if (JS_IsException(r)) report_js_exception(inst);
       JS_FreeValue(ctx, r);
     }
@@ -3739,7 +3768,10 @@ void pump_raf(Instance* inst) {
   JSValue g = JS_GetGlobalObject(ctx);
   JS_SetPropertyStr(ctx, g, "__sq_scroll_y", JS_NewInt32(ctx, inst->scroll_y));
   JS_FreeValue(ctx, g);
-  JSValue r = JS_Eval(ctx, obs_code, strlen(obs_code), "<observers>", JS_EVAL_TYPE_GLOBAL);
+  JSValue r;
+  { PerfScope jsp(g_perf.js_us, perf_js_depth());
+    r = JS_Eval(ctx, obs_code, strlen(obs_code), "<observers>", JS_EVAL_TYPE_GLOBAL);
+  }
   if (JS_IsException(r)) report_js_exception(inst);
   JS_FreeValue(ctx, r);
 }

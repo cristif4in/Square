@@ -303,6 +303,9 @@ static void apply_scrollbar_rule(const std::string& pe, const std::vector<Declar
                                  ScrollbarStyle* sb);
 
 void css_parse_stylesheet(const std::string& css, StyleSheet* out, int vw, int vh) {
+  const bool perf_outer = perf_debug_enabled() && perf_css_depth() == 0;
+  PerfScope ps(g_perf.css_parse_us, perf_css_depth());
+  if (perf_outer) g_perf.css_bytes.fetch_add(css.size(), std::memory_order_relaxed);
   CssCursor c(css);
   int order = (int)out->rules.size();
   while (!c.eof()) {

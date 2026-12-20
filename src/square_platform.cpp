@@ -55,6 +55,41 @@ double now_ms() {
       .count();
 }
 
+PerfCounters g_perf;
+
+bool perf_debug_enabled() {
+  static const bool on = []() {
+    const char* e = getenv("SQUARE_DEBUG");
+    return e && *e && !(e[0] == '0' && e[1] == '\0');
+  }();
+  return on;
+}
+
+uint64_t perf_now_us() {
+  return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void perf_note_nav_start() {
+  if (!perf_debug_enabled()) return;
+  g_perf.nav_gen.fetch_add(1, std::memory_order_relaxed);
+  g_perf.nav_start_us.store(perf_now_us(), std::memory_order_relaxed);
+  g_perf.doc_loaded_us.store(0, std::memory_order_relaxed);
+  g_perf.parsed_us.store(0, std::memory_order_relaxed);
+  g_perf.styles_us.store(0, std::memory_order_relaxed);
+  g_perf.first_paint_us.store(0, std::memory_order_relaxed);
+  g_perf.dcl_us.store(0, std::memory_order_relaxed);
+  g_perf.load_us.store(0, std::memory_order_relaxed);
+  g_perf.ready_us.store(0, std::memory_order_relaxed);
+}
+
+void perf_milestone(std::atomic<uint64_t>& dst) {
+  if (!perf_debug_enabled()) return;
+  uint64_t zero = 0;
+  dst.compare_exchange_strong(zero, perf_now_us(), std::memory_order_relaxed);
+}
+
 /* Network/subresource pool: image-heavy pages need many concurrent fetches,
  * so scale above the core count instead of capping at one worker/core. */
 int default_fetch_threads() {
@@ -820,7 +855,8 @@ static void paint_current_frame(Instance* inst, int vw, int vh) {
   }
 }
 
-static bool relayout_dirty(Instance* inst, const std::vector<Node*>& dirty, int vw, int vh) {
+static bool relayout_dirty(Instance* inst, const std::vector<Node*>& dirty, int vw, int vh,
+                           PerfFrameTimer* ft) {
   Document* doc = inst->doc;
   if (!doc || !inst->root_box) return false;
   std::vector<Node*> roots;
@@ -864,11 +900,13 @@ static bool relayout_dirty(Instance* inst, const std::vector<Node*>& dirty, int 
     }
   }
   paint_current_frame(inst, vw, vh);
+  if (ft) ft->commit();
   return true;
 }
 
 void refresh_page(Instance* inst) {
   std::lock_guard<std::mutex> lk(inst->mtx);
+  PerfFrameTimer ft;
   if (!inst->doc || !inst->doc->body) return;
   int vw = inst->vw, vh = inst->vh;
   std::vector<Node*> dirty;
@@ -879,7 +917,7 @@ void refresh_page(Instance* inst) {
   bool force_full = inst->force_full_style.exchange(false);
   if (!dirty.empty() && !force_full && !getenv("SQRL_NO_INCR") &&
       !inst->doc->sheet.has_animations) {
-    if (relayout_dirty(inst, dirty, vw, vh)) {
+    if (relayout_dirty(inst, dirty, vw, vh, &ft)) {
       inst->dirty = false;
       /* a layout change under a still pointer can put a new element there */
       sqrl_refresh_hover(inst);
@@ -918,6 +956,7 @@ void refresh_page(Instance* inst) {
   if (scroll_max < 0) scroll_max = 0;
   if (inst->scroll_y > scroll_max) inst->scroll_y = scroll_max;
   paint_current_frame(inst, vw, vh);
+  ft.commit();
   inst->dirty = false;
   sqrl_refresh_hover(inst);
   sqrl_graveyard_sweep(inst);
@@ -925,6 +964,7 @@ void refresh_page(Instance* inst) {
 
 static void set_state(Instance* inst, int st, float progress, const char* info) {
   inst->state = st;
+  if (st == SQ_STATE_READY) perf_milestone(g_perf.ready_us);
   if (inst->state_fn) inst->state_fn(inst->state_ud, st, progress, info ? info : "");
 }
 
@@ -1029,6 +1069,7 @@ static HttpResult fetch_document_timed(Instance* inst, const std::string& url, b
 }
 
 void page_main(Instance* inst, std::string url) {
+  perf_note_nav_start();
   /* Settings capability is per-document: cleared here and re-granted only
    * by the native browser:settings branch below. */
   inst->settings_trusted = false;
@@ -1084,6 +1125,7 @@ void page_main(Instance* inst, std::string url) {
   }
   { std::lock_guard<std::mutex> lk(inst->mtx);
     inst->final_url = res.final_url.empty() ? url : res.final_url; }
+  perf_milestone(g_perf.doc_loaded_us);
   std::string html(res.body.begin(), res.body.end());
   set_state(inst, SQ_STATE_DOCUMENT, 0.15f, "parsing");
 
@@ -1096,6 +1138,7 @@ void page_main(Instance* inst, std::string url) {
     return;
   }
   g_document_node = inst->doc->root;
+  perf_milestone(g_perf.parsed_us);
   inst->doc->base_url = inst->final_url;
   inst->images.set_base_url(inst->final_url);
   /* lazy image loading: paint/layout requests missing urls on demand */
@@ -1177,6 +1220,7 @@ void page_main(Instance* inst, std::string url) {
     engine_log(1, "css: %d rules, %d font-faces", (int)inst->doc->sheet.rules.size(),
                (int)inst->doc->sheet.fontfaces.size());
   }
+  perf_milestone(g_perf.styles_us);
 
   /* --- web fonts from @font-face: fetch + register BEFORE first layout --- */
   {
@@ -1441,7 +1485,10 @@ void page_main(Instance* inst, std::string url) {
     }
     setfn("__sq_fetch_start", js_fetch_start, 2);
     if (getenv("SQRL_NO_FETCH")) {
-      JSValue stub = JS_Eval(inst->jctx, "globalThis.fetch = function(){ return Promise.reject(new Error('fetch disabled')); };", 90, "<nofetch>", JS_EVAL_TYPE_GLOBAL);
+      JSValue stub;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        stub = JS_Eval(inst->jctx, "globalThis.fetch = function(){ return Promise.reject(new Error('fetch disabled')); };", 90, "<nofetch>", JS_EVAL_TYPE_GLOBAL);
+      }
       JS_FreeValue(inst->jctx, stub);
     }
     setfn("nsUri", js_ns_uri, 1);
@@ -1521,13 +1568,19 @@ void page_main(Instance* inst, std::string url) {
       inst->js_ready = true;
       goto js_done;
     }
-    JSValue pv = JS_Eval(inst->jctx, k_js_prelude, strlen(k_js_prelude), "<prelude>",
-                         JS_EVAL_TYPE_GLOBAL);
+    JSValue pv;
+    { PerfScope jsp(g_perf.js_us, perf_js_depth());
+      pv = JS_Eval(inst->jctx, k_js_prelude, strlen(k_js_prelude), "<prelude>",
+                   JS_EVAL_TYPE_GLOBAL);
+    }
     if (JS_IsException(pv)) report_js_exception(inst);
     JS_FreeValue(inst->jctx, pv);
     if (getenv("SQRL_DEBUG")) {
       const char* dbg = "globalThis.__sq_dbg = [typeof document, typeof globalThis.__sq, typeof globalThis.__sq && typeof globalThis.__sq.documentElement].join('|');";
-      JSValue dv = JS_Eval(inst->jctx, dbg, strlen(dbg), "<dbg>", JS_EVAL_TYPE_GLOBAL);
+      JSValue dv;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        dv = JS_Eval(inst->jctx, dbg, strlen(dbg), "<dbg>", JS_EVAL_TYPE_GLOBAL);
+      }
       if (JS_IsException(dv)) report_js_exception(inst);
       JS_FreeValue(inst->jctx, dv);
       JSValue dvv = JS_GetGlobalObject(inst->jctx);
@@ -1539,8 +1592,11 @@ void page_main(Instance* inst, std::string url) {
       JS_FreeValue(inst->jctx, dvv);
     }
     if (!getenv("SQRL_NO_FETCHPATCH")) {
-      JSValue fp = JS_Eval(inst->jctx, fetch_patch, strlen(fetch_patch), "<fetchpatch>",
-                           JS_EVAL_TYPE_GLOBAL);
+      JSValue fp;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        fp = JS_Eval(inst->jctx, fetch_patch, strlen(fetch_patch), "<fetchpatch>",
+                     JS_EVAL_TYPE_GLOBAL);
+      }
       if (JS_IsException(fp)) report_js_exception(inst);
       JS_FreeValue(inst->jctx, fp);
     }
@@ -1631,8 +1687,11 @@ void page_main(Instance* inst, std::string url) {
         JS_SetPropertyStr(inst->jctx, g, "__sq_current_script", cs);
         JS_FreeValue(inst->jctx, g);
       }
-      JSValue jv = JS_Eval(inst->jctx, code.c_str(), code.size(), u.c_str(),
-                           se.external && is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      JSValue jv;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        jv = JS_Eval(inst->jctx, code.c_str(), code.size(), u.c_str(),
+                     se.external && is_module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+      }
       {
         JSValue g = JS_GetGlobalObject(inst->jctx);
         JS_SetPropertyStr(inst->jctx, g, "__sq_current_script", JS_NULL);
@@ -1642,17 +1701,26 @@ void page_main(Instance* inst, std::string url) {
       else engine_log(1, "[script] ok %s", u.c_str());
       JS_FreeValue(inst->jctx, jv);
       JSContext* job_ctx2 = nullptr;
-      while (JS_ExecutePendingJob(inst->rt, &job_ctx2) > 0) {
+      for (;;) {
+        PerfScope jsp(g_perf.js_us, perf_js_depth());
+        if (JS_ExecutePendingJob(inst->rt, &job_ctx2) <= 0) break;
       }
     }
     /* DOM lifecycle: content loaded + window load (runs app boots) */
     if (inst->jctx && !getenv("SQRL_NO_DCL")) {
       const char* domready = "globalThis.__sq_dom_content_loaded && globalThis.__sq_dom_content_loaded();";
-      JSValue r1 = JS_Eval(inst->jctx, domready, strlen(domready), "<domcontentloaded>", JS_EVAL_TYPE_GLOBAL);
+      JSValue r1;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r1 = JS_Eval(inst->jctx, domready, strlen(domready), "<domcontentloaded>", JS_EVAL_TYPE_GLOBAL);
+      }
       if (JS_IsException(r1)) report_js_exception(inst);
       JS_FreeValue(inst->jctx, r1);
       JSContext* jcx = nullptr;
-      while (JS_ExecutePendingJob(inst->rt, &jcx) > 0) {}
+      for (;;) {
+        PerfScope jsp(g_perf.js_us, perf_js_depth());
+        if (JS_ExecutePendingJob(inst->rt, &jcx) <= 0) break;
+      }
+      perf_milestone(g_perf.dcl_us);
       /* window `load` is deliberately NOT fired here: it must wait for the
        * subresources the page inserts itself (the main bundle arrives
        * via a timer-inserted <script>). pump_window_load dispatches it from
@@ -1682,7 +1750,9 @@ js_done:;
       int jobs;
       do {
         JSContext* c1 = nullptr;
-        jobs = JS_ExecutePendingJob(inst->rt, &c1);
+        { PerfScope jsp(g_perf.js_us, perf_js_depth());
+          jobs = JS_ExecutePendingJob(inst->rt, &c1);
+        }
         if (jobs > 0) activity = true;
       } while (jobs > 0);
       pump_raf(inst);
@@ -1709,11 +1779,13 @@ js_done:;
       } else if (inst->sel_dirty) {
         inst->sel_dirty = false;
         if (inst->root_box) {
+          PerfFrameTimer ft;
           std::lock_guard<std::mutex> plk(inst->paint_mtx);
           if (!getenv("SQRL_NO_PAINT"))
             paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
                            (float)inst->scroll_y, &inst->sel);
           inst->frame_version.fetch_add(1, std::memory_order_release);
+          if (!getenv("SQRL_NO_PAINT")) ft.commit();
         }
         activity = true;
       }
@@ -1727,6 +1799,7 @@ js_done:;
       last_anim_frame = now_ms();
       std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
       if (!inst->dirty && !inst->cancel && inst->doc->body) {
+        PerfFrameTimer ft;
         /* feed current scroll/page metrics so scroll-driven animations
          * (animation-timeline: scroll()/view()) can compute progress. */
         style_set_scroll_anim_ctx(inst->scroll_y, inst->vh, inst->page_h > 0 ? inst->page_h : inst->vh);
@@ -1748,6 +1821,7 @@ js_done:;
           paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
                          (float)inst->scroll_y, &inst->sel);
         inst->frame_version.fetch_add(1, std::memory_order_release);
+        if (!getenv("SQRL_NO_PAINT")) ft.commit();
       } else {
         inst->dirty = true; /* other changes pending: full refresh */
       }

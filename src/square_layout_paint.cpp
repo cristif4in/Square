@@ -1067,6 +1067,7 @@ RendererBackend* configured_renderer_backend() {
 void paint_document(Document* doc, Box* root, Surface* surface, ImageCacheView* images,
                     float scroll_y, const TextSelection* selection, const Rect* clip) {
   if (!doc || !surface) return;
+  PerfScope ps(g_perf.paint_us, perf_paint_depth());
   RendererBackend* backend = surface->renderer ? surface->renderer : configured_renderer_backend();
   if (!backend) return;
   backend->paint_document(doc, root, surface, images, scroll_y, selection, clip);

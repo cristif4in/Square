@@ -166,6 +166,7 @@ int main(int argc, char** argv) {
   std::thread poller([&]() {
     int last_state = -99, last_pw = -1, last_ph = -1, last_scroll = -99, last_threads = -1;
     std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
+    int stats_ticks = 0;
     while (!poll_stop.load()) {
       int state = square_get_state(inst);
       if (poll_stop.load()) break;
@@ -200,6 +201,33 @@ int main(int argc, char** argv) {
         put_str(pl, "ui.scale");
         put_str(pl, scs);
         send_msg(MSG_SETTING, pl);
+      }
+      if (sq_debug_enabled() && ++stats_ticks >= 10) {
+        stats_ticks = 0;
+        square_debug_stats st;
+        square_get_debug_stats(inst, &st);
+        std::string pl;
+        put_u64(pl, st.nav_gen);
+        put_u64(pl, st.frames_painted);
+        put_u64(pl, st.frame_time_us);
+        put_u64(pl, st.frame_time_max_us);
+        put_u64(pl, st.layout_time_us);
+        put_u64(pl, st.paint_time_us);
+        put_u64(pl, st.js_time_us);
+        put_u64(pl, st.html_parse_us);
+        put_u64(pl, st.css_parse_us);
+        put_u64(pl, st.html_bytes_parsed);
+        put_u64(pl, st.css_bytes_parsed);
+        put_i32(pl, st.dom_nodes);
+        put_i32(pl, st.dom_elements);
+        put_u64(pl, st.doc_loaded_us);
+        put_u64(pl, st.parsed_us);
+        put_u64(pl, st.styles_us);
+        put_u64(pl, st.first_paint_us);
+        put_u64(pl, st.dcl_us);
+        put_u64(pl, st.load_us);
+        put_u64(pl, st.ready_us);
+        send_msg(MSG_STATS, pl);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }

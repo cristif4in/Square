@@ -64,6 +64,30 @@ enum {
 typedef void (*square_state_fn)(void* userdata, int state, float progress,
                                 const char* info);
 
+/* debug telemetry snapshot (updated only while SQUARE_DEBUG is enabled) */
+typedef struct square_debug_stats {
+  uint64_t nav_gen;
+  uint64_t frames_painted;
+  uint64_t frame_time_us;
+  uint64_t frame_time_max_us;
+  uint64_t layout_time_us;
+  uint64_t paint_time_us;
+  uint64_t js_time_us;
+  uint64_t html_parse_us;
+  uint64_t css_parse_us;
+  uint64_t html_bytes_parsed;
+  uint64_t css_bytes_parsed;
+  int32_t  dom_nodes;
+  int32_t  dom_elements;
+  uint64_t doc_loaded_us;
+  uint64_t parsed_us;
+  uint64_t styles_us;
+  uint64_t first_paint_us;
+  uint64_t dcl_us;
+  uint64_t load_us;
+  uint64_t ready_us;
+} square_debug_stats;
+
 /* instance management */
 SQRL_API square_instance* square_create(void);
 SQRL_API void             square_destroy(square_instance* inst);
@@ -98,6 +122,7 @@ SQRL_API void        square_wait_state(square_instance* inst, int state, int tim
 SQRL_API const char* square_get_title(square_instance* inst);
 SQRL_API const char* square_get_url(square_instance* inst); /* final URL */
 SQRL_API int         square_get_page_size(square_instance* inst, int* out_w, int* out_h);
+SQRL_API void        square_get_debug_stats(square_instance* inst, square_debug_stats* out);
 
 /* rendering
  * BGRA (little-endian ARGB), top-down rows, straight alpha.

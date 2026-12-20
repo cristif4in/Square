@@ -35,6 +35,7 @@
 
 #ifdef _WIN32
 #  include <windows.h>
+#  include <psapi.h>
 #else
 #  include <csignal>
 #  include <errno.h>
@@ -135,6 +136,26 @@ struct square_instance {
   int page_w = 0, page_h = 0, scroll = 0, threads = 1;
   std::vector<uint8_t> frame;
   int frame_w = 0, frame_h = 0;
+  /* debug telemetry snapshot received from the tab process (MSG_STATS) */
+  struct Telemetry {
+    bool have = false;
+    uint64_t nav_gen = 0;
+    uint64_t frames = 0, frame_us = 0;
+    uint64_t layout_us = 0, paint_us = 0, js_us = 0;
+    uint64_t html_parse_us = 0, css_parse_us = 0;
+    uint64_t html_bytes = 0, css_bytes = 0;
+    int32_t dom_nodes = 0, dom_elements = 0;
+    uint64_t doc_loaded_us = 0, parsed_us = 0, styles_us = 0;
+    uint64_t first_paint_us = 0, dcl_us = 0, load_us = 0, ready_us = 0;
+    uint64_t worst_frame_us = 0;
+    uint64_t base_frames = 0, base_frame_us = 0;
+    uint64_t base_layout_us = 0, base_paint_us = 0, base_js_us = 0;
+    uint64_t base_html_parse_us = 0, base_css_parse_us = 0;
+    uint64_t base_html_bytes = 0, base_css_bytes = 0;
+  };
+  Telemetry stats;
+  bool proc_sample_valid = false;
+  uint64_t proc_prev_cpu_ns = 0, proc_prev_rd = 0, proc_prev_wr = 0, proc_prev_us = 0;
   /* synchronous request/response */
   std::mutex write_mtx;
   std::mutex sync_mtx;
@@ -150,6 +171,158 @@ struct square_instance {
 static const uint32_t kSeqCursor = 0xFFFFFFF0u;
 static const uint32_t kSeqScrollbarHit = 0xFFFFFFF1u;
 static const uint32_t kSeqScrollbarDrag = 0xFFFFFFF2u;
+
+static uint64_t host_now_us() {
+  return (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+#ifdef _WIN32
+typedef BOOL (WINAPI *GetProcessMemoryInfoFn)(HANDLE, PROCESS_MEMORY_COUNTERS*, DWORD);
+static GetProcessMemoryInfoFn process_memory_info_fn() {
+  static const GetProcessMemoryInfoFn fn = []() -> GetProcessMemoryInfoFn {
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (k32) {
+      auto p = reinterpret_cast<GetProcessMemoryInfoFn>(
+          (void*)GetProcAddress(k32, "K32GetProcessMemoryInfo"));
+      if (p) return p;
+    }
+    HMODULE psapi = LoadLibraryA("psapi.dll");
+    if (psapi) {
+      auto p = reinterpret_cast<GetProcessMemoryInfoFn>(
+          (void*)GetProcAddress(psapi, "GetProcessMemoryInfo"));
+      if (p) return p;
+    }
+    return nullptr;
+  }();
+  return fn;
+}
+#else
+static uint64_t linux_proc_cpu_ns(long pid) {
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+  FILE* f = fopen(path, "r");
+  if (!f) return 0;
+  char buf[4096];
+  size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[n] = '\0';
+  char* rp = strrchr(buf, ')');
+  if (!rp) return 0;
+  char* p = rp + 1;
+  int field = 3;
+  unsigned long long utime = 0, stime = 0;
+  while (*p) {
+    while (*p == ' ') p++;
+    if (!*p) break;
+    char* start = p;
+    while (*p && *p != ' ' && *p != '\n') p++;
+    if (field == 14) utime = strtoull(start, nullptr, 10);
+    else if (field == 15) { stime = strtoull(start, nullptr, 10); break; }
+    field++;
+  }
+  long hz = sysconf(_SC_CLK_TCK);
+  if (hz <= 0) hz = 100;
+  return (uint64_t)(utime + stime) * (1000000000ULL / (uint64_t)hz);
+}
+
+static void linux_proc_mem(long pid, uint64_t* rss, uint64_t* priv, uint64_t* shared) {
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%ld/status", pid);
+  FILE* f = fopen(path, "r");
+  if (!f) return;
+  char line[256];
+  uint64_t rss_kb = 0, anon_kb = 0, file_kb = 0, shmem_kb = 0;
+  bool have_anon = false, have_file = false;
+  while (fgets(line, sizeof(line), f)) {
+    if (strncmp(line, "VmRSS:", 6) == 0) rss_kb = strtoull(line + 6, nullptr, 10);
+    else if (strncmp(line, "RssAnon:", 8) == 0) { anon_kb = strtoull(line + 8, nullptr, 10); have_anon = true; }
+    else if (strncmp(line, "RssFile:", 8) == 0) { file_kb = strtoull(line + 8, nullptr, 10); have_file = true; }
+    else if (strncmp(line, "RssShmem:", 9) == 0) shmem_kb = strtoull(line + 9, nullptr, 10);
+  }
+  fclose(f);
+  *rss = rss_kb * 1024ULL;
+  if (have_file || shmem_kb) *shared = (file_kb + shmem_kb) * 1024ULL;
+  if (have_anon) *priv = anon_kb * 1024ULL;
+  else *priv = *rss > *shared ? *rss - *shared : 0;
+  if (*shared > *rss) *shared = *rss;
+}
+
+static void linux_proc_io(long pid, uint64_t* rd, uint64_t* wr) {
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%ld/io", pid);
+  FILE* f = fopen(path, "r");
+  if (!f) return;
+  char line[256];
+  while (fgets(line, sizeof(line), f)) {
+    if (strncmp(line, "read_bytes:", 11) == 0) *rd = strtoull(line + 11, nullptr, 10);
+    else if (strncmp(line, "write_bytes:", 12) == 0) *wr = strtoull(line + 12, nullptr, 10);
+  }
+  fclose(f);
+}
+#endif
+
+struct ProcSample {
+  bool ok = false;
+  uint64_t pid = 0;
+  uint64_t rss = 0, priv = 0, shared = 0;
+  uint64_t cpu_ns = 0;
+  uint64_t disk_read = 0, disk_write = 0;
+};
+
+static ProcSample sample_process(bool is_host, square_instance* inst) {
+  ProcSample s;
+#ifdef _WIN32
+  HANDLE h = is_host ? GetCurrentProcess() : (inst ? inst->proc : nullptr);
+  if (!h) return s;
+  s.pid = (uint64_t)GetProcessId(h);
+  GetProcessMemoryInfoFn gmi = process_memory_info_fn();
+  if (gmi) {
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    memset(&pmc, 0, sizeof(pmc));
+    if (gmi(h, (PROCESS_MEMORY_COUNTERS*)&pmc, (DWORD)sizeof(pmc))) {
+      s.rss = (uint64_t)pmc.WorkingSetSize;
+      s.priv = (uint64_t)pmc.PrivateUsage;
+      s.shared = s.rss > s.priv ? s.rss - s.priv : 0;
+    }
+  }
+  FILETIME ct, et, kt, ut;
+  if (GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+    auto ftv = [](const FILETIME& ft) -> uint64_t {
+      return ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    };
+    s.cpu_ns = (ftv(kt) + ftv(ut)) * 100ULL;
+  }
+  IO_COUNTERS io;
+  memset(&io, 0, sizeof(io));
+  if (GetProcessIoCounters(h, &io)) {
+    s.disk_read = (uint64_t)io.ReadTransferCount;
+    s.disk_write = (uint64_t)io.WriteTransferCount;
+  }
+  s.ok = true;
+#else
+  long pid = is_host ? (long)getpid() : (inst ? (long)inst->pid : -1L);
+  if (pid <= 0) return s;
+  s.pid = (uint64_t)pid;
+  linux_proc_mem(pid, &s.rss, &s.priv, &s.shared);
+  s.cpu_ns = linux_proc_cpu_ns(pid);
+  linux_proc_io(pid, &s.disk_read, &s.disk_write);
+  s.ok = true;
+#endif
+  return s;
+}
+
+static void reset_tab_telemetry(square_instance* inst) {
+  ProcSample ps = sample_process(false, inst);
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  inst->stats = square_instance::Telemetry{};
+  inst->proc_sample_valid = ps.ok;
+  inst->proc_prev_cpu_ns = ps.cpu_ns;
+  inst->proc_prev_rd = ps.disk_read;
+  inst->proc_prev_wr = ps.disk_write;
+  inst->proc_prev_us = host_now_us();
+}
 
 static std::mutex g_reg_mtx;
 static std::vector<square_instance*> g_insts;
@@ -330,6 +503,58 @@ static void reader_loop(square_instance* inst) {
         }
         break;
       }
+      case MSG_STATS: {
+        uint64_t nav_gen = 0, frames = 0, frame_us = 0, frame_max_us = 0;
+        uint64_t layout_us = 0, paint_us = 0, js_us = 0;
+        uint64_t html_parse_us = 0, css_parse_us = 0, html_bytes = 0, css_bytes = 0;
+        int32_t dom_nodes = 0, dom_elements = 0;
+        uint64_t doc_loaded_us = 0, parsed_us = 0, styles_us = 0, first_paint_us = 0;
+        uint64_t dcl_us = 0, load_us = 0, ready_us = 0;
+        if (r.u64(nav_gen) && r.u64(frames) && r.u64(frame_us) && r.u64(frame_max_us) &&
+            r.u64(layout_us) && r.u64(paint_us) && r.u64(js_us) &&
+            r.u64(html_parse_us) && r.u64(css_parse_us) &&
+            r.u64(html_bytes) && r.u64(css_bytes) &&
+            r.i32(dom_nodes) && r.i32(dom_elements) &&
+            r.u64(doc_loaded_us) && r.u64(parsed_us) && r.u64(styles_us) &&
+            r.u64(first_paint_us) && r.u64(dcl_us) && r.u64(load_us) && r.u64(ready_us)) {
+          std::lock_guard<std::mutex> lk(inst->mtx);
+          auto& t = inst->stats;
+          if (!t.have) {
+            t.have = true;
+            t.base_frames = frames;
+            t.base_frame_us = frame_us;
+            t.base_layout_us = layout_us;
+            t.base_paint_us = paint_us;
+            t.base_js_us = js_us;
+            t.base_html_parse_us = html_parse_us;
+            t.base_css_parse_us = css_parse_us;
+            t.base_html_bytes = html_bytes;
+            t.base_css_bytes = css_bytes;
+            t.worst_frame_us = 0;
+          }
+          if (frame_max_us > t.worst_frame_us) t.worst_frame_us = frame_max_us;
+          t.nav_gen = nav_gen;
+          t.frames = frames;
+          t.frame_us = frame_us;
+          t.layout_us = layout_us;
+          t.paint_us = paint_us;
+          t.js_us = js_us;
+          t.html_parse_us = html_parse_us;
+          t.css_parse_us = css_parse_us;
+          t.html_bytes = html_bytes;
+          t.css_bytes = css_bytes;
+          t.dom_nodes = dom_nodes;
+          t.dom_elements = dom_elements;
+          t.doc_loaded_us = doc_loaded_us;
+          t.parsed_us = parsed_us;
+          t.styles_us = styles_us;
+          t.first_paint_us = first_paint_us;
+          t.dcl_us = dcl_us;
+          t.load_us = load_us;
+          t.ready_us = ready_us;
+        }
+        break;
+      }
       case MSG_RESULT: {
         uint32_t seq = 0;
         int32_t v = 0;
@@ -397,6 +622,8 @@ static bool spawn_tab(square_instance* inst) {
     else inst->reader.join();
   }
 #ifdef _WIN32
+  if (inst->proc) { CloseHandle(inst->proc); inst->proc = nullptr; }
+  if (inst->job) { CloseHandle(inst->job); inst->job = nullptr; }
   if (inst->wfd) { CloseHandle(inst->wfd); inst->wfd = nullptr; }
   if (inst->rfd) { CloseHandle(inst->rfd); inst->rfd = nullptr; }
 #else
@@ -500,6 +727,7 @@ static bool spawn_tab(square_instance* inst) {
     snprintf(buf, sizeof(buf), "spawned tab process: %s", exe.c_str());
     host_log(inst, buf);
   }
+  reset_tab_telemetry(inst);
   inst->reader = std::thread(reader_loop, inst);
   /* replay host-side state onto the fresh process */
   {
@@ -794,6 +1022,35 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
   return (inst->page_w > 0 && inst->page_h > 0) ? 1 : 0;
 }
 
+void square_get_debug_stats(square_instance* p, square_debug_stats* out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  square_instance* inst = as_inst(p);
+  if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  const auto& t = inst->stats;
+  out->nav_gen = t.nav_gen;
+  out->frames_painted = t.frames;
+  out->frame_time_us = t.frame_us;
+  out->frame_time_max_us = t.worst_frame_us;
+  out->layout_time_us = t.layout_us;
+  out->paint_time_us = t.paint_us;
+  out->js_time_us = t.js_us;
+  out->html_parse_us = t.html_parse_us;
+  out->css_parse_us = t.css_parse_us;
+  out->html_bytes_parsed = t.html_bytes;
+  out->css_bytes_parsed = t.css_bytes;
+  out->dom_nodes = t.dom_nodes;
+  out->dom_elements = t.dom_elements;
+  out->doc_loaded_us = t.doc_loaded_us;
+  out->parsed_us = t.parsed_us;
+  out->styles_us = t.styles_us;
+  out->first_paint_us = t.first_paint_us;
+  out->dcl_us = t.dcl_us;
+  out->load_us = t.load_us;
+  out->ready_us = t.ready_us;
+}
+
 int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride_bytes, int dst_h_px) {
   square_instance* inst = as_inst(p);
   if (!inst || !dst || dst_stride_bytes <= 0 || dst_h_px <= 0) return 0;
@@ -932,4 +1189,221 @@ int square_send_click(square_instance* p, float x, float y, int button) {
   std::string rest;
   put_f32(rest, x); put_f32(rest, y); put_i32(rest, button);
   return call_sync(inst, CMD_CLICK, rest, 10000);
+}
+
+static std::string fmt_bytes(uint64_t b) {
+  char buf[40];
+  if (b >= 1024ULL * 1024 * 1024)
+    snprintf(buf, sizeof(buf), "%.2fGB", (double)b / (1024.0 * 1024.0 * 1024.0));
+  else if (b >= 1024ULL * 1024)
+    snprintf(buf, sizeof(buf), "%.2fMB", (double)b / (1024.0 * 1024.0));
+  else if (b >= 1024ULL)
+    snprintf(buf, sizeof(buf), "%.1fKB", (double)b / 1024.0);
+  else
+    snprintf(buf, sizeof(buf), "%lluB", (unsigned long long)b);
+  return std::string(buf);
+}
+
+static std::string fmt_ms(uint64_t us) {
+  if (!us) return std::string("-");
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%.2f", (double)us / 1000.0);
+  return std::string(buf);
+}
+
+static std::string sanitize_one_line(const std::string& s, size_t max_len) {
+  std::string out;
+  out.reserve(max_len + 1);
+  for (char ch : s) {
+    unsigned char c = (unsigned char)ch;
+    if (c < 0x20 || c == 0x7f) c = ' ';
+    out.push_back((char)c);
+    if (out.size() >= max_len) break;
+  }
+  return out;
+}
+
+struct ProcRates {
+  ProcSample s;
+  double cpu_pct = 0;
+  uint64_t cpu_delta_ns = 0;
+  uint64_t read_delta = 0;
+  uint64_t write_delta = 0;
+};
+
+void square_telemetry_tick() {
+  if (!sq_debug_enabled()) return;
+  static bool inited = false;
+  static uint64_t last_report_us = 0, next_report_us = 0;
+  static bool host_prev_valid = false;
+  static uint64_t host_prev_cpu = 0, host_prev_rd = 0, host_prev_wr = 0, host_prev_us = 0;
+  uint64_t now = host_now_us();
+  if (!inited) {
+    inited = true;
+    last_report_us = now;
+    next_report_us = now + 10000000ULL;
+    ProcSample hs = sample_process(true, nullptr);
+    if (hs.ok) {
+      host_prev_valid = true;
+      host_prev_cpu = hs.cpu_ns;
+      host_prev_rd = hs.disk_read;
+      host_prev_wr = hs.disk_write;
+      host_prev_us = now;
+    }
+    return;
+  }
+  if (now < next_report_us) return;
+  uint64_t wall_us = now > last_report_us ? now - last_report_us : 1;
+  last_report_us = now;
+  next_report_us = now + 10000000ULL;
+  double wall_s = (double)wall_us / 1000000.0;
+
+  std::vector<square_instance*> tabs;
+  {
+    std::lock_guard<std::mutex> lk(g_reg_mtx);
+    tabs = g_insts;
+  }
+
+  uint64_t browser_rss = 0, browser_priv = 0, browser_shared = 0;
+  int live_tabs = 0;
+
+  {
+    ProcRates hp;
+    hp.s = sample_process(true, nullptr);
+    if (hp.s.ok) {
+      if (host_prev_valid && now > host_prev_us) {
+        uint64_t dt = now - host_prev_us;
+        hp.cpu_delta_ns = hp.s.cpu_ns >= host_prev_cpu ? hp.s.cpu_ns - host_prev_cpu : 0;
+        hp.cpu_pct = (double)hp.cpu_delta_ns / ((double)dt * 1000.0) * 100.0;
+        hp.read_delta = hp.s.disk_read >= host_prev_rd ? hp.s.disk_read - host_prev_rd : 0;
+        hp.write_delta = hp.s.disk_write >= host_prev_wr ? hp.s.disk_write - host_prev_wr : 0;
+      }
+      host_prev_valid = true;
+      host_prev_cpu = hp.s.cpu_ns;
+      host_prev_rd = hp.s.disk_read;
+      host_prev_wr = hp.s.disk_write;
+      host_prev_us = now;
+      browser_rss += hp.s.rss;
+      browser_priv += hp.s.priv;
+      browser_shared += hp.s.shared;
+      char line[512];
+      snprintf(line, sizeof(line),
+               "[telemetry] proc host pid=%llu rss=%s priv=%s shared=%s cpu=%.2fs (%.1f%%) disk=r:%s w:%s",
+               (unsigned long long)hp.s.pid,
+               fmt_bytes(hp.s.rss).c_str(), fmt_bytes(hp.s.priv).c_str(),
+               fmt_bytes(hp.s.shared).c_str(),
+               (double)hp.cpu_delta_ns / 1e9, hp.cpu_pct,
+               fmt_bytes(hp.read_delta).c_str(), fmt_bytes(hp.write_delta).c_str());
+      fprintf(stderr, "%s\n", line);
+    } else {
+      fprintf(stderr, "[telemetry] proc host sample unavailable\n");
+    }
+  }
+
+  for (size_t i = 0; i < tabs.size(); i++) {
+    square_instance* inst = tabs[i];
+    if (!inst || inst->dead.load()) continue;
+    live_tabs++;
+    ProcSample ps = sample_process(false, inst);
+    ProcRates pr;
+    pr.s = ps;
+    square_instance::Telemetry st;
+    int state = SQ_STATE_IDLE;
+    std::string url;
+    bool have = false;
+    {
+      std::lock_guard<std::mutex> lk(inst->mtx);
+      if (ps.ok) {
+        if (inst->proc_sample_valid && now > inst->proc_prev_us) {
+          uint64_t dt = now - inst->proc_prev_us;
+          pr.cpu_delta_ns = ps.cpu_ns >= inst->proc_prev_cpu_ns ? ps.cpu_ns - inst->proc_prev_cpu_ns : 0;
+          pr.cpu_pct = (double)pr.cpu_delta_ns / ((double)dt * 1000.0) * 100.0;
+          pr.read_delta = ps.disk_read >= inst->proc_prev_rd ? ps.disk_read - inst->proc_prev_rd : 0;
+          pr.write_delta = ps.disk_write >= inst->proc_prev_wr ? ps.disk_write - inst->proc_prev_wr : 0;
+        }
+        inst->proc_sample_valid = true;
+        inst->proc_prev_cpu_ns = ps.cpu_ns;
+        inst->proc_prev_rd = ps.disk_read;
+        inst->proc_prev_wr = ps.disk_write;
+        inst->proc_prev_us = now;
+      }
+      have = inst->stats.have;
+      st = inst->stats;
+      state = inst->state;
+      url = inst->url;
+      if (have) {
+        inst->stats.worst_frame_us = 0;
+        inst->stats.base_frames = st.frames;
+        inst->stats.base_frame_us = st.frame_us;
+        inst->stats.base_layout_us = st.layout_us;
+        inst->stats.base_paint_us = st.paint_us;
+        inst->stats.base_js_us = st.js_us;
+        inst->stats.base_html_parse_us = st.html_parse_us;
+        inst->stats.base_css_parse_us = st.css_parse_us;
+        inst->stats.base_html_bytes = st.html_bytes;
+        inst->stats.base_css_bytes = st.css_bytes;
+      }
+    }
+    if (ps.ok) {
+      browser_rss += ps.rss;
+      browser_priv += ps.priv;
+      browser_shared += ps.shared;
+      char line[512];
+      snprintf(line, sizeof(line),
+               "[telemetry] proc tab%zu pid=%llu rss=%s priv=%s shared=%s cpu=%.2fs (%.1f%%) disk=r:%s w:%s",
+               i + 1, (unsigned long long)ps.pid,
+               fmt_bytes(ps.rss).c_str(), fmt_bytes(ps.priv).c_str(),
+               fmt_bytes(ps.shared).c_str(),
+               (double)pr.cpu_delta_ns / 1e9, pr.cpu_pct,
+               fmt_bytes(pr.read_delta).c_str(), fmt_bytes(pr.write_delta).c_str());
+      fprintf(stderr, "%s\n", line);
+    }
+    if (!have) {
+      char line[256];
+      snprintf(line, sizeof(line), "[telemetry] tab%zu state=%d (no engine stats yet)", i + 1, state);
+      fprintf(stderr, "%s\n", line);
+      continue;
+    }
+    uint64_t dframes = st.frames >= st.base_frames ? st.frames - st.base_frames : st.frames;
+    uint64_t dframe_us = st.frame_us >= st.base_frame_us ? st.frame_us - st.base_frame_us : st.frame_us;
+    double fps = wall_s > 0 ? (double)dframes / wall_s : 0.0;
+    double frame_avg_ms = dframes > 0 ? (double)dframe_us / (double)dframes / 1000.0 : 0.0;
+    double frame_worst_ms = (double)st.worst_frame_us / 1000.0;
+    auto delta_us = [](uint64_t cur, uint64_t base) -> uint64_t { return cur >= base ? cur - base : cur; };
+    auto delta_ms = [&](uint64_t cur, uint64_t base) { return (double)delta_us(cur, base) / 1000.0; };
+    double layout_ms = delta_ms(st.layout_us, st.base_layout_us);
+    double paint_ms = delta_ms(st.paint_us, st.base_paint_us);
+    double js_ms = delta_ms(st.js_us, st.base_js_us);
+    double html_ms = delta_ms(st.html_parse_us, st.base_html_parse_us);
+    double css_ms = delta_ms(st.css_parse_us, st.base_css_parse_us);
+    uint64_t dhtml_bytes = delta_us(st.html_bytes, st.base_html_bytes);
+    uint64_t dcss_bytes = delta_us(st.css_bytes, st.base_css_bytes);
+    char line[1536];
+    snprintf(line, sizeof(line),
+             "[telemetry] tab%zu state=%d fps=%.1f frames=%llu frame_avg=%.2fms frame_worst=%.2fms "
+             "layout=%.2fms paint=%.2fms js=%.2fms html=%.2fms css=%.2fms html_bytes=%s css_bytes=%s "
+             "dom_nodes=%d dom_elements=%d nav=%llu milestones_ms: doc=%s parsed=%s styles=%s "
+             "first_paint=%s dcl=%s load=%s ready=%s url=%s",
+             i + 1, state, fps, (unsigned long long)dframes, frame_avg_ms, frame_worst_ms,
+             layout_ms, paint_ms, js_ms, html_ms, css_ms,
+             fmt_bytes(dhtml_bytes).c_str(), fmt_bytes(dcss_bytes).c_str(),
+             st.dom_nodes, st.dom_elements, (unsigned long long)st.nav_gen,
+             fmt_ms(st.doc_loaded_us).c_str(), fmt_ms(st.parsed_us).c_str(),
+             fmt_ms(st.styles_us).c_str(), fmt_ms(st.first_paint_us).c_str(),
+             fmt_ms(st.dcl_us).c_str(), fmt_ms(st.load_us).c_str(), fmt_ms(st.ready_us).c_str(),
+             sanitize_one_line(url, 120).c_str());
+    fprintf(stderr, "%s\n", line);
+  }
+
+  {
+    char line[512];
+    snprintf(line, sizeof(line),
+             "[telemetry] window=%.1fs tabs=%zu live=%d browser_memory rss=%s priv=%s shared=%s",
+             wall_s, tabs.size(), live_tabs,
+             fmt_bytes(browser_rss).c_str(), fmt_bytes(browser_priv).c_str(),
+             fmt_bytes(browser_shared).c_str());
+    fprintf(stderr, "%s\n", line);
+  }
+  fprintf(stderr, "[telemetry] gpu: N/A (software CPU renderer)\n");
+  fflush(stderr);
 }

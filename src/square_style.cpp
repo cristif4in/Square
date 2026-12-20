@@ -1655,6 +1655,7 @@ static void compute_style_for(Node* el, const ComputedStyle* parent, const Custo
 static void style_subtree_parallel(Document* doc, int vw, int vh);
 
 void style_tree(Document* doc, int vw, int vh) {
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   ua_sheet(); /* ensure built */
   /* general performance: (re)build the CSS rule index against the document's
    * stylesheet. The index is consulted by collect_rules_for() to skip rules
@@ -1711,6 +1712,7 @@ void style_tree(Document* doc, int vw, int vh) {
 
 void style_subtree(Document* doc, Node* root, int vw, int vh) {
   if (!doc || !root || root->type != N_ELEMENT) return;
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   ComputedStyle* parent_cs = root->parent && root->parent->cs ? root->parent->cs : nullptr;
   if (!parent_cs) {
     style_tree(doc, vw, vh);
@@ -2230,6 +2232,7 @@ static void compute_style_for(Node* el, const ComputedStyle* parent, const Custo
 /* restyle a single element (no recursion): used by the incremental hover path */
 void style_node_single(Document* doc, Node* n, int vw, int vh) {
   if (!doc || !n || n->type != N_ELEMENT) return;
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   ComputedStyle* parent_cs = n->parent && n->parent->cs ? n->parent->cs : nullptr;
   if (!parent_cs) return;
   compute_style_for(n, parent_cs, &doc->root_vars, doc->sheet, doc->root_font_size, vw, vh, false);
@@ -2245,6 +2248,7 @@ bool parse_css_color(const std::string& raw, Color* out) {
 
 /* animation-only pass: walk the tree and re-apply keyframe values */
 void style_reanimate(Document* doc, int vw, int vh) {
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   if (!doc || !doc->root || (doc->sheet.keyframes.empty() && !g_any_transitions)) return;
   g_trans_running = false; /* set again below while any transition is in flight */
   g_anim_running = false;

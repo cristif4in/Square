@@ -44,6 +44,7 @@ enum Msg : uint32_t {
   MSG_SETTING = 4, /* str key, str value */
   MSG_RESULT = 5,  /* u32 seq, i32 value */
   MSG_LOG = 6,     /* i32 level, str message (engine log forwarding) */
+  MSG_STATS = 7,   /* debug telemetry snapshot from the tab poller (tab_main.cpp) */
 };
 
 inline void put_u32(std::string& out, uint32_t v) {
@@ -52,6 +53,17 @@ inline void put_u32(std::string& out, uint32_t v) {
   out.append(b, 4);
 }
 inline void put_i32(std::string& out, int32_t v) { put_u32(out, (uint32_t)v); }
+inline void put_u64(std::string& out, uint64_t v) {
+  char b[8];
+  for (int i = 0; i < 8; i++) b[i] = (char)((v >> (i * 8)) & 0xff);
+  out.append(b, 8);
+}
+inline void put_i64(std::string& out, int64_t v) { put_u64(out, (uint64_t)v); }
+inline void put_f64(std::string& out, double v) {
+  uint64_t u;
+  memcpy(&u, &v, 8);
+  put_u64(out, u);
+}
 inline void put_f32(std::string& out, float v) {
   uint32_t u;
   memcpy(&u, &v, 4);
@@ -83,7 +95,16 @@ struct PayloadReader {
     return true;
   }
   bool i32(int32_t& v) { uint32_t u; if (!u32(u)) return false; memcpy(&v, &u, 4); return true; }
+  bool u64(uint64_t& v) {
+    if (off + 8 > n) return false;
+    v = 0;
+    for (int i = 0; i < 8; i++) v |= (uint64_t)p[off + i] << (i * 8);
+    off += 8;
+    return true;
+  }
+  bool i64(int64_t& v) { uint64_t u; if (!u64(u)) return false; memcpy(&v, &u, 8); return true; }
   bool f32(float& v) { uint32_t u; if (!u32(u)) return false; memcpy(&v, &u, 4); return true; }
+  bool f64(double& v) { uint64_t u; if (!u64(u)) return false; memcpy(&v, &u, 8); return true; }
   bool str(std::string& out) {
     uint32_t len;
     if (!u32(len) || off + len > n) return false;
@@ -114,5 +135,8 @@ inline bool sq_debug_enabled() {
 }
 
 } /* namespace tabipc */
+
+/* Host-side 10-second debug telemetry report (app/remote_instance.cpp). */
+void square_telemetry_tick();
 
 #endif /* SQUARE_TAB_IPC_H */

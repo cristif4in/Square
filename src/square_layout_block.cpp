@@ -521,6 +521,7 @@ static float layout_block_columns(Box* b, Node* el, LayoutCtx& lc) {
 
 float layout_element(Box* b, Node* el, LayoutCtx& lc) {
   if (!b || !el || !b->cs) return 0;
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   if (lc.depth >= 512) {
     /* hostile / pathological nesting: stop descending instead of overflowing
      * the stack; drop any stale child boxes so the tree stays consistent */
@@ -983,6 +984,7 @@ static bool layout_has_container_queries(const Document* doc) {
 
 Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images,
                      bool resolve_containers) {
+  PerfScope ps(g_perf.layout_us, perf_layout_depth());
   if (!doc) return nullptr;
   Box* root = layout_document_once(doc, vw, vh, images);
   /* @container size queries need the container sizes, which only exist after

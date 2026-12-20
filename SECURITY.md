@@ -4,7 +4,7 @@
 
 |Version|Supported|
 |-|-|
-|1.a.0155|:white\_check\_mark:|
+|1.a.0232|:white\_check\_mark:|
 |Versions older than the versions marked as supported|:x:|
 
 ## Reporting a Vulnerability
@@ -12,7 +12,6 @@
 * Report to us a Vulnerability you stumbled upon on "Square", you can do it by creating a issue, explaining what the problem is, steps to recreate, maybe a Screenshot and then i'll try to fix it as fast as i can.
 Any issue or PR is welcome !.
 
-## Why public PR for Vulnerabilities or Security issues?
 
-* it's simply because even i, believe the browser isn't ready at all to use as Daily Driver at all, so exposing the browser's vulnerabilities in public would be a really low risk one because let's be serious, this browser or let's say Browser Engine (fits more) isn't used by more than \~1-3 person, which would be probably people who does PR requests or tests the browser or the creator himself. That's why.
+IMPORTANT: Report it to us via Private vulnerability reporting ( https://github.com/cristif4in/Square/security/advisories/new - You can leave some stuff blank if you do not know what to type in there, we will accept either way. )  on the GitHub Repo. or contacting the developer via discord with his username: rwusmm.
 

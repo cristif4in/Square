@@ -561,6 +561,8 @@ static void doc_find_title(Node* head, std::string* out) {
 }
 
 Document* html_parse_document(const std::string& bytes) {
+  PerfScope ps(g_perf.html_parse_us, perf_html_depth());
+  perf_add_bytes(g_perf.html_bytes, bytes.size());
   /* charset: assume utf8 (meta charset checked lightly) */
   HtmlParser p(bytes);
   p.parse();
@@ -623,6 +625,8 @@ Document* html_parse_document(const std::string& bytes) {
 }
 
 std::vector<Node*> html_parse_fragment(const std::string& html) {
+  PerfScope ps(g_perf.html_parse_us, perf_html_depth());
+  perf_add_bytes(g_perf.html_bytes, html.size());
   HtmlParser p(html);
   /* parse into a temp doc then steal children */
   p.parse();

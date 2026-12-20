@@ -854,4 +854,98 @@ void sqrl_forget_nodes(Node* removed);
 bool selector_matches(const Node* el, const Selector& sel);
 bool css_parse_selector_public(const char* text, Selector* out);
 
+/* debug telemetry counters (active only when SQUARE_DEBUG is enabled) */
+struct PerfCounters {
+  std::atomic<uint64_t> frames{0};
+  std::atomic<uint64_t> frame_us{0};
+  std::atomic<uint64_t> frame_max_us{0};
+  std::atomic<uint64_t> layout_us{0};
+  std::atomic<uint64_t> paint_us{0};
+  std::atomic<uint64_t> js_us{0};
+  std::atomic<uint64_t> html_parse_us{0};
+  std::atomic<uint64_t> css_parse_us{0};
+  std::atomic<uint64_t> html_bytes{0};
+  std::atomic<uint64_t> css_bytes{0};
+  std::atomic<uint64_t> dom_nodes{0};
+  std::atomic<uint64_t> dom_elements{0};
+  std::atomic<uint64_t> nav_gen{0};
+  std::atomic<uint64_t> nav_start_us{0};
+  std::atomic<uint64_t> doc_loaded_us{0};
+  std::atomic<uint64_t> parsed_us{0};
+  std::atomic<uint64_t> styles_us{0};
+  std::atomic<uint64_t> first_paint_us{0};
+  std::atomic<uint64_t> dcl_us{0};
+  std::atomic<uint64_t> load_us{0};
+  std::atomic<uint64_t> ready_us{0};
+};
+extern PerfCounters g_perf;
+bool perf_debug_enabled();
+uint64_t perf_now_us();
+void perf_note_nav_start();
+void perf_milestone(std::atomic<uint64_t>& dst);
+
+inline int& perf_layout_depth() { static thread_local int d = 0; return d; }
+inline int& perf_paint_depth() { static thread_local int d = 0; return d; }
+inline int& perf_js_depth() { static thread_local int d = 0; return d; }
+inline int& perf_css_depth() { static thread_local int d = 0; return d; }
+inline int& perf_html_depth() { static thread_local int d = 0; return d; }
+
+struct PerfScope {
+  std::atomic<uint64_t>* sum;
+  std::atomic<uint64_t>* max;
+  int* depth;
+  uint64_t t0 = 0;
+  bool track = false;
+  bool outer = false;
+  PerfScope(std::atomic<uint64_t>& s, int& d, std::atomic<uint64_t>* m = nullptr)
+      : sum(&s), max(m), depth(&d) {
+    if (perf_debug_enabled()) {
+      track = true;
+      outer = ((*depth)++ == 0);
+      if (outer) t0 = perf_now_us();
+    }
+  }
+  ~PerfScope() {
+    if (!track) return;
+    --(*depth);
+    if (!outer) return;
+    uint64_t dt = perf_now_us() - t0;
+    sum->fetch_add(dt, std::memory_order_relaxed);
+    if (max) {
+      uint64_t cur = max->load(std::memory_order_relaxed);
+      while (dt > cur && !max->compare_exchange_weak(cur, dt, std::memory_order_relaxed)) {}
+    }
+  }
+  PerfScope(const PerfScope&) = delete;
+  PerfScope& operator=(const PerfScope&) = delete;
+};
+
+inline void perf_add_bytes(std::atomic<uint64_t>& dst, size_t n) {
+  if (perf_debug_enabled()) dst.fetch_add((uint64_t)n, std::memory_order_relaxed);
+}
+
+inline void perf_note_frame_us(uint64_t us) {
+  if (g_perf.first_paint_us.load(std::memory_order_relaxed) == 0)
+    perf_milestone(g_perf.first_paint_us);
+  g_perf.frames.fetch_add(1, std::memory_order_relaxed);
+  g_perf.frame_us.fetch_add(us, std::memory_order_relaxed);
+  uint64_t cur = g_perf.frame_max_us.load(std::memory_order_relaxed);
+  while (us > cur && !g_perf.frame_max_us.compare_exchange_weak(cur, us, std::memory_order_relaxed)) {}
+}
+
+struct PerfFrameTimer {
+  uint64_t t0 = 0;
+  bool armed = false;
+  PerfFrameTimer() {
+    if (perf_debug_enabled()) { t0 = perf_now_us(); armed = true; }
+  }
+  void commit() {
+    if (!armed) return;
+    armed = false;
+    perf_note_frame_us(perf_now_us() - t0);
+  }
+  PerfFrameTimer(const PerfFrameTimer&) = delete;
+  PerfFrameTimer& operator=(const PerfFrameTimer&) = delete;
+};
+
 } /* namespace sqrl */

@@ -21,6 +21,7 @@
 #include <thread>
 
 #include "cui_browser_ui.h"
+#include "tab_ipc.h"
 
 int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
                  const std::string& out, int full_page);
@@ -590,6 +591,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
     /* Render: CUI toolbar first (clears buffer, draws toolbar), then engine below */
     cui_ui_render(ui.cui);
     render_engine_frame(ui);
+    square_telemetry_tick();
     XFlush(dpy);
 
     ui.last_repaint = (double)clock() / CLOCKS_PER_SEC;

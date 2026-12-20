@@ -214,6 +214,7 @@ bool url_is_private_host(const std::string& host_in) {
 
 void set_state_public(Instance* inst, int st, float progress, const char* info) {
   inst->state = st;
+  if (st == SQ_STATE_READY) perf_milestone(g_perf.ready_us);
   if (inst->state_fn) inst->state_fn(inst->state_ud, st, progress, info ? info : "");
 }
 
@@ -441,7 +442,10 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
   g_vt_state.active = true;
   /* invoke the user callback synchronously (its DOM mutations will trigger
    * mark_dirty internally via the DOM bindings). */
-  JSValue ret = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
+  JSValue ret;
+  { PerfScope jsp(g_perf.js_us, perf_js_depth());
+    ret = JS_Call(ctx, argv[0], JS_UNDEFINED, 0, nullptr);
+  }
   if (JS_IsException(ret)) {
     /* swallow: the transition still plays out from the old snapshot */
     JS_FreeValue(ctx, ret);
@@ -458,7 +462,10 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
   /* ready/finished resolve immediately in this simplified implementation,
    * the actual crossfade animation is driven by the paint loop reading
    * g_vt_state, not by these promises. */
-  JSValue ready_promise = JS_Eval(ctx, "Promise.resolve()", 17, "<ready>", JS_EVAL_TYPE_GLOBAL);
+  JSValue ready_promise;
+  { PerfScope jsp(g_perf.js_us, perf_js_depth());
+    ready_promise = JS_Eval(ctx, "Promise.resolve()", 17, "<ready>", JS_EVAL_TYPE_GLOBAL);
+  }
   JS_SetPropertyStr(ctx, vtObj, "finished", JS_DupValue(ctx, ready_promise));
   JS_SetPropertyStr(ctx, vtObj, "updateCallbackDone", JS_DupValue(ctx, ready_promise));
   JS_SetPropertyStr(ctx, vtObj, "ready", ready_promise);
@@ -533,7 +540,10 @@ JSValue js_navigate_to(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
     }
     /* a stack trace per navigation is expensive: only when debugging */
     if (getenv("SQRL_DBG_NAV")) {
-      JSValue st = JS_Eval(ctx, "new Error().stack", 17, "<navstack>", JS_EVAL_TYPE_GLOBAL);
+      JSValue st;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        st = JS_Eval(ctx, "new Error().stack", 17, "<navstack>", JS_EVAL_TYPE_GLOBAL);
+      }
       const char* stk = JS_IsException(st) ? "(?)" : JS_ToCString(ctx, st);
       engine_log(1, "[js] navigation to: %s\nstack: %s", target.c_str(), stk ? stk : "?");
       if (!JS_IsException(st)) JS_FreeCString(ctx, stk);
@@ -884,6 +894,65 @@ int square_get_thread_count(square_instance* p) {
   return inst ? inst->pool.thread_count() : 0;
 }
 
+void square_get_debug_stats(square_instance* p, square_debug_stats* out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  if (!perf_debug_enabled()) return;
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  out->nav_gen = g_perf.nav_gen.load(std::memory_order_relaxed);
+  out->frames_painted = g_perf.frames.load(std::memory_order_relaxed);
+  out->frame_time_us = g_perf.frame_us.load(std::memory_order_relaxed);
+  out->frame_time_max_us = g_perf.frame_max_us.exchange(0, std::memory_order_relaxed);
+  out->layout_time_us = g_perf.layout_us.load(std::memory_order_relaxed);
+  out->paint_time_us = g_perf.paint_us.load(std::memory_order_relaxed);
+  out->js_time_us = g_perf.js_us.load(std::memory_order_relaxed);
+  out->html_parse_us = g_perf.html_parse_us.load(std::memory_order_relaxed);
+  out->css_parse_us = g_perf.css_parse_us.load(std::memory_order_relaxed);
+  out->html_bytes_parsed = g_perf.html_bytes.load(std::memory_order_relaxed);
+  out->css_bytes_parsed = g_perf.css_bytes.load(std::memory_order_relaxed);
+  uint64_t nav_start = g_perf.nav_start_us.load(std::memory_order_relaxed);
+  auto rel = [nav_start](const std::atomic<uint64_t>& v) -> uint64_t {
+    uint64_t t = v.load(std::memory_order_relaxed);
+    if (!t || !nav_start) return 0;
+    return t <= nav_start ? 1 : t - nav_start;
+  };
+  out->doc_loaded_us = rel(g_perf.doc_loaded_us);
+  out->parsed_us = rel(g_perf.parsed_us);
+  out->styles_us = rel(g_perf.styles_us);
+  out->first_paint_us = rel(g_perf.first_paint_us);
+  out->dcl_us = rel(g_perf.dcl_us);
+  out->load_us = rel(g_perf.load_us);
+  out->ready_us = rel(g_perf.ready_us);
+  int32_t nodes = 0, elements = 0;
+  {
+    std::unique_lock<std::recursive_mutex> dlk(inst->doc_mtx, std::try_to_lock);
+    if (dlk.owns_lock()) {
+      Document* doc = nullptr;
+      { std::lock_guard<std::mutex> lk(inst->mtx); doc = inst->doc; }
+      if (doc && doc->root) {
+        std::vector<Node*> stack;
+        stack.push_back(doc->root);
+        while (!stack.empty()) {
+          Node* n = stack.back();
+          stack.pop_back();
+          if (!n) continue;
+          nodes++;
+          if (n->type == N_ELEMENT) elements++;
+          for (Node* c : n->children) stack.push_back(c);
+        }
+      }
+      g_perf.dom_nodes.store((uint64_t)nodes, std::memory_order_relaxed);
+      g_perf.dom_elements.store((uint64_t)elements, std::memory_order_relaxed);
+    } else {
+      nodes = (int32_t)g_perf.dom_nodes.load(std::memory_order_relaxed);
+      elements = (int32_t)g_perf.dom_elements.load(std::memory_order_relaxed);
+    }
+  }
+  out->dom_nodes = nodes;
+  out->dom_elements = elements;
+}
+
 /* page thread runs with a large stack: JS<->binding recursion can go deep */
 struct StackThreadWrapper {
   std::function<void()> fn;
@@ -959,17 +1028,20 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
    * native browser:settings branch does); drop any stale grant */
   inst->settings_trusted = false;
   if (as_html) {
+    perf_note_nav_start();
     /* build a fake document from html string */
     { std::lock_guard<std::mutex> lk(inst->mtx);
       inst->final_url = url.empty() ? "file:///local.html" : url; }
     std::string html_snapshot;
     { std::lock_guard<std::mutex> lk(inst->mtx); html_snapshot = inst->pending_html; }
+    perf_milestone(g_perf.doc_loaded_us);
     inst->doc = html_parse_document(html_snapshot);
     if (!inst->doc) {
       engine_log(3, "parse failed: document could not be created");
       set_state_public(inst, SQ_STATE_ERROR, 0, "document parse failed");
       return;
     }
+    perf_milestone(g_perf.parsed_us);
     inst->doc->base_url = inst->final_url;
     {
       std::lock_guard<std::mutex> lk(inst->images.mtx);
@@ -988,6 +1060,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       for (Node* c : n->children) scan(c);
     };
     if (inst->doc->root) scan(inst->doc->root);
+    perf_milestone(g_perf.styles_us);
     { std::lock_guard<std::recursive_mutex> lk(inst->doc_mtx); refresh_page(inst); }
     /* images async */
     std::unordered_set<std::string> img_urls;
@@ -1490,7 +1563,10 @@ void fire_queued_clicks(Instance* inst) {
                         JS_NewCFunction(ctx, js_ev_stop_immediate_propagation, "stopImmediatePropagation", 0));
       JSValue target = wrap_node(ctx, n);
       JSValue args[2] = {target, ev}; /* JS_Call borrows its arguments */
-      JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+      }
       JS_FreeValue(ctx, target);
       if (JS_IsException(r)) report_js_exception(inst);
       else JS_FreeValue(ctx, r);
@@ -1583,7 +1659,10 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
           }
           if (jc) {
             const char* sync_code = "globalThis.__sq_native_focus_changed && globalThis.__sq_native_focus_changed();";
-            JSValue sv = JS_Eval(jc, sync_code, strlen(sync_code), "<focus>", JS_EVAL_TYPE_GLOBAL);
+            JSValue sv;
+            { PerfScope jsp(g_perf.js_us, perf_js_depth());
+              sv = JS_Eval(jc, sync_code, strlen(sync_code), "<focus>", JS_EVAL_TYPE_GLOBAL);
+            }
             if (JS_IsException(sv)) { JSValue e2 = JS_GetException(jc); JS_FreeValue(jc, e2); }
             JS_FreeValue(jc, sv);
           }
@@ -1732,6 +1811,7 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
  * the exposed strip instead of rasterizing the whole page on every scroll. */
 static void apply_scroll(Instance* inst, int y) {
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
+  PerfFrameTimer ft;
   int vh = inst->vh;
   int scroll_max = inst->page_h - vh;
   if (scroll_max < 0) scroll_max = 0;
@@ -1804,6 +1884,7 @@ static void apply_scroll(Instance* inst, int y) {
     paint_document(inst->doc, inst->root_box, &s, &inst->images, (float)inst->scroll_y);
   }
   inst->frame_version.fetch_add(1, std::memory_order_release);
+  ft.commit();
 }
 
 /* returns 1 when viewport x is inside the page scrollbar */
@@ -1861,7 +1942,10 @@ SQRL_API int square_send_key(square_instance* p, int vk, int down, int mods) {
   int prevented = 0;
   if (JS_IsFunction(ctx, fn)) {
     JSValue args[3] = {JS_NewInt32(ctx, vk), JS_NewInt32(ctx, down), JS_NewInt32(ctx, mods)};
-    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 3, args);
+    JSValue r;
+    { PerfScope jsp(g_perf.js_us, perf_js_depth());
+      r = JS_Call(ctx, fn, JS_UNDEFINED, 3, args);
+    }
     for (auto& a : args) JS_FreeValue(ctx, a);
     if (JS_IsException(r)) report_js_exception(inst);
     else { prevented = JS_ToBool(ctx, r) > 0; JS_FreeValue(ctx, r); }
@@ -1887,7 +1971,10 @@ SQRL_API int square_focus_next(square_instance* p, int reverse) {
   int moved = 0;
   if (JS_IsFunction(ctx, fn)) {
     JSValue arg = JS_NewBool(ctx, reverse);
-    JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+    JSValue r;
+    { PerfScope jsp(g_perf.js_us, perf_js_depth());
+      r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+    }
     JS_FreeValue(ctx, arg);
     if (JS_IsException(r)) report_js_exception(inst);
     else { moved = JS_ToBool(ctx, r) > 0; JS_FreeValue(ctx, r); }
