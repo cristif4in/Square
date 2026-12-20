@@ -781,7 +781,9 @@ void refresh_page(Instance* inst) {
     std::lock_guard<std::mutex> dlk(inst->dirty_mtx);
     dirty.swap(inst->dirty_nodes);
   }
-  if (!dirty.empty() && !getenv("SQRL_NO_INCR") && !inst->doc->sheet.has_animations) {
+  bool force_full = inst->force_full_style.exchange(false);
+  if (!dirty.empty() && !force_full && !getenv("SQRL_NO_INCR") &&
+      !inst->doc->sheet.has_animations) {
     if (relayout_dirty(inst, dirty, vw, vh)) {
       inst->dirty = false;
       /* a layout change under a still pointer can put a new element there */
