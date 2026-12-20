@@ -317,6 +317,8 @@ bool data_url_parse(const std::string& url, std::string* mime, std::vector<uint8
   if (comma == std::string::npos) return false;
   std::string head = url.substr(5, comma - 5);
   std::string payload = url.substr(comma + 1);
+  /* reject absurdly large data URIs before base64/percent decoding */
+  if (payload.size() > 160u * 1024 * 1024) return false;
   bool is_b64 = false;
   std::string m = "text/plain";
   if (!head.empty()) {
@@ -327,6 +329,7 @@ bool data_url_parse(const std::string& url, std::string* mime, std::vector<uint8
     if (!parts.empty()) m = parts;
   }
   std::string decoded = is_b64 ? base64_decode(payload) : percent_decode(payload, false);
+  if (decoded.size() > 128u * 1024 * 1024) return false;
   if (mime) *mime = m;
   if (bytes) bytes->assign(decoded.begin(), decoded.end());
   return true;

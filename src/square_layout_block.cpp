@@ -520,6 +520,22 @@ static float layout_block_columns(Box* b, Node* el, LayoutCtx& lc) {
 }
 
 float layout_element(Box* b, Node* el, LayoutCtx& lc) {
+  if (!b || !el || !b->cs) return 0;
+  if (lc.depth >= 512) {
+    /* hostile / pathological nesting: stop descending instead of overflowing
+     * the stack; drop any stale child boxes so the tree stays consistent */
+    for (auto* k : b->kids) free_box_tree(k);
+    for (auto* o : b->out_of_flow) free_box_tree(o);
+    b->kids.clear();
+    b->out_of_flow.clear();
+    b->frags.clear();
+    return b->h;
+  }
+  struct DepthScope {
+    int& d;
+    explicit DepthScope(int& x) : d(x) { d++; }
+    ~DepthScope() { d--; }
+  } depth_scope(lc.depth);
   ComputedStyle* cs = b->cs;
   /* content-visibility: hidden, the element's box is laid out but its
    * contents are not (subtree is skipped entirely). The element itself
@@ -982,11 +998,18 @@ Box* layout_document(Document* doc, int vw, int vh, ImageCacheView* images,
 
 /* page height accessor */
 static void page_height_walk(Box* b, float* out) {
-  if (!b) return;
-  float bot = b->y + b->h;
-  if (bot > *out) *out = bot;
-  for (auto* k : b->kids) page_height_walk(k, out);
-  for (auto* o : b->out_of_flow) page_height_walk(o, out); /* abs/fixed content counts */
+  if (!b || !out) return;
+  std::vector<Box*> stack;
+  stack.push_back(b);
+  while (!stack.empty()) {
+    Box* n = stack.back();
+    stack.pop_back();
+    if (!n) continue;
+    float bot = n->y + n->h;
+    if (bot > *out) *out = bot;
+    for (auto* k : n->kids) stack.push_back(k);
+    for (auto* o : n->out_of_flow) stack.push_back(o); /* abs/fixed content counts */
+  }
 }
 
 float layout_page_height(Box* root) {

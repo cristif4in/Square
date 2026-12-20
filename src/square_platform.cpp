@@ -691,13 +691,15 @@ Surface* iframe_render(const std::string& url, int w, int h) {
   IframeData* d = iframe_cache_get(url);
   if (!d || d->html.empty() || w < 4 || h < 4) return nullptr;
   if (!d->doc) d->doc = html_parse_document(d->html);
-  if (!d->doc) return nullptr;
+  if (!d->doc || !d->doc->body) return nullptr;
   if (d->frame_w == w && d->frame_h == h && d->frame.pix && d->root) return &d->frame;
   if (d->root) free_box_tree(d->root);
+  d->root = nullptr;
   style_tree(d->doc, w, h);
   d->root = layout_document(d->doc, w, h, nullptr, true);
   d->frame.free_pix();
   d->frame.alloc(w, h);
+  if (!d->frame.pix) return nullptr;
   paint_document(d->doc, d->root, &d->frame, nullptr, 0.f);
   d->frame_w = w;
   d->frame_h = h;
@@ -705,6 +707,7 @@ Surface* iframe_render(const std::string& url, int w, int h) {
 }
 
 static void paint_current_frame(Instance* inst, int vw, int vh) {
+  if (!inst || !inst->doc) return;
   inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : vh;
   int scroll_max = inst->page_h - vh;
   if (scroll_max < 0) scroll_max = 0;
@@ -989,7 +992,13 @@ void page_main(Instance* inst, std::string url) {
 
   /* data:text/html shortcut */
   inst->doc = html_parse_document(html);
-  g_document_node = inst->doc ? inst->doc->root : nullptr;
+  if (!inst->doc) {
+    engine_log(3, "parse failed: document could not be created");
+    g_document_node = nullptr;
+    set_state(inst, SQ_STATE_ERROR, 0, "document parse failed");
+    return;
+  }
+  g_document_node = inst->doc->root;
   inst->doc->base_url = inst->final_url;
   inst->images.set_base_url(inst->final_url);
   /* lazy image loading: paint/layout requests missing urls on demand */
@@ -1054,7 +1063,7 @@ void page_main(Instance* inst, std::string url) {
     }
     for (Node* c : n->children) scan_styles(c);
   };
-  scan_styles(inst->doc->root);
+  if (inst->doc->root) scan_styles(inst->doc->root);
 
   inst->loading = 1;
   for (size_t ei = 0; ei < css_entries.size(); ei++) {
@@ -1062,14 +1071,19 @@ void page_main(Instance* inst, std::string url) {
     inst->loading++;
     std::string uu = css_entries[ei].text;
     inst->pool.submit([inst, ei, uu, &css_entries]() {
-      HttpResult r = fetch_sync(inst, uu, "style");
-      if (r.ok && r.status < 400)
-        css_entries[ei].body.assign(r.body.begin(), r.body.end());
+      try {
+        HttpResult r = fetch_sync(inst, uu, "style");
+        if (r.ok && r.status < 400)
+          css_entries[ei].body.assign(r.body.begin(), r.body.end());
+      } catch (...) {
+        engine_log(2, "[css] fetch failed with exception");
+      }
       inst->loading--;
     });
   }
-  /* wait for css */
-  while (inst->loading > 1 && !inst->cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  /* wait for css (always wait: the workers hold references into css_entries
+   * and inst loading must be balanced before this frame returns) */
+  while (inst->loading > 1) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   inst->loading = 0;
 
   {
@@ -1126,20 +1140,25 @@ void page_main(Instance* inst, std::string url) {
         bool fi = ff.italic;
         ff_pending++;
         inst->pool.submit([inst, url, fam, fw, fi, &ff_pending]() {
-          for (int attempt = 0; attempt < 2 && !inst->cancel; attempt++) {
-            HttpResult r = fetch_sync(inst, url, "font");
-            if (r.ok && r.status < 400 && !r.body.empty()) {
-              font_register_webface(fam, fw, fi, std::move(r.body));
-              break;
+          try {
+            for (int attempt = 0; attempt < 2 && !inst->cancel; attempt++) {
+              HttpResult r = fetch_sync(inst, url, "font");
+              if (r.ok && r.status < 400 && !r.body.empty()) {
+                font_register_webface(fam, fw, fi, std::move(r.body));
+                break;
+              }
+              if (attempt == 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
-            if (attempt == 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+          } catch (...) {
+            engine_log(2, "[font] load failed with exception");
           }
           ff_pending--;
         });
       }
     }
-    /* wait so the first layout picks up the web fonts */
-    while (ff_pending > 0 && !inst->cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    /* wait so the first layout picks up the web fonts (always drain workers:
+     * they hold &ff_pending on this stack frame) */
+    while (ff_pending > 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
 
   /* initial layout so something renders even without JS */
@@ -1173,7 +1192,7 @@ void page_main(Instance* inst, std::string url) {
       }
       for (Node* c : n->children) scan_imgs(c);
     };
-    scan_imgs(inst->doc->root);
+    if (inst->doc->root) scan_imgs(inst->doc->root);
     /* background images from computed styles later; scan CSS url()s that are images */
     for (auto& rule : inst->doc->sheet.rules) {
       for (auto& d : rule.decls) {
@@ -1206,39 +1225,52 @@ void page_main(Instance* inst, std::string url) {
     std::atomic<int> ifr_left{(int)iframe_urls.size()};
     for (auto& iu : iframe_urls) {
       inst->pool.submit([inst, iu, &ifr_left]() {
-        HttpResult r = fetch_sync(inst, iu, "iframe");
-        if (r.ok && r.status < 400 && !r.body.empty()) {
-          std::string body(r.body.begin(), r.body.end());
-          iframe_cache_put(iu, std::move(body));
+        try {
+          HttpResult r = fetch_sync(inst, iu, "iframe");
+          if (r.ok && r.status < 400 && !r.body.empty()) {
+            std::string body(r.body.begin(), r.body.end());
+            iframe_cache_put(iu, std::move(body));
+          }
+        } catch (...) {
+          engine_log(2, "[iframe] fetch failed with exception");
         }
         ifr_left--;
       });
     }
-    while (ifr_left > 0 && !inst->cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    /* always drain workers: they hold &ifr_left on this stack frame */
+    while (ifr_left > 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
 
     engine_log(1, "images to load: %d", (int)img_urls.size());
     for (const auto& iu : img_urls) {
       inst->pool.submit([inst, iu]() {
-        if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
-        HttpResult r = fetch_sync(inst, iu, "image");
-        if (g_net_dbg)
-          engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
-                     r.body.size(), r.err.c_str());
-        if (r.ok && r.status < 400) {
-          ImageInfo info;
-          info.url = iu;
-          if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
-            info.decoded = true;
-            inst->images.put(iu, info);
-            inst->dirty = true;
+        try {
+          if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
+          HttpResult r = fetch_sync(inst, iu, "image");
+          if (g_net_dbg)
+            engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
+                       r.body.size(), r.err.c_str());
+          if (r.ok && r.status < 400) {
+            ImageInfo info;
+            info.url = iu;
+            if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
+              info.decoded = true;
+              inst->images.put(iu, info);
+              inst->dirty = true;
+            } else {
+              ImageInfo bad;
+              bad.failed = true;
+              bad.url = iu;
+              inst->images.put(iu, bad);
+            }
           } else {
             ImageInfo bad;
             bad.failed = true;
             bad.url = iu;
             inst->images.put(iu, bad);
           }
-        } else {
+        } catch (...) {
+          engine_log(2, "[img-fetch] failed with exception: %.70s", iu.c_str());
           ImageInfo bad;
           bad.failed = true;
           bad.url = iu;

@@ -783,6 +783,7 @@ struct LayoutCtx {
   float rem = 16;
   ImageCacheView* images = nullptr;
   int warned = 0;
+  int depth = 0; /* layout recursion depth guard */
   Box* root_box = nullptr;
   /* CSS counters (document-order state during flattening) */
   std::unordered_map<std::string, float> counters;
