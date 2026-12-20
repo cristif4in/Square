@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -267,6 +268,7 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> frame_buf((size_t)vw * vh * 4, 0);
   uint64_t last_frame_version = UINT64_MAX;
   bool active = true, shutdown = false;
+  std::chrono::steady_clock::time_point last_pointer_cmd{};
 
   /* META change tracking */
 
@@ -285,7 +287,14 @@ int main(int argc, char** argv) {
     }
     {
       std::unique_lock<std::mutex> lk(q_mtx);
-      q_cv.wait_for(lk, std::chrono::milliseconds(16),
+      /* While the pointer is active, poll the frame version quickly so the
+       * updated :hover frame is sent as soon as the engine paints it. */
+      int wait_ms = 16;
+      auto now_tp = std::chrono::steady_clock::now();
+      if (active && last_pointer_cmd.time_since_epoch().count() != 0 &&
+          now_tp - last_pointer_cmd < std::chrono::milliseconds(150))
+        wait_ms = 2;
+      q_cv.wait_for(lk, std::chrono::milliseconds(wait_ms),
                     [&]() { return !queue.empty() || eof.load(); });
     }
     std::deque<Item> items;
@@ -336,14 +345,20 @@ int main(int argc, char** argv) {
           if (r.i32(iv)) square_set_scroll(inst, iv);
           break;
         case CMD_MOUSE_MOVE:
-          if (r.f32(fx) && r.f32(fy)) square_send_mouse_move(inst, fx, fy);
+          if (r.f32(fx) && r.f32(fy)) {
+            square_send_mouse_move(inst, fx, fy);
+            last_pointer_cmd = std::chrono::steady_clock::now();
+          }
           break;
         case CMD_MOUSE_DOWN: {
           int32_t btn = 0;
           if (r.f32(fx) && r.f32(fy) && r.i32(btn)) square_send_mouse_down(inst, fx, fy, btn);
           break;
         }
-        case CMD_MOUSE_LEAVE: square_send_mouse_leave(inst); break;
+        case CMD_MOUSE_LEAVE:
+          square_send_mouse_leave(inst);
+          last_pointer_cmd = std::chrono::steady_clock::now();
+          break;
         case CMD_SET_UA:
           if (r.str(s1)) square_set_user_agent(inst, s1.c_str());
           break;

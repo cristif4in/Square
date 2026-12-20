@@ -1330,9 +1330,6 @@ SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
     return;
   }
   Node* hit = hit_test_page(inst, x, y + inst->scroll_y); /* screen y -> page y */
-  Node* effective = nullptr;
-  for (Node* n = hit; n; n = n->parent)
-    if (n->type == N_ELEMENT) { effective = n; break; }
   if (inst->sel_dragging) {
     Node* tn = nullptr;
     int toff = 0;
@@ -1344,13 +1341,8 @@ SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
       }
     }
   }
-  if (effective != g_hover_node) {
-    /* Restyle the whole page. The old single-element path could repaint an
-     * element with styles that did not match the rest of the page, which
-     * showed as random blue, white or gray blocks under the pointer. */
-    g_hover_node = effective;
-    inst->dirty = true;
-  }
+  /* Update :hover and mark the page dirty immediately (no timer tick). */
+  event_set_hover(inst, hit);
 }
 
 SQRL_API void square_send_mouse_leave(square_instance* p) {
@@ -1428,14 +1420,7 @@ void sqrl_refresh_hover(Instance* inst) {
     return;
   }
   Node* hit = hit_test_page(inst, inst->mouse_x, inst->mouse_y + inst->scroll_y);
-  Node* effective = nullptr;
-  for (Node* n = hit; n; n = n->parent)
-    if (n->type == N_ELEMENT) { effective = n; break; }
-  if (effective != g_hover_node) {
-    g_hover_node = effective;
-    inst->dirty = true;   /* one more frame, now with the right hover */
-    g_synth_hops++;
-  }
+  if (event_set_hover(inst, hit)) g_synth_hops++;
 }
 } /* namespace sqrl */
 

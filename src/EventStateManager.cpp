@@ -4,30 +4,57 @@
 
 namespace sqrl {
 
+/* Nearest element node at or above `hit`; used for :hover and hit tests. */
+Node* event_hover_target(Node* hit) {
+  for (Node* n = hit; n; n = n->parent)
+    if (n->type == N_ELEMENT) return n;
+  return nullptr;
+}
+
+/* Move :hover immediately and mark the document dirty so the next frame
+ * restyles without waiting for any timer. Returns true when the target
+ * changed. */
+bool event_set_hover(Instance* inst, Node* hit) {
+  if (!inst) return false;
+  Node* effective = event_hover_target(hit);
+  if (effective == g_hover_node) return false;
+  g_hover_node = effective;
+  inst->dirty = true;
+  return true;
+}
+
+/* Map an explicit CSS cursor value to the public cursor code.
+ * "auto" (the inherited initial value) returns -1: no override, so the
+ * element/tag defaults below decide the cursor. */
+static int event_css_cursor(const std::string& cursor) {
+  if (cursor.empty() || cursor == "auto") return -1;
+  if (cursor == "default") return 0;
+  if (cursor == "pointer") return 1;
+  if (cursor == "text") return 2;
+  if (cursor == "wait" || cursor == "progress") return 3;
+  if (cursor == "crosshair") return 4;
+  if (cursor == "move" || cursor == "grab" || cursor == "grabbing") return 5;
+  if (cursor == "not-allowed") return 6;
+  if (cursor == "ew-resize") return 7;
+  if (cursor == "ns-resize") return 8;
+  if (cursor == "help") return 9;
+  return -1;
+}
+
 int event_cursor_at(Instance* inst, Node* hit) {
-  if (!inst) return 0;
-  Node* effective = nullptr;
+  if (!inst || !hit) return 0;
+
+  /* An explicit CSS cursor on the nearest styled ancestor wins. The value is
+   * inherited in ComputedStyle, so checking the nearest element is enough. */
   for (Node* n = hit; n; n = n->parent) {
-    if (n->type == N_ELEMENT) {
-      effective = n;
-      break;
-    }
+    if (n->type != N_ELEMENT || !n->cs) continue;
+    int css = event_css_cursor(n->cs->cursor);
+    if (css >= 0) return css;
+    break;
   }
 
-  if (effective && effective->cs) {
-    const std::string& cursor = effective->cs->cursor;
-    if (cursor == "default") return 0;
-    if (cursor == "pointer") return 1;
-    if (cursor == "text") return 2;
-    if (cursor == "wait" || cursor == "progress") return 3;
-    if (cursor == "crosshair") return 4;
-    if (cursor == "move" || cursor == "grab" || cursor == "grabbing") return 5;
-    if (cursor == "not-allowed") return 6;
-    if (cursor == "ew-resize") return 7;
-    if (cursor == "ns-resize") return 8;
-    if (cursor == "help") return 9;
-  }
-
+  /* Links, buttons and form controls keep their expected cursor even when
+   * CSS leaves cursor at auto. */
   for (Node* n = hit; n; n = n->parent) {
     if (n->type != N_ELEMENT) continue;
     if (n->tag == "a" && n->attr("href")) return 1;
@@ -47,7 +74,10 @@ int event_cursor_at(Instance* inst, Node* hit) {
     const std::string* editable = n->attr("contenteditable");
     if (editable && *editable != "false") return 2;
   }
-  return hit && hit->type == N_TEXT ? 2 : 0;
+
+  /* Plain selectable text gets the I-beam cursor. */
+  if (hit->type == N_TEXT) return 2;
+  return 0;
 }
 
-}
+} /* namespace sqrl */

@@ -71,6 +71,9 @@ int g_vw = 0, g_vh = 0;
 int g_scroll_y = 0;
 double g_ui_scale = 1.0;
 bool g_pointer_in_page = false;
+ULONGLONG g_last_pointer_activity = 0;
+const UINT_PTR kTimerTick = 1;
+const UINT_PTR kTimerPointer = 2;
 CUIBrowserUI g_cui;
 std::string g_startup_url;
 } // namespace
@@ -426,17 +429,6 @@ static void render_frame() {
   }
 }
 
-/* Repaint as soon as the pointer moves, at most once every 8 ms. The 90 ms
-   timer alone made the hover highlight lag behind the pointer. */
-static void frame_on_pointer_move() {
-  static ULONGLONG last = 0;
-  ULONGLONG now = GetTickCount64();
-  if (last && now - last < 8) return;
-  last = now;
-  render_frame();
-  InvalidateRect(g_hwnd, nullptr, FALSE);
-}
-
 /* Cursor for the toolbar: CUI asks for one while it builds the frame. */
 static HCURSOR toolbar_cursor() {
   switch (g_cui.ui ? cui_get_cursor(g_cui.ui) : CUI_CURSOR_ARROW) {
@@ -468,13 +460,48 @@ static HCURSOR page_cursor(float x, float y) {
   }
 }
 
+static void update_pointer_cursor() {
+  if (!g_hwnd) return;
+  POINT pt;
+  if (!GetCursorPos(&pt)) return;
+  ScreenToClient(g_hwnd, &pt);
+  if (pt.y < toolbar_px())
+    SetCursor(toolbar_cursor());
+  else if (pt.y >= 0 && pt.x >= 0 && pt.x < g_vw)
+    SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
+  else
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+}
+
+static void repaint_now() {
+  render_frame();
+  InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+/* Repaint and update the cursor as soon as the pointer moves. A short settle
+   timer keeps polling for the engine's updated :hover frame and cursor reply
+   for a moment, so they show up immediately instead of waiting for the 90 ms
+   background tick. */
+static void frame_on_pointer_move() {
+  if (!g_hwnd) return;
+  ULONGLONG now = GetTickCount64();
+  g_last_pointer_activity = now;
+  update_pointer_cursor();
+  static ULONGLONG last_render = 0;
+  if (!last_render || now - last_render >= 8) {
+    last_render = now;
+    repaint_now();
+  }
+  SetTimer(g_hwnd, kTimerPointer, 8, nullptr);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_CREATE: {
       g_hwnd = hwnd;
       SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)g_cur_inst());
       ui_apply_font();
-      SetTimer(hwnd, 1, 90, nullptr);
+      SetTimer(hwnd, kTimerTick, 90, nullptr);
       SetFocus(hwnd);
       cui_ui_init(g_cui);
       RECT rc;
@@ -514,13 +541,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_TIMER: {
+      if (wp == kTimerPointer) {
+        if (GetTickCount64() - g_last_pointer_activity > 150) {
+          KillTimer(hwnd, kTimerPointer);
+          return 0;
+        }
+        repaint_now();
+        update_pointer_cursor();
+        return 0;
+      }
       render_frame();
       ui_apply_scale(hwnd);
-      POINT pt;
-      GetCursorPos(&pt);
-      ScreenToClient(hwnd, &pt);
-      if (pt.y >= toolbar_px() && pt.x >= 0 && pt.x < g_vw)
-        SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
+      update_pointer_cursor();
       InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
@@ -572,15 +604,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETCURSOR: {
       if (LOWORD(lp) != HTCLIENT) break;   /* not over our content */
-      POINT pt;
-      GetCursorPos(&pt);
-      ScreenToClient(hwnd, &pt);
-      if (pt.y < toolbar_px())
-        SetCursor(toolbar_cursor());
-      else if (pt.y >= 0 && pt.x >= 0 && pt.x < g_vw)
-        SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
-      else
-        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+      update_pointer_cursor();
       return TRUE;
     }
     case WM_MOUSELEAVE: {
@@ -589,6 +613,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         square_send_mouse_leave(g_cur_inst());
       }
       cui_ui_input_mouse_leave(g_cui);
+      frame_on_pointer_move();
       return 0;
     }
     case WM_LBUTTONDOWN: {
@@ -716,7 +741,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
       return 1;
     case WM_DESTROY:
-      KillTimer(hwnd, 1);
+      KillTimer(hwnd, kTimerTick);
+      KillTimer(hwnd, kTimerPointer);
       cui_ui_shutdown(g_cui);
       if (g_dib) { DeleteObject(g_dib); g_dib = nullptr; }
       if (g_bg_brush) { DeleteObject(g_bg_brush); g_bg_brush = nullptr; }
