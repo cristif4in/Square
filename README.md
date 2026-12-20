@@ -6,27 +6,25 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
 
 ## Screenshots
 
-<!--
-  To add a screenshot, copy one <td>...</td> block below and paste it into a row.
-  Start a new <tr> after every 2 images. Each image needs:
-    - src:     the image URL (drag an image into a GitHub issue or PR comment to get one)
-    - alt:     a short description
-    - caption: the text shown under it
--->
 <table>
   <tr>
-    <td align="center" valign="top">
-      <img width="1280" height="644" alt="{BE7BAA89-E0DF-46FF-942E-6CA3CDDAEF64}" src="https://github.com/user-attachments/assets/dfa19123-28fa-46bc-bc66-a0a68b0ca2e3" /><br />
-      <sub><b>google.com (06/12/2026)</b></sub>
+    <td align="center" valign="top" width="50%">
+      <img width="520" alt="Google running in Square" src="https://github.com/user-attachments/assets/dfa19123-28fa-46bc-bc66-a0a68b0ca2e3" />
+      <br />
+      <sub><b>Google.com</b> (06/12/2026)</sub>
     </td>
-    <td align="center" valign="top">
-      <img width="480" alt="youtube.com in Square" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" /><br />
-      <sub><b>YouTube.com</b>: doesn't load yet because many standard browser features are still missing</sub>
+    <td align="center" valign="top" width="50%">
+      <img width="520" alt="YouTube running in Square" src="https://github.com/user-attachments/assets/86b24f65-a1c9-4bc0-8b3f-5818c00433b5" />
+      <br />
+      <sub><b>YouTube.com</b>: Doesn't load yet because many standard browser features are still missing.</sub>
     </td>
   </tr>
-  <td align="center" valign="top"?
-    <img width="1278" height="675" alt="{ABEB61BF-B9C6-4D38-87B9-FA5929D96668}" src="https://github.com/user-attachments/assets/d6704b3a-ecdd-49c3-a16b-9531eaa12be4" /><br />
-     <sub><b>Wikipedia.org</b>: (12/20/2026)</b></sub>
+  <tr>
+    <td align="center" valign="top" colspan="2">
+      <img width="520" alt="Wikipedia running in Square" src="https://github.com/user-attachments/assets/d6704b3a-ecdd-49c3-a16b-9531eaa12be4" />
+      <br />
+      <sub><b>Wikipedia.org</b> (12/20/2026)</sub>
+    </td>
   </tr>
 </table>
 
