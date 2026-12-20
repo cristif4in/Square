@@ -24,7 +24,10 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
       <sub><b>YouTube.com</b>: doesn't load yet because many standard browser features are still missing</sub>
     </td>
   </tr>
-  <!-- next row: paste two more <td> blocks here -->
+  <td align="center" valign="top"?
+    <img width="1278" height="675" alt="{ABEB61BF-B9C6-4D38-87B9-FA5929D96668}" src="https://github.com/user-attachments/assets/d6704b3a-ecdd-49c3-a16b-9531eaa12be4" /><br />
+     <sub><b>Wikipedia.org</b>: (12/20/2026)</b></sub>
+  </tr>
 </table>
 
 ## What's Powering This Browser Engine
