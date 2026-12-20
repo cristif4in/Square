@@ -353,6 +353,11 @@ float layout_table_content(Box* b, Node* el, LayoutCtx& lc) {
     col_total = 0;
     for (int i = 0; i < ncols; i++) col_total += colw[i];
   }
+  if (col_total > avail_w && col_total > 0) {
+    float scale = std::max(0.f, avail_w) / col_total;
+    for (float& width : colw) width *= scale;
+    col_total = std::max(0.f, avail_w);
+  }
   float extra = avail_w - col_total;
   if (extra > 0) {
     for (int i = 0; i < ncols && extra > 0.01f; i++) {

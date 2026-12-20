@@ -118,6 +118,7 @@ float line_height_px(const ComputedStyle* cs, void* font, LayoutCtx& lc, float* 
   if (cs->lh_normal || cs->line_height.unit == L_NORMAL) lh = (asc + desc) * cs->line_height_mul;
   else if (cs->line_height.unit == L_PCT) lh = cs->font_size * cs->line_height.val / 100.f;
   else lh = res_l(cs->line_height, cs->font_size, cs->font_size, lc);
+  lh = std::max(lh, asc + desc);
   if (asc_out) *asc_out = asc;
   if (desc_out) *desc_out = desc;
   return lh;

@@ -1,3 +1,10 @@
+IF YOU WANNA DISABLE FLAME FOR SOME REASON, YOU CAN DO IT BY DOING
+```
+   SQRL_NO_JIT = "1"
+```
+
+BEFORE STARTING THE BROWSER.
+
 ## Guide index
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — layers, core data model, navigation lifecycle, threading, and change paths.
