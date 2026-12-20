@@ -379,7 +379,8 @@ JSValue js_local_storage_remove(JSContext* ctx, JSValueConst, int argc, JSValueC
 JSValue js_get_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue js_set_setting(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 
-extern const char* k_js_prelude;`r`nextern const char* k_js_prelude_tail;
+extern const char* k_js_prelude;
+extern const char* k_js_prelude_tail;
 extern const char* ctx_doc_key;
 char* module_normalize(JSContext* ctx, const char* base_name, const char* name, void* opaque);
 JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque);
