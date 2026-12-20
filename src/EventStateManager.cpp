@@ -19,6 +19,10 @@ bool event_set_hover(Instance* inst, Node* hit) {
   Node* effective = event_hover_target(hit);
   if (effective == g_hover_node) return false;
   g_hover_node = effective;
+  /* Force a full cascade on the next frame: descendant selectors such as
+   * `.parent:hover .child` affect nodes below the hover target, which the
+   * incremental dirty-node path would not restyle. */
+  inst->force_full_style = true;
   inst->dirty = true;
   return true;
 }

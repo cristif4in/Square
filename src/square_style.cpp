@@ -2099,6 +2099,17 @@ static void compute_style_for(Node* el, const ComputedStyle* parent, const Custo
 
   struct Pending { const std::string* prop; const std::string* val; bool important; };
   std::vector<Pending> pending;
+  /* UA rules are applied first (lowest priority), then author rules and
+   * inline styles. This also makes shorthand/longhand overlap behave like
+   * the cascade: an author background-color wins over the UA background
+   * shorthand on inputs/buttons instead of being overwritten by it. */
+  {
+    std::vector<MatchedRule> uam;
+    collect_rules_for(el, ua_sheet().sheet, &uam);
+    sort_rules(&uam);
+    for (auto& m : uam)
+      for (auto& d : m.rule->decls) pending.push_back({&d.prop, &d.value, d.important});
+  }
   for (auto& m : matched)
     for (auto& d : m.rule->decls) pending.push_back({&d.prop, &d.value, d.important});
   for (auto& d : inline_decls) pending.push_back({&d.prop, &d.value, d.important});
@@ -2137,22 +2148,6 @@ static void compute_style_for(Node* el, const ComputedStyle* parent, const Custo
   for (auto& p : pending) {
     if (*p.prop == "font-size" || *p.prop == "color" || starts_with(*p.prop, "--")) continue;
     apply_declaration(cs, *p.prop, *p.val, rc, &own_vars);
-  }
-
-  /* UA rules (lowest priority, apply first conceptually; emulate by filling gaps) */
-  {
-    std::vector<MatchedRule> uam;
-    collect_rules_for(el, ua_sheet().sheet, &uam);
-    sort_rules(&uam);
-    for (auto& m : uam) {
-      for (auto& d : m.rule->decls) {
-        /* only apply if author didn't set the property */
-        bool overridden = false;
-        for (auto& p : pending)
-          if (*p.prop == d.prop) { overridden = true; break; }
-        if (!overridden) apply_declaration(cs, d.prop, d.value, rc, &own_vars);
-      }
-    }
   }
 
   /* animations (evaluated after all declarations are in) */

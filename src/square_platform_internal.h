@@ -134,6 +134,7 @@ struct Instance {
   std::atomic<int> state{SQ_STATE_IDLE};
   std::atomic<bool> cancel{false};
   std::atomic<bool> dirty{false}; /* DOM/style changed to relayout */
+  std::atomic<bool> force_full_style{false}; /* :hover changed: descendants need full restyle */
   std::atomic<int> loading{0};    /* pending resource fetches */
   int vw = 1280, vh = 800;
   std::atomic<int> scroll_y{0};   /* current scroll offset (page coords); UI + page threads */
