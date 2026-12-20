@@ -1,12 +1,12 @@
 @rem Square Browser Engine - Windows build (MSVC or MinGW-w64)
 @rem MinGW-w64 (recommended): build.bat mingw
 @rem MSVC (run from a Developer Command Prompt): build.bat msvc
-@rem Output: build\square.dll, build\square_engine.exe, build\square_tab_process.exe, build\square.exe
+@rem Output: Build\square.dll, Build\square_engine.exe, Build\square_tab_process.exe, Build\square.exe
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-set OUT=build
-if not exist %OUT% mkdir %OUT
+set OUT=Build
+if not exist "%OUT%" mkdir "%OUT%"
 set QJS=thirdparty\quickjs
 set ZLIB=thirdparty\zlib
 set WEBP=thirdparty\libwebp

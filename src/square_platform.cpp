@@ -1576,7 +1576,7 @@ void page_main(Instance* inst, std::string url) {
     }
     JSValue pv;
     { PerfScope jsp(g_perf.js_us, perf_js_depth());
-      pv = JS_Eval(inst->jctx, k_js_prelude, strlen(k_js_prelude), "<prelude>",
+      std::string prelude = std::string(k_js_prelude) + k_js_prelude_tail;`r`n      pv = JS_Eval(inst->jctx, prelude.c_str(), prelude.size(), "<prelude>",
                    JS_EVAL_TYPE_GLOBAL);
     }
     if (JS_IsException(pv)) report_js_exception(inst);

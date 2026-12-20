@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Square Browser Engine — CI build (Linux g++ + OpenSSL, or Windows MinGW-w64
-# with Schannel and vendored zlib/libwebp). Produces build/libsquare(.so|dll),
-# build/square_engine(.exe), square_tab_process(.exe) and square(.exe).
+# with Schannel and vendored zlib/libwebp). Produces Build/libsquare(.so|dll),
+# Build/square_engine(.exe), square_tab_process(.exe) and square(.exe).
 set -e
 cd "$(dirname "$0")"
-OUT=build
+OUT=Build
 QJS=thirdparty/quickjs
 ZLIB=thirdparty/zlib
 WEBP=thirdparty/libwebp
@@ -12,7 +12,7 @@ HARFBUZZ=thirdparty/harfbuzz
 QVER=$(cat $QJS/VERSION)
 CXX=${CXX:-g++}
 CC=${CC:-gcc}
-mkdir -p $OUT/webp $OUT/z
+mkdir -p "$OUT" "$OUT/webp" "$OUT/z"
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) WINDOWS=1 ;;

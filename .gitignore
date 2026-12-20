@@ -1,6 +1,5 @@
 # build outputs
-build/
-build-win/
+Build/
 *.o
 *.obj
 *.dll

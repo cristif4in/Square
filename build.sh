@@ -2,7 +2,7 @@
 # Square Browser Engine — Linux build script
 set -e
 cd "$(dirname "$0")"
-OUT=${OUT:-build}
+OUT=Build
 QJS=thirdparty/quickjs
 WEBP=thirdparty/libwebp
 HARFBUZZ=thirdparty/harfbuzz
@@ -14,7 +14,7 @@ CFLAGS="-std=c99 -O2 -fPIC -Wall -Wno-unused-variable -Wno-unused-function -Wno-
 QFLAGS="-I$QJS -D_GNU_SOURCE -DCONFIG_VERSION=\"$(cat $QJS/VERSION)\" -O2 -fPIC"
 WEBPFLAGS="-O2 -fPIC -I$WEBP -I$WEBP/src -Wno-unused-function -Wno-unused-variable -Wno-attributes -Wno-sign-compare"
 LDFLAGS="-shared -lz -lssl -lcrypto -lpthread -ldl -lm"
-mkdir -p $OUT $OUT/webp
+mkdir -p "$OUT" "$OUT/webp"
 
 echo "[1/10] QuickJS (C)"
 for f in quickjs libregexp libunicode cutils dtoa; do
