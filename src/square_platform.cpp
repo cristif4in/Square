@@ -919,6 +919,7 @@ void refresh_page(Instance* inst) {
       !inst->doc->sheet.has_animations) {
     if (relayout_dirty(inst, dirty, vw, vh, &ft)) {
       inst->dirty = false;
+      inst->visual_update_pending.store(true, std::memory_order_relaxed);
       /* a layout change under a still pointer can put a new element there */
       sqrl_refresh_hover(inst);
       sqrl_graveyard_sweep(inst);
@@ -958,6 +959,7 @@ void refresh_page(Instance* inst) {
   paint_current_frame(inst, vw, vh);
   ft.commit();
   inst->dirty = false;
+  inst->visual_update_pending.store(true, std::memory_order_relaxed);
   sqrl_refresh_hover(inst);
   sqrl_graveyard_sweep(inst);
 }
@@ -1373,6 +1375,9 @@ void page_main(Instance* inst, std::string url) {
     return;
   }
   inst->js_epoch = now_ms();
+  inst->js_scroll_y = 0;
+  inst->has_visual_observers.store(false, std::memory_order_relaxed);
+  inst->visual_update_pending.store(false, std::memory_order_relaxed);
   inst->rt = JS_NewRuntime();
   if (inst->rt) {
     /* baseline interpreter improvements: tuned GC + memory settings.
@@ -1501,6 +1506,7 @@ void page_main(Instance* inst, std::string url) {
     setfn("rect", js_rect_of, 1);
     setfn("__sq_perf_now", js_perf_now, 0);
     setfn("__sq_scroll_set", js_scroll_set, 1);
+    setfn("__sq_visual_observers_changed", js_visual_observers_changed, 0);
     setfn("__sq_set_focus", js_set_focus, 1);
     setfn("__sq_get_focus", js_get_focus, 0);
     setfn("__sq_start_view_transition", js_start_view_transition, 1);
@@ -1701,7 +1707,7 @@ void page_main(Instance* inst, std::string url) {
       else engine_log(1, "[script] ok %s", u.c_str());
       JS_FreeValue(inst->jctx, jv);
       JSContext* job_ctx2 = nullptr;
-      for (;;) {
+      while (JS_IsJobPending(inst->rt)) {
         PerfScope jsp(g_perf.js_us, perf_js_depth());
         if (JS_ExecutePendingJob(inst->rt, &job_ctx2) <= 0) break;
       }
@@ -1716,7 +1722,7 @@ void page_main(Instance* inst, std::string url) {
       if (JS_IsException(r1)) report_js_exception(inst);
       JS_FreeValue(inst->jctx, r1);
       JSContext* jcx = nullptr;
-      for (;;) {
+      while (JS_IsJobPending(inst->rt)) {
         PerfScope jsp(g_perf.js_us, perf_js_depth());
         if (JS_ExecutePendingJob(inst->rt, &jcx) <= 0) break;
       }
@@ -1747,14 +1753,15 @@ js_done:;
       if (pump_dynamic_styles(inst)) activity = true;
       if (pump_dynamic_scripts(inst)) activity = true;
       fire_timers(inst);
-      int jobs;
-      do {
+      while (inst->rt && JS_IsJobPending(inst->rt)) {
         JSContext* c1 = nullptr;
+        int jobs;
         { PerfScope jsp(g_perf.js_us, perf_js_depth());
           jobs = JS_ExecutePendingJob(inst->rt, &c1);
         }
-        if (jobs > 0) activity = true;
-      } while (jobs > 0);
+        if (jobs <= 0) break;
+        activity = true;
+      }
       pump_raf(inst);
       /* queued clicks dispatch on the JS thread. Do NOT hold js_mtx here: the
        * page's click handler may call setTimeout/fetch/rAF, which take the
@@ -1822,6 +1829,7 @@ js_done:;
                          (float)inst->scroll_y, &inst->sel);
         inst->frame_version.fetch_add(1, std::memory_order_release);
         if (!getenv("SQRL_NO_PAINT")) ft.commit();
+        inst->visual_update_pending.store(true, std::memory_order_relaxed);
       } else {
         inst->dirty = true; /* other changes pending: full refresh */
       }

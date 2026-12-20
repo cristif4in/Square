@@ -362,6 +362,16 @@ JSValue js_scroll_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
   }
   return JS_UNDEFINED;
 }
+/* page registered a Resize/IntersectionObserver or matchMedia list: run the
+ * observer pump on the next rendering update instead of polling from JS */
+JSValue js_visual_observers_changed(JSContext* ctx, JSValueConst, int, JSValueConst*) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  if (inst) {
+    inst->has_visual_observers.store(true, std::memory_order_relaxed);
+    inst->visual_update_pending.store(true, std::memory_order_relaxed);
+  }
+  return JS_UNDEFINED;
+}
 /* JS focus()/blur() backend: updates the native :focus target (g_focus_node)
  * and dirties the old/new elements so styles recompute */
 JSValue js_set_focus(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
@@ -847,8 +857,10 @@ void square_set_viewport(square_instance* p, int width, int height) {
       changed = true;
     }
   }
-  if (changed && inst->doc) inst->dirty = true;
-  if (changed) inst->frame_version.fetch_add(1, std::memory_order_release);
+  if (changed) {
+    if (inst->doc) inst->dirty = true;
+    inst->frame_version.fetch_add(1, std::memory_order_release);
+  }
 }
 
 void square_get_viewport(square_instance* p, int* out_w, int* out_h) {
@@ -1838,11 +1850,12 @@ static void apply_scroll(Instance* inst, int y) {
     if (best >= 0 && bestd < vh * 0.5f) new_y = (int)best;
   }
   std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  int prev_y = inst->scroll_y;
   if (!inst->latest.pix || !inst->doc || !inst->root_box) {
     inst->scroll_y = new_y;
+    if (new_y != prev_y) inst->visual_update_pending.store(true, std::memory_order_relaxed);
     return;
   }
-  int prev_y = inst->scroll_y;
   int dy = new_y - prev_y;
   /* sticky/fixed boxes track the viewport: blitting would smear them */
   bool has_viewport_boxes = false;
@@ -1863,6 +1876,7 @@ static void apply_scroll(Instance* inst, int y) {
   int sbwi = (int)sbw + ((sbw - (float)(int)sbw) > 0.f ? 1 : 0);
   int content_w = inst->vw - sbwi; /* blit only left of the scrollbar */
   inst->scroll_y = new_y;
+  if (dy != 0) inst->visual_update_pending.store(true, std::memory_order_relaxed);
   Surface& s = inst->latest;
   if (dy != 0 && !has_viewport_boxes && dy > -vh && dy < vh && content_w > 0) {
     int row_bytes = content_w * 4;

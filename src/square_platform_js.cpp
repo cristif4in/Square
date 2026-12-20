@@ -1720,6 +1720,7 @@ class SQMediaQueryList {
     this._matches = __sq_eval_media(q);
     this._ls = new Set();
     this._onchange = null;
+    if (globalThis.__sq_visual_observers_changed) globalThis.__sq_visual_observers_changed();
   }
   get matches() { return this._matches; }
   addListener(fn) { if (typeof fn === 'function') this._ls.add(fn); }
@@ -1926,6 +1927,7 @@ class ResizeObserver {
     if (!target || target._ptr === undefined || target._ptr === null) return;
     this._targets.set(target, null);
     __obsAny = true;
+    if (globalThis.__sq_visual_observers_changed) globalThis.__sq_visual_observers_changed();
   }
   unobserve(target) { this._targets.delete(target); }
   disconnect() { this._targets.clear(); }
@@ -1949,6 +1951,7 @@ class IntersectionObserver {
     if (!target || target._ptr === undefined || target._ptr === null) return;
     this._targets.set(target, null);
     __obsAny = true;
+    if (globalThis.__sq_visual_observers_changed) globalThis.__sq_visual_observers_changed();
   }
   unobserve(target) { this._targets.delete(target); }
   disconnect() { this._targets.clear(); this._pending.length = 0; }
@@ -3666,7 +3669,7 @@ bool pump_dynamic_scripts(Instance* inst) {
       if (JS_IsException(jv)) report_js_exception(inst);
       JS_FreeValue(ctx, jv);
       JSContext* job_ctx = nullptr;
-      for (;;) {
+      while (JS_IsJobPending(inst->rt)) {
         PerfScope jsp(g_perf.js_us, perf_js_depth());
         if (JS_ExecutePendingJob(inst->rt, &job_ctx) <= 0) break;
       }
@@ -3763,11 +3766,18 @@ void pump_raf(Instance* inst) {
     }
     JS_FreeValue(ctx, fn);
   }
+  int scroll_y = inst->scroll_y.load(std::memory_order_relaxed);
+  if (scroll_y != inst->js_scroll_y) {
+    inst->js_scroll_y = scroll_y;
+    JSValue g = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, g, "__sq_scroll_y", JS_NewInt32(ctx, scroll_y));
+    JS_FreeValue(ctx, g);
+  }
+  if (!inst->has_visual_observers.load(std::memory_order_relaxed) ||
+      !inst->visual_update_pending.exchange(false, std::memory_order_relaxed))
+    return;
   static const char* obs_code =
     "globalThis.__sq_pump_observers && globalThis.__sq_pump_observers();";
-  JSValue g = JS_GetGlobalObject(ctx);
-  JS_SetPropertyStr(ctx, g, "__sq_scroll_y", JS_NewInt32(ctx, inst->scroll_y));
-  JS_FreeValue(ctx, g);
   JSValue r;
   { PerfScope jsp(g_perf.js_us, perf_js_depth());
     r = JS_Eval(ctx, obs_code, strlen(obs_code), "<observers>", JS_EVAL_TYPE_GLOBAL);

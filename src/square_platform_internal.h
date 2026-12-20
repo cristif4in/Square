@@ -162,6 +162,8 @@ struct Instance {
   std::atomic<int> loading{0};    /* pending resource fetches */
   int vw = 1280, vh = 800;
   std::atomic<int> scroll_y{0};   /* current scroll offset (page coords); UI + page threads */
+  std::atomic<bool> visual_update_pending{false}; /* layout/scroll/viewport invalidated observers */
+  std::atomic<bool> has_visual_observers{false};  /* page uses Resize/IntersectionObserver or matchMedia */
 #if defined(_WIN32)
   std::string ua = "Square/1.0 (Windows NT 10.0; Win64; x64)";
 #elif defined(__APPLE__)
@@ -257,6 +259,7 @@ struct Instance {
   bool window_load_fired = false;     /* JS thread only */
   std::vector<JSValue> pending_rejections; /* unhandled-rejection reports awaiting dispatch (js_mtx) */
   double js_epoch = 0;
+  int js_scroll_y = 0; /* last __sq_scroll_y synced into the JS context (JS thread) */
   bool js_ready = false;
   std::vector<JSValue> raf_queue;
   int raf_id = 1;
@@ -412,6 +415,7 @@ JSValue js_set_title_fn(JSContext* ctx, JSValueConst t, int argc, JSValueConst* 
 JSValue js_rect_of(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_perf_now(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_scroll_set(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
+JSValue js_visual_observers_changed(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_set_focus(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_get_focus(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_start_view_transition(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
