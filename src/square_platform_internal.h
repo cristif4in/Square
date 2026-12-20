@@ -299,6 +299,8 @@ void refresh_page(Instance* inst);
 /* Re-run the hit test at the last pointer position after a layout change, so
  * :hover follows the element that is now under a still pointer. */
 void sqrl_refresh_hover(Instance* inst);
+Node* event_hover_target(Node* hit);
+bool event_set_hover(Instance* inst, Node* hit);
 int event_cursor_at(Instance* inst, Node* hit);
 void page_main(Instance* inst, std::string url);
 void fire_queued_clicks(Instance* inst);
