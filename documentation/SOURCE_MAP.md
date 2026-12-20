@@ -30,7 +30,8 @@ This index covers project-owned files outside `thirdparty/`. It groups related f
 - `src/square_platform.cpp`: instance lifecycle, navigation, resource orchestration, refresh and page event loop.
 - `src/square_platform_api.cpp`: exported C API implementation and input/hit-testing/selection.
 - `src/square_platform_dom.cpp`: DOM native mutation and dynamic subresource hooks.
-- `src/square_platform_js.cpp`: QuickJS initialization/bindings/prelude and page event-loop JS pumps.
+- `src/square_platform_js.cpp`: QuickJS initialization, module loading, native bindings, and JS prelude.
+- `src/square_platform_js_events.cpp`: page event-loop JS pumps, timers, fetch delivery, and dynamic script/style completion.
 - `src/EventStateManager.cpp`: hover/focus/cursor/event target helpers.
 
 ## Content, style, layout and paint

@@ -1,10 +1,7 @@
-# Square Browser Engine — Windows build (MSVC or MinGW-w64)
-# -----------------------------------------------------------
-# MinGW-w64 (recommended):
-#   build.bat mingw
-# MSVC (run from a Developer Command Prompt):
-#   build.bat msvc
-# Output: build\square.dll, build\square_engine.exe, build\square_tab_process.exe, build\square.exe
+@rem Square Browser Engine - Windows build (MSVC or MinGW-w64)
+@rem MinGW-w64 (recommended): build.bat mingw
+@rem MSVC (run from a Developer Command Prompt): build.bat msvc
+@rem Output: build\square.dll, build\square_engine.exe, build\square_tab_process.exe, build\square.exe
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
@@ -60,12 +57,12 @@ for %%f in (%BROTLI%\c\dec\bit_reader.c %BROTLI%\c\dec\decode.c %BROTLI%\c\dec\d
 g++ -c -std=c++17 -O2 -w -I%HARFBUZZ%\src %HARFBUZZ%\src\harfbuzz.cc -o %OUT%\harfbuzz.o
 echo [5/6] Engine modules (C++)
 set CXXFLAGS=-std=c++17 -O2 -Wall -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I%WEBP%\src -I%ZLIB% -I%BRAPI% -I%CUI%\include
-for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api EventStateManager) do (
+for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api EventStateManager) do (
   g++ -c %CXXFLAGS% src\%%f.cpp -o %OUT%\%%f.o
 )
 g++ -c %CXXFLAGS% app\cui_browser_ui.cpp -o %OUT%\cui_browser_ui.o
 echo [6/6] square.dll + executables
-g++ -shared -o %OUT%\square.dll %OUT%\qjs_*.o %OUT%\fonts_embed.o %OUT%\z_*.o %OUT%\webp_*.o %OUT%\pluto_*.o %OUT%\luna_*.o %OUT%\brotli_*.o %OUT%\harfbuzz.o %OUT%\square_content.o %OUT%\square_css.o %OUT%\square_style.o %OUT%\square_layout_common.o %OUT%\square_layout_inline.o %OUT%\square_layout_block.o %OUT%\square_layout_flex.o %OUT%\square_layout_grid.o %OUT%\square_layout_table.o %OUT%\square_layout_paint.o %OUT%\square_css_selectors.o %OUT%\square_css_values.o %OUT%\square_font.o %OUT%\square_image.o %OUT%\square_svg.o %OUT%\square_gfx.o %OUT%\square_net.o %OUT%\square_platform.o %OUT%\square_platform_api.o %OUT%\EventStateManager.o %OUT%\square_platform_dom.o %OUT%\square_platform_js.o ^
+g++ -shared -o %OUT%\square.dll %OUT%\qjs_*.o %OUT%\fonts_embed.o %OUT%\z_*.o %OUT%\webp_*.o %OUT%\pluto_*.o %OUT%\luna_*.o %OUT%\brotli_*.o %OUT%\harfbuzz.o %OUT%\square_content.o %OUT%\square_css.o %OUT%\square_style.o %OUT%\square_layout_common.o %OUT%\square_layout_inline.o %OUT%\square_layout_block.o %OUT%\square_layout_flex.o %OUT%\square_layout_grid.o %OUT%\square_layout_table.o %OUT%\square_layout_paint.o %OUT%\square_css_selectors.o %OUT%\square_css_values.o %OUT%\square_font.o %OUT%\square_image.o %OUT%\square_svg.o %OUT%\square_gfx.o %OUT%\square_net.o %OUT%\square_platform.o %OUT%\square_platform_api.o %OUT%\EventStateManager.o %OUT%\square_platform_dom.o %OUT%\square_platform_js.o %OUT%\square_platform_js_events.o ^
   -static -Wl,--output-def,%OUT%\square.def ^
   -Wl,--out-implib,%OUT%\libsquare.a -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32
 g++ -std=c++17 -O2 -Iinclude tools\headless_main.cpp -o %OUT%\square_engine.exe -L%OUT% -lsquare -static -lpthread
@@ -107,7 +104,7 @@ for %%f in (%BROTLI%\c\dec\bit_reader.c %BROTLI%\c\dec\decode.c %BROTLI%\c\dec\d
 cl /c /std:c++17 /O2 /w /utf-8 /I%HARFBUZZ%\src /Fo%OUT%\harfbuzz.obj %HARFBUZZ%\src\harfbuzz.cc
 echo [5/6] Engine modules (C++)
 set CXXFLAGS=/std:c++17 /O2 /W3 /DSQUARE_BUILD_DLL /Iinclude /Isrc /Ithirdparty /I%WEBP%\src /I%BRAPI% -I%CUI%\include
-for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_api EventStateManager) do (
+for %%f in (square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api EventStateManager) do (
   cl /c %CXXFLAGS% src\%%f.cpp /Fo%OUT%\%%f.obj
 )
 cl /c %CXXFLAGS% app\cui_browser_ui.cpp /Fo%OUT%\cui_browser_ui.obj
