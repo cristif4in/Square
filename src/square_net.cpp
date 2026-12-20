@@ -49,6 +49,7 @@ namespace sqrl {
 struct ThreadPool::Impl {
   std::vector<std::thread> workers;
   std::queue<std::function<void()>> jobs;
+  std::queue<std::function<void()>> priority_jobs; /* subresources first */
   std::mutex mtx;
   std::condition_variable cv_work, cv_idle;
   int active = 0;
@@ -64,17 +65,25 @@ ThreadPool::ThreadPool(int n_threads) {
         std::function<void()> job;
         {
           std::unique_lock<std::mutex> lk(impl_->mtx);
-          impl_->cv_work.wait(lk, [&] { return impl_->quitting || !impl_->jobs.empty(); });
-          if (impl_->quitting && impl_->jobs.empty()) return;
-          job = std::move(impl_->jobs.front());
-          impl_->jobs.pop();
+          impl_->cv_work.wait(lk, [&] {
+            return impl_->quitting || !impl_->jobs.empty() || !impl_->priority_jobs.empty();
+          });
+          if (impl_->quitting && impl_->jobs.empty() && impl_->priority_jobs.empty()) return;
+          if (!impl_->priority_jobs.empty()) {
+            job = std::move(impl_->priority_jobs.front());
+            impl_->priority_jobs.pop();
+          } else {
+            job = std::move(impl_->jobs.front());
+            impl_->jobs.pop();
+          }
           impl_->active++;
         }
         job();
         {
           std::unique_lock<std::mutex> lk(impl_->mtx);
           impl_->active--;
-          if (impl_->jobs.empty() && impl_->active == 0) impl_->cv_idle.notify_all();
+          if (impl_->jobs.empty() && impl_->priority_jobs.empty() && impl_->active == 0)
+            impl_->cv_idle.notify_all();
         }
       }
     });
@@ -90,18 +99,30 @@ void ThreadPool::submit(std::function<void()> f) {
   }
   impl_->cv_work.notify_one();
 }
+void ThreadPool::submit_priority(std::function<void()> f) {
+  if (!impl_) return;
+  {
+    std::lock_guard<std::mutex> lk(impl_->mtx);
+    if (impl_->quitting) return;
+    impl_->priority_jobs.push(std::move(f));
+  }
+  impl_->cv_work.notify_one();
+}
 void ThreadPool::wait_idle() {
   if (!impl_) return;
   std::unique_lock<std::mutex> lk(impl_->mtx);
-  impl_->cv_idle.wait(lk, [&] { return impl_->jobs.empty() && impl_->active == 0; });
+  impl_->cv_idle.wait(lk, [&] {
+    return impl_->jobs.empty() && impl_->priority_jobs.empty() && impl_->active == 0;
+  });
 }
 int ThreadPool::thread_count() const { return impl_ ? (int)impl_->workers.size() : 0; }
 void ThreadPool::drain() {
   if (!impl_) return;
   {
     std::lock_guard<std::mutex> lk(impl_->mtx);
-    std::queue<std::function<void()>> empty;
-    impl_->jobs.swap(empty);
+    std::queue<std::function<void()>> empty_normal, empty_priority;
+    impl_->jobs.swap(empty_normal);
+    impl_->priority_jobs.swap(empty_priority);
     impl_->quitting = true;
   }
   impl_->cv_work.notify_all();

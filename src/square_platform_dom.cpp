@@ -221,7 +221,7 @@ static void dyn_maybe_start_script(Instance* inst, Node* n) {
   if (!url.empty()) {
     inst->loading++;
     std::string u = url;
-    inst->pool.submit([inst, task, u]() {
+    inst->pool.submit_priority([inst, task, u]() {
       HttpResult r = fetch_sync(inst, u, "script");
       bool ok = r.ok && r.status < 400;
       std::string code;
@@ -269,7 +269,7 @@ static void dyn_maybe_start_style_link(Instance* inst, Node* n) {
   }
   inst->loading++;
   std::string u = task->url;
-  inst->pool.submit([inst, task, u]() {
+  inst->pool.submit_priority([inst, task, u]() {
     HttpResult r = fetch_sync(inst, u, "style");
     bool ok = r.ok && r.status < 400;
     {

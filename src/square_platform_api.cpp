@@ -777,6 +777,9 @@ void square_destroy(square_instance* p) {
    * results. ThreadPool's destructor would wait too, but members declared
    * after the pool (js_mtx, fetches) are destroyed before it. */
   inst->pool.wait_idle();
+  /* Fetch workers submit decode jobs before finishing, so drain the decode
+   * pool only after the fetch pool is idle. */
+  inst->decode_pool.wait_idle();
   style_reset_global_state();
   /* free JS values first, then context, then runtime */
   if (inst->jctx) {
@@ -968,7 +971,13 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       return;
     }
     inst->doc->base_url = inst->final_url;
+    {
+      std::lock_guard<std::mutex> lk(inst->images.mtx);
+      inst->images.map.clear();
+      inst->images.requested.clear();
+    }
     inst->images.set_base_url(inst->final_url);
+    install_image_fetch_hook(inst);
     { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
     set_state_public(inst, SQ_STATE_DOCUMENT, 0.2f, "parsed");
     /* styles inline only */
@@ -991,43 +1000,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       for (Node* c : n->children) scan_imgs(c);
     };
     if (inst->doc->root) scan_imgs(inst->doc->root);
-    inst->loading = (int)img_urls.size();
-    for (const auto& iu : img_urls) {
-      inst->pool.submit([inst, iu]() {
-        try {
-          engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
-          HttpResult r = fetch_sync(inst, iu, "image");
-          engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
-                     r.body.size(), r.err.c_str());
-          if (r.ok && r.status < 400) {
-            ImageInfo info;
-            info.url = iu;
-            if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
-              info.decoded = true;
-              inst->images.put(iu, info);
-              inst->dirty = true;
-            } else {
-              ImageInfo bad;
-              bad.failed = true;
-              bad.url = iu;
-              inst->images.put(iu, bad);
-            }
-          } else {
-            ImageInfo bad;
-            bad.failed = true;
-            bad.url = iu;
-            inst->images.put(iu, bad);
-          }
-        } catch (...) {
-          engine_log(2, "[img-fetch] failed with exception: %.70s", iu.c_str());
-          ImageInfo bad;
-          bad.failed = true;
-          bad.url = iu;
-          inst->images.put(iu, bad);
-        }
-        inst->loading--;
-      });
-    }
+    for (const auto& iu : img_urls) request_image_fetch(inst, iu);
     /* still run JS if present */
     set_state_public(inst, SQ_STATE_ASSETS, 0.6f, "assets");
     double last = now_ms();

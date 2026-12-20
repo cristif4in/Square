@@ -55,6 +55,36 @@ double now_ms() {
       .count();
 }
 
+/* Network/subresource pool: image-heavy pages need many concurrent fetches,
+ * so scale above the core count instead of capping at one worker/core. */
+int default_fetch_threads() {
+  if (const char* e = getenv("SQRL_FETCH_THREADS")) {
+    long v = atol(e);
+    if (v > 0) return (int)std::min<long>(v, 128);
+  }
+  long hw = (long)std::thread::hardware_concurrency();
+  if (hw <= 0) hw = 4;
+  long n = hw * 2;
+  if (n < 8) n = 8;
+  if (n > 64) n = 64;
+  return (int)n;
+}
+
+/* Separate decode pool: CPU-heavy image decoding must not occupy fetch
+ * workers or delay subresources the page thread waits on. */
+int default_decode_threads() {
+  if (const char* e = getenv("SQRL_IMAGE_THREADS")) {
+    long v = atol(e);
+    if (v > 0) return (int)std::min<long>(v, 16);
+  }
+  long hw = (long)std::thread::hardware_concurrency();
+  if (hw <= 0) hw = 2;
+  long n = hw / 2;
+  if (n < 2) n = 2;
+  if (n > 4) n = 4;
+  return (int)n;
+}
+
 /* per-resource network logging only while debugging */
 static const bool g_net_dbg = getenv("SQRL_DBG_NET") != nullptr;
 
@@ -653,6 +683,71 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
   }
   return r;
 }
+/* Single-flight async image loader. A fetch claims its URL in ImageCache
+ * before being queued, so preload scanners and layout/paint lazy loads share
+ * one network fetch and one decode per URL. The fetched bytes are decoded on
+ * decode_pool (never on the page thread or a network worker) and image_decode
+ * caches the pixels through image_add_rgba; only the finished ImageInfo is
+ * published into ImageCache for later find()/paint calls to reuse. */
+void install_image_fetch_hook(Instance* inst) {
+  if (!inst) return;
+  inst->images.request_fetch = [inst](const std::string& u) {
+    inst->loading.fetch_add(1);
+    inst->pool.submit([inst, u]() {
+      HttpResult r;
+      try {
+        if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", u.c_str());
+        r = fetch_sync(inst, u, "image");
+        if (g_net_dbg)
+          engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
+                     r.body.size(), r.err.c_str());
+      } catch (...) {
+        engine_log(2, "[img-fetch] failed with exception: %.70s", u.c_str());
+        r = HttpResult();
+        r.err = "image fetch exception";
+      }
+      if (!r.ok || r.status >= 400) {
+        ImageInfo bad;
+        bad.failed = true;
+        bad.url = u;
+        inst->images.put(u, std::move(bad));
+        inst->resources_loaded.fetch_add(1);
+        inst->loading.fetch_sub(1);
+        return;
+      }
+      std::vector<uint8_t> body = std::move(r.body);
+      inst->decode_pool.submit([inst, u, body = std::move(body)]() mutable {
+        try {
+          ImageInfo info;
+          info.url = u;
+          if (image_decode(body, &info.gfx_id, &info.w, &info.h)) {
+            info.decoded = true;
+            inst->images.put(u, std::move(info));
+            inst->dirty = true;
+          } else {
+            ImageInfo bad;
+            bad.failed = true;
+            bad.url = u;
+            inst->images.put(u, std::move(bad));
+          }
+        } catch (...) {
+          engine_log(2, "[img-fetch] decode failed with exception: %.70s", u.c_str());
+          ImageInfo bad;
+          bad.failed = true;
+          bad.url = u;
+          inst->images.put(u, std::move(bad));
+        }
+        inst->resources_loaded.fetch_add(1);
+        inst->loading.fetch_sub(1);
+      });
+    });
+  };
+}
+
+void request_image_fetch(Instance* inst, const std::string& raw_url) {
+  if (inst) inst->images.request(raw_url);
+}
+
 static std::mutex g_iframe_mtx;
 static std::unordered_map<std::string, IframeData*> g_iframes;
 
@@ -1004,33 +1099,7 @@ void page_main(Instance* inst, std::string url) {
   inst->doc->base_url = inst->final_url;
   inst->images.set_base_url(inst->final_url);
   /* lazy image loading: paint/layout requests missing urls on demand */
-  inst->images.request_fetch = [inst](const std::string& u) {
-    inst->loading++;
-    inst->pool.submit([inst, u]() {
-      HttpResult r = fetch_sync(inst, u, "image");
-      if (r.ok && r.status < 400) {
-        ImageInfo info;
-        info.url = u;
-        if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
-          info.decoded = true;
-          inst->images.put(u, info);
-          inst->dirty = true;
-        } else {
-          ImageInfo bad;
-          bad.failed = true;
-          bad.url = u;
-          inst->images.put(u, bad);
-        }
-      } else {
-        ImageInfo bad;
-        bad.failed = true;
-        bad.url = u;
-        inst->images.put(u, bad);
-      }
-      inst->resources_loaded++;
-      inst->loading--;
-    });
-  };
+  install_image_fetch_hook(inst);
   { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
   engine_log(1, "parsed: %d bytes, title='%s'", (int)html.size(), inst->doc->title.c_str());
 
@@ -1072,7 +1141,7 @@ void page_main(Instance* inst, std::string url) {
     if (!css_entries[ei].external) continue;
     inst->loading++;
     std::string uu = css_entries[ei].text;
-    inst->pool.submit([inst, ei, uu, &css_entries]() {
+    inst->pool.submit_priority([inst, ei, uu, &css_entries]() {
       try {
         HttpResult r = fetch_sync(inst, uu, "style");
         if (r.ok && r.status < 400)
@@ -1141,7 +1210,7 @@ void page_main(Instance* inst, std::string url) {
         int fw = ff.weight;
         bool fi = ff.italic;
         ff_pending++;
-        inst->pool.submit([inst, url, fam, fw, fi, &ff_pending]() {
+        inst->pool.submit_priority([inst, url, fam, fw, fi, &ff_pending]() {
           try {
             for (int attempt = 0; attempt < 2 && !inst->cancel; attempt++) {
               HttpResult r = fetch_sync(inst, url, "font");
@@ -1211,7 +1280,6 @@ void page_main(Instance* inst, std::string url) {
         }
       }
     }
-    inst->loading = (int)img_urls.size();
   /* --- iframes: fetch + parse nested documents (static render) --- */
   {
     std::unordered_set<std::string> iframe_urls;
@@ -1226,7 +1294,7 @@ void page_main(Instance* inst, std::string url) {
     if (inst->doc && inst->doc->body) scan_frames(inst->doc->body);
     std::atomic<int> ifr_left{(int)iframe_urls.size()};
     for (auto& iu : iframe_urls) {
-      inst->pool.submit([inst, iu, &ifr_left]() {
+      inst->pool.submit_priority([inst, iu, &ifr_left]() {
         try {
           HttpResult r = fetch_sync(inst, iu, "iframe");
           if (r.ok && r.status < 400 && !r.body.empty()) {
@@ -1244,44 +1312,9 @@ void page_main(Instance* inst, std::string url) {
   }
 
     engine_log(1, "images to load: %d", (int)img_urls.size());
-    for (const auto& iu : img_urls) {
-      inst->pool.submit([inst, iu]() {
-        try {
-          if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
-          HttpResult r = fetch_sync(inst, iu, "image");
-          if (g_net_dbg)
-            engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
-                       r.body.size(), r.err.c_str());
-          if (r.ok && r.status < 400) {
-            ImageInfo info;
-            info.url = iu;
-            if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
-              info.decoded = true;
-              inst->images.put(iu, info);
-              inst->dirty = true;
-            } else {
-              ImageInfo bad;
-              bad.failed = true;
-              bad.url = iu;
-              inst->images.put(iu, bad);
-            }
-          } else {
-            ImageInfo bad;
-            bad.failed = true;
-            bad.url = iu;
-            inst->images.put(iu, bad);
-          }
-        } catch (...) {
-          engine_log(2, "[img-fetch] failed with exception: %.70s", iu.c_str());
-          ImageInfo bad;
-          bad.failed = true;
-          bad.url = iu;
-          inst->images.put(iu, bad);
-        }
-        inst->resources_loaded++;
-        inst->loading--;
-      });
-    }
+    /* request() deduplicates against lazy loads already triggered by the
+     * initial layout/paint and against any decoded/failed cache entries */
+    for (const auto& iu : img_urls) request_image_fetch(inst, iu);
   }
 
   /* --- javascript --- */

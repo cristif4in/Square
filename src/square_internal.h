@@ -634,6 +634,9 @@ class ThreadPool {
   explicit ThreadPool(int n_threads);
   ~ThreadPool();
   void submit(std::function<void()> f);
+  /* queue ahead of normal jobs (styles/fonts/iframes/scripts should not
+   * wait behind a backlog of image fetches) */
+  void submit_priority(std::function<void()> f);
   void wait_idle();
   void drain();                          /* drop pending jobs (shutdown) */
   int  thread_count() const;

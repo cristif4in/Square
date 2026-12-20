@@ -73,7 +73,6 @@ struct ImageCache : ImageCacheView {
   }
   ImageInfo find(const std::string& raw_url) override {
     std::string key = resolve(raw_url);
-    bool fresh = false;
     std::function<void(const std::string&)> fetch_fn;
     {
       std::lock_guard<std::mutex> lk(mtx);
@@ -82,11 +81,32 @@ struct ImageCache : ImageCacheView {
         touch_lru(key);
         return it->second;
       }
-      fresh = requested.insert(key).second;
+      if (!requested.insert(key).second) return ImageInfo{};
       fetch_fn = request_fetch; /* snapshot under lock; invoked unlocked */
+      if (!fetch_fn) { requested.erase(key); return ImageInfo{}; }
     }
-    if (fresh && fetch_fn) fetch_fn(key);
+    fetch_fn(key);
     return ImageInfo{};
+  }
+  /* Preload scanner entry point: atomically claim raw_url only if it has
+   * no cached ImageInfo (decoded or failed) and no fetch is already in
+   * flight. Returns true when a new fetch was scheduled. */
+  bool request(const std::string& raw_url) {
+    std::string key = resolve(raw_url);
+    std::function<void(const std::string&)> fetch_fn;
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      auto it = map.find(key);
+      if (it != map.end()) {
+        touch_lru(key);
+        return false;
+      }
+      if (!requested.insert(key).second) return false;
+      fetch_fn = request_fetch;
+      if (!fetch_fn) { requested.erase(key); return false; }
+    }
+    fetch_fn(key);
+    return true;
   }
   void set_base_url(const std::string& u) {
     std::lock_guard<std::mutex> lk(mtx);
@@ -102,7 +122,8 @@ struct ImageCache : ImageCacheView {
   }
   void put(const std::string& resolved, ImageInfo info) {
     std::lock_guard<std::mutex> lk(mtx);
-    map[resolved] = info;
+    map[resolved] = std::move(info);
+    requested.erase(resolved); /* cached/failed result now owns the claim */
     touch_lru(resolved);
     evict_oldest();
   }
@@ -128,6 +149,9 @@ struct PendingFetch {
   std::vector<uint8_t> body;
 };
 
+int default_fetch_threads();
+int default_decode_threads();
+
 struct Instance {
   std::mutex mtx;                 /* protects doc/root_box/state */
   std::recursive_mutex doc_mtx;   /* serializes DOM tree access (JS thread vs layout); recursive so page JS invoked under doc_mtx (e.g. focus sync in square_send_click) may re-enter bindings on the same thread instead of self-deadlocking */
@@ -148,7 +172,8 @@ struct Instance {
   square_state_fn state_fn = nullptr;
   void* state_ud = nullptr;
 
-  ThreadPool pool;
+  ThreadPool pool;        /* network/subresource fetches */
+  ThreadPool decode_pool; /* CPU image decode, kept off fetch workers */
   CookieJar jar;
   ImageCache images;
 
@@ -240,7 +265,7 @@ struct Instance {
   std::vector<std::string> console_log;
 
   /* stats */
-  int resources_loaded = 0;
+  std::atomic<int> resources_loaded{0};
 
   /* input / navigation queue */
   std::mutex nav_mtx;
@@ -257,8 +282,14 @@ struct Instance {
   std::atomic<bool> nav_busy{false};   /* a navigation join/start is in flight */
   std::atomic<bool> destroying{false}; /* set by square_destroy before joining nav/page threads */
 
-  Instance() : pool(std::max(2, (int)std::thread::hardware_concurrency())) {}
+  Instance() : pool(default_fetch_threads()), decode_pool(default_decode_threads()) {}
 };
+
+/* Install the single-flight image loader used by layout/paint lazy loads and
+ * preload scanners. Fetches run on Instance::pool; decoding runs on
+ * Instance::decode_pool and commits via image_add_rgba + ImageCache::put. */
+void install_image_fetch_hook(Instance* inst);
+void request_image_fetch(Instance* inst, const std::string& raw_url);
 
 /* Internal revision of the latest painted frame; used by the tab IPC loop. */
 inline uint64_t square_frame_version(square_instance* inst) {
