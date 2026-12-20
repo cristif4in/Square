@@ -157,6 +157,7 @@ static std::vector<square_instance*> g_insts;
 /* Log through the host's registered callback when available (the
  * browser's timestamped log), else stderr. */
 static void host_log(square_instance* inst, const std::string& msg) {
+  if (!inst) return;
   square_log_fn fn = nullptr;
   void* ud = nullptr;
   {
@@ -169,6 +170,7 @@ static void host_log(square_instance* inst, const std::string& msg) {
 }
 
 static void mark_dead(square_instance* inst, const char* why) {
+  if (!inst) return;
   if (inst->dead.exchange(true)) return;
   square_state_fn cb = nullptr;
   void* ud = nullptr;
@@ -454,7 +456,11 @@ static bool spawn_tab(square_instance* inst) {
   inst->rfd = out_r;
 #else
   int inpipe[2], outpipe[2];
-  if (pipe(inpipe) != 0 || pipe(outpipe) != 0) return false;
+  if (pipe(inpipe) != 0) return false;
+  if (pipe(outpipe) != 0) {
+    close(inpipe[0]); close(inpipe[1]);
+    return false;
+  }
   pid_t pid = fork();
   if (pid == 0) {
     /* child: wire stdio, apply sandbox limits, drop other fds, exec */
@@ -692,9 +698,13 @@ void square_set_setting(square_instance* p, const char* key, const char* value) 
 const char* square_get_setting(square_instance* p, const char* key) {
   square_instance* inst = as_inst(p);
   if (!inst || !key) return "";
+  /* copy while locked: returning c_str() from the map after unlock can be
+   * invalidated by a concurrent settings write */
+  static thread_local std::string ret;
   std::lock_guard<std::mutex> lk(inst->mtx);
   auto it = inst->settings.find(key);
-  return it == inst->settings.end() ? "" : it->second.c_str();
+  ret = it == inst->settings.end() ? std::string() : it->second;
+  return ret.c_str();
 }
 
 int square_get_thread_count(square_instance* p) {
@@ -760,15 +770,19 @@ void square_wait_state(square_instance* p, int state, int timeout_ms) {
 const char* square_get_title(square_instance* p) {
   square_instance* inst = as_inst(p);
   if (!inst) return "";
+  static thread_local std::string ret;
   std::lock_guard<std::mutex> lk(inst->mtx);
-  return inst->title.c_str();
+  ret = inst->title;
+  return ret.c_str();
 }
 
 const char* square_get_url(square_instance* p) {
   square_instance* inst = as_inst(p);
   if (!inst) return "";
+  static thread_local std::string ret;
   std::lock_guard<std::mutex> lk(inst->mtx);
-  return inst->url.c_str();
+  ret = inst->url;
+  return ret.c_str();
 }
 
 int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
@@ -782,10 +796,12 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
 
 int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride_bytes, int dst_h_px) {
   square_instance* inst = as_inst(p);
-  if (!inst || !dst) return 0;
+  if (!inst || !dst || dst_stride_bytes <= 0 || dst_h_px <= 0) return 0;
   if (!inst->active.load()) remote_note_render(inst);
   std::lock_guard<std::mutex> lk(inst->mtx);
-  if (inst->frame.empty() || inst->frame_w <= 0) return 0;
+  if (inst->frame.empty() || inst->frame_w <= 0 || inst->frame_h <= 0) return 0;
+  size_t need = (size_t)inst->frame_w * 4u * (size_t)inst->frame_h;
+  if (inst->frame.size() < need) return 0;
   int rows = dst_h_px < inst->frame_h ? dst_h_px : inst->frame_h;
   int row_bytes = inst->frame_w * 4;
   if (dst_stride_bytes < row_bytes) row_bytes = dst_stride_bytes;

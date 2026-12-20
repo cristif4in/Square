@@ -22,7 +22,9 @@ struct PaintCtx {
   float alpha = 1;
   LayoutCtx* lc = nullptr;
   const TextSelection* sel = nullptr;
+  int depth = 0; /* box-tree recursion depth guard */
 };
+static const int kMaxPaintDepth = 512;
 
 static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t len, size_t* c0,
                            size_t* c1);
@@ -249,7 +251,9 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
           n->tag != "iframe" && n->tag != "embed" && n->tag != "object") {
         float dx = r.x - f.box->x, dy = r.y - f.box->y;
         offset_box_recursive(f.box, dx, dy);
-        paint_box(f.box, ctx);
+        PaintCtx sub = ctx;
+        sub.depth = ctx.depth + 1;
+        paint_box(f.box, sub);
         offset_box_recursive(f.box, -dx, -dy);
         continue;
       }
@@ -534,6 +538,7 @@ static void paint_form_control(Surface& ts, PaintCtx& ctx, Node* n, ComputedStyl
 }
 
 static void paint_box(Box* b, PaintCtx& ctx) {
+  if (!b || ctx.depth > kMaxPaintDepth) return;
   ComputedStyle* cs = b->cs;
   if (!cs || cs->display == D_NONE) return;
   if (cs->opacity <= 0.001f) return; /* invisible: skips backdrop blur too */
@@ -813,15 +818,17 @@ static void paint_box(Box* b, PaintCtx& ctx) {
    * positioned content (relative in-flow + absolute/fixed) in DOM order,
    * CSS paint order: positioned z-auto boxes paint above normal flow. */
   paint_frags(b, target);
+  PaintCtx child = target;
+  child.depth = ctx.depth + 1;
   std::vector<Box*> positioned_kids;
   for (Box* k : b->kids) {
-    if (k->node && k->node->cs &&
+    if (k && k->node && k->node->cs &&
         (k->node->cs->position == P_RELATIVE || k->node->cs->position == P_STICKY) &&
         (k->node->cs->z_auto && k->node->cs->z_index >= 0)) {
       positioned_kids.push_back(k);
       continue;
     }
-    paint_box(k, target);
+    paint_box(k, child);
   }
 
   /* out of flow children + positioned in-flow, z-sorted then DOM-ordered */
@@ -847,9 +854,9 @@ static void paint_box(Box* b, PaintCtx& ctx) {
     zsort(neg);
     zsort(auto0);
     zsort(pos);
-    for (Box* o : neg) paint_box(o, target);
-    for (Box* o : auto0) paint_box(o, target);
-    for (Box* o : pos) paint_box(o, target);
+    for (Box* o : neg) paint_box(o, child);
+    for (Box* o : auto0) paint_box(o, child);
+    for (Box* o : pos) paint_box(o, child);
   }
 
   target.rc = saved_rc;
@@ -939,6 +946,7 @@ static void draw_scrollbar(Surface& s, const Document* doc, Box* root, float scr
 
 static void paint_document_cpu(Document* doc, Box* root, Surface* s, ImageCacheView* images,
                                float scroll_y, const TextSelection* sel, const Rect* clip) {
+  if (!doc || !s || !s->pix) return;
   g_painted_boxes = g_painted_frags = g_painted_images = 0;
   if (getenv("SQRL_DUMP_TREE") && root)
     dump_box_tree(root, 0, getenv("SQRL_DUMP_DEPTH") ? atoi(getenv("SQRL_DUMP_DEPTH")) : 4);
@@ -966,7 +974,8 @@ static void paint_document_cpu(Document* doc, Box* root, Surface* s, ImageCacheV
    * block clamps how far a sticky box may travel. */
   std::vector<std::pair<Box*, float>> sticky;
   if (root) {
-    std::function<void(Box*)> collect = [&](Box* bx) {
+    std::function<void(Box*, int)> collect = [&](Box* bx, int depth) {
+      if (!bx || depth > kMaxPaintDepth) return;
       if (bx->cs && bx->cs->position == P_STICKY) {
         float em = bx->cs->font_size;
         float vh = (float)s->h;
@@ -996,10 +1005,10 @@ static void paint_document_cpu(Document* doc, Box* root, Surface* s, ImageCacheV
         }
         if (delta != 0) sticky.push_back({bx, delta});
       }
-      for (Box* k : bx->kids) collect(k);
-      for (Box* o : bx->out_of_flow) collect(o);
+      for (Box* k : bx->kids) collect(k, depth + 1);
+      for (Box* o : bx->out_of_flow) collect(o, depth + 1);
     };
-    collect(root);
+    collect(root, 0);
   }
   /* scroll: shift the (read-only) box tree up while painting, restore after.
    * Boxes above the viewport are culled by the clip rect. */
@@ -1057,9 +1066,9 @@ RendererBackend* configured_renderer_backend() {
 
 void paint_document(Document* doc, Box* root, Surface* surface, ImageCacheView* images,
                     float scroll_y, const TextSelection* selection, const Rect* clip) {
-  RendererBackend* backend = surface && surface->renderer
-                                 ? surface->renderer
-                                 : configured_renderer_backend();
+  if (!doc || !surface) return;
+  RendererBackend* backend = surface->renderer ? surface->renderer : configured_renderer_backend();
+  if (!backend) return;
   backend->paint_document(doc, root, surface, images, scroll_y, selection, clip);
 }
 

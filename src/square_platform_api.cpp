@@ -962,6 +962,11 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
     std::string html_snapshot;
     { std::lock_guard<std::mutex> lk(inst->mtx); html_snapshot = inst->pending_html; }
     inst->doc = html_parse_document(html_snapshot);
+    if (!inst->doc) {
+      engine_log(3, "parse failed: document could not be created");
+      set_state_public(inst, SQ_STATE_ERROR, 0, "document parse failed");
+      return;
+    }
     inst->doc->base_url = inst->final_url;
     inst->images.set_base_url(inst->final_url);
     { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
@@ -973,7 +978,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
           if (c->type == N_TEXT) css_parse_stylesheet(c->data, &inst->doc->sheet, inst->vw, inst->vh);
       for (Node* c : n->children) scan(c);
     };
-    scan(inst->doc->root);
+    if (inst->doc->root) scan(inst->doc->root);
     { std::lock_guard<std::recursive_mutex> lk(inst->doc_mtx); refresh_page(inst); }
     /* images async */
     std::unordered_set<std::string> img_urls;
@@ -985,22 +990,40 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       }
       for (Node* c : n->children) scan_imgs(c);
     };
-    scan_imgs(inst->doc->root);
+    if (inst->doc->root) scan_imgs(inst->doc->root);
     inst->loading = (int)img_urls.size();
     for (const auto& iu : img_urls) {
       inst->pool.submit([inst, iu]() {
-        engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
-        HttpResult r = fetch_sync(inst, iu, "image");
-        engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
-                   r.body.size(), r.err.c_str());
-        if (r.ok && r.status < 400) {
-          ImageInfo info;
-          info.url = iu;
-          if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
-            info.decoded = true;
-            inst->images.put(iu, info);
-            inst->dirty = true;
+        try {
+          engine_log(1, "[img-fetch] GET %.70s", iu.c_str());
+          HttpResult r = fetch_sync(inst, iu, "image");
+          engine_log(1, "[img-fetch] ok=%d status=%d size=%zu err=%.60s", (int)r.ok, r.status,
+                     r.body.size(), r.err.c_str());
+          if (r.ok && r.status < 400) {
+            ImageInfo info;
+            info.url = iu;
+            if (image_decode(r.body, &info.gfx_id, &info.w, &info.h)) {
+              info.decoded = true;
+              inst->images.put(iu, info);
+              inst->dirty = true;
+            } else {
+              ImageInfo bad;
+              bad.failed = true;
+              bad.url = iu;
+              inst->images.put(iu, bad);
+            }
+          } else {
+            ImageInfo bad;
+            bad.failed = true;
+            bad.url = iu;
+            inst->images.put(iu, bad);
           }
+        } catch (...) {
+          engine_log(2, "[img-fetch] failed with exception: %.70s", iu.c_str());
+          ImageInfo bad;
+          bad.failed = true;
+          bad.url = iu;
+          inst->images.put(iu, bad);
         }
         inst->loading--;
       });

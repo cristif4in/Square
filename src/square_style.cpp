@@ -1646,7 +1646,8 @@ static void sort_rules(std::vector<MatchedRule>* rules) {
 }
 
 static void compute_style_for(Node* el, const ComputedStyle* parent, const CustomProps* parent_vars,
-                              const StyleSheet& sheet, float rem, int vw, int vh, bool recurse = true);
+                              const StyleSheet& sheet, float rem, int vw, int vh, bool recurse = true,
+                              int depth = 0);
 
 /* parallel style resolution: top-level subtrees under the body are styled
  * concurrently (cascade state only flows downward: inherited props, custom
@@ -2073,7 +2074,7 @@ static void apply_transitions(Node* el, ComputedStyle* cs) {
 }
 
 static void compute_style_for(Node* el, const ComputedStyle* parent, const CustomProps* parent_vars,
-                              const StyleSheet& sheet, float rem, int vw, int vh, bool recurse) {
+                              const StyleSheet& sheet, float rem, int vw, int vh, bool recurse, int depth) {
   /* clear old */
   if (el->cs) { delete el->cs; el->cs = nullptr; }
   ComputedStyle* cs = new ComputedStyle();
@@ -2223,10 +2224,10 @@ static void compute_style_for(Node* el, const ComputedStyle* parent, const Custo
     }
   }
 
-  /* recurse children */
-  if (recurse) {
+  /* recurse children (bounded so hostile nesting cannot overflow the stack) */
+  if (recurse && depth < 512) {
     for (Node* c : el->children) {
-      if (c->type == N_ELEMENT) compute_style_for(c, cs, &own_vars, sheet, rem, vw, vh);
+      if (c->type == N_ELEMENT) compute_style_for(c, cs, &own_vars, sheet, rem, vw, vh, true, depth + 1);
     }
   }
 }
@@ -2253,6 +2254,7 @@ void style_reanimate(Document* doc, int vw, int vh) {
   g_trans_running = false; /* set again below while any transition is in flight */
   g_anim_running = false;
   std::function<void(Node*)> walk = [&](Node* n) {
+    if (!n) return;
     if (n->cs) {
       ResolveCtx rc;
       rc.vars = &doc->root_vars;

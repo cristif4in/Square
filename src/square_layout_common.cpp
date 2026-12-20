@@ -442,29 +442,43 @@ void resolve_box_edges(Box* b, const ComputedStyle* cs, float cw_basis, LayoutCt
 }
 
 void offset_box_recursive(Box* b, float dx, float dy) {
-  b->x += dx;
-  b->y += dy;
-  for (auto* k : b->kids) offset_box_recursive(k, dx, dy);
-  for (auto* o : b->out_of_flow) offset_box_recursive(o, dx, dy);
-  for (auto& f : b->frags) {
-    f.rect.x += dx;
-    f.rect.y += dy;
-    if (f.kind == InlineFrag::F_TEXT) {
-      f.run.x += dx;
-      f.run.y += dy;
+  if (!b) return;
+  /* iterative walk: deeply nested documents must not overflow the stack */
+  std::vector<Box*> stack;
+  stack.push_back(b);
+  while (!stack.empty()) {
+    Box* n = stack.back();
+    stack.pop_back();
+    n->x += dx;
+    n->y += dy;
+    for (auto* k : n->kids) stack.push_back(k);
+    for (auto* o : n->out_of_flow) stack.push_back(o);
+    for (auto& f : n->frags) {
+      f.rect.x += dx;
+      f.rect.y += dy;
+      if (f.kind == InlineFrag::F_TEXT) {
+        f.run.x += dx;
+        f.run.y += dy;
+      }
     }
   }
 }
 
 void free_box_tree(Box* b) {
   if (!b) return;
-  for (auto* k : b->kids) free_box_tree(k);
-  for (auto* o : b->out_of_flow) free_box_tree(o);
-  b->kids.clear();
-  b->out_of_flow.clear();
-  b->frags.clear();
-  if (b->node && b->node->box == b) b->node->box = nullptr;
-  delete b;
+  std::vector<Box*> stack;
+  stack.push_back(b);
+  while (!stack.empty()) {
+    Box* n = stack.back();
+    stack.pop_back();
+    for (auto* k : n->kids) stack.push_back(k);
+    for (auto* o : n->out_of_flow) stack.push_back(o);
+    n->kids.clear();
+    n->out_of_flow.clear();
+    n->frags.clear();
+    if (n->node && n->node->box == n) n->node->box = nullptr;
+    delete n;
+  }
 }
 
 } /* namespace sqrl */
