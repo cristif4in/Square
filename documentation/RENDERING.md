@@ -16,9 +16,13 @@ The paint traversal handles box backgrounds and layered backgrounds, borders, sh
 
 There is one engine renderer backend today: CPU. The `SQRL_RENDERER` value accepts `auto`, `cpu`, and `gpu`, but GPU selection falls back to CPU and logs that GPU drawing is unavailable. Do not interpret the accepted setting as an implemented GPU pipeline.
 
+## Two-stage viewport compositing
+
+Paint targets the layout-resolution `Instance::layout_surface` (`vw x vh` CSS pixels). The device-resolution `Instance::latest` is produced by `composite_surfaces(viewport, zoom_vp, latest, layout_surface)`: the layout surface is transformed by the base viewport scale (`Viewport::viewport_scale()`, covering HiDPI, page zoom and the meta initial scale) combined with the pinch transform from `ZoomViewport`, then blitted with `gfx_blit_matrix`. Because the destination accumulates blends, it is zero-filled before non-identity blits; the identity case (scale 1, no pinch, matching size) is a plain row copy. Pinch zoom, pan and page zoom only need a recomposite (`recomposite_current`) unless layout CSS dimensions changed. The loading placeholder is also device-sized and drops stale layout pixels.
+
 ## Frame lifetime and repaint
 
-`Instance::latest` is protected by `paint_mtx`. Layout/paint refresh increments `frame_version`; browser host clients compare versions to avoid copying unchanged frames. Scroll can update paint using existing layout; selection changes similarly repaint. DOM/style/image/viewport changes can require style and/or layout before paint. Paint must not retain pointers to temporary nodes or boxes beyond the owning document/layout lifetime.
+`Instance::latest` is protected by `paint_mtx`; `Instance::layout_surface` is protected by the same mutex. Layout/paint refresh increments `frame_version`; browser host clients compare versions to avoid copying unchanged frames. Scroll can update paint using existing layout; selection changes similarly repaint. DOM/style/image/viewport changes can require style and/or layout before paint. Paint must not retain pointers to temporary nodes or boxes beyond the owning document/layout lifetime.
 
 ## How to trace a visual bug
 

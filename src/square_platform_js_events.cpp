@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <unordered_map>
 
@@ -323,8 +324,13 @@ void dyn_resources_reset(Instance* inst) {
   inst->window_load_fired = false;
 }
 
+static bool viewport_float_diff(float a, float b, float eps) {
+  return std::fabs(a - b) > eps;
+}
+
 void pump_raf(Instance* inst) {
   JSContext* ctx = inst->jctx;
+  if (!ctx) return;
   std::unordered_map<int, JSValue> fire;
   {
     std::lock_guard<std::mutex> lk(inst->js_mtx);
@@ -342,12 +348,83 @@ void pump_raf(Instance* inst) {
     }
     JS_FreeValue(ctx, fn);
   }
+  /* Push the current layout viewport, DPR, pinch/visual viewport and scroll
+   * values into the JS globals, then dispatch any changed events. */
+  ViewportState vps;
+  viewport_state_snapshot(inst, &vps);
   int scroll_y = inst->scroll_y.load(std::memory_order_relaxed);
-  if (scroll_y != inst->js_scroll_y) {
-    inst->js_scroll_y = scroll_y;
+  bool valid = inst->js_viewport_valid;
+  bool layout_changed = !valid || inst->js_vw != vps.layout_w || inst->js_vh != vps.layout_h;
+  bool dpr_changed = !valid || viewport_float_diff(inst->js_dpr, vps.dpr, 1e-5f);
+  bool vv_geom_changed = !valid ||
+      viewport_float_diff(inst->js_vv_w, vps.vv_width, 1e-4f) ||
+      viewport_float_diff(inst->js_vv_h, vps.vv_height, 1e-4f) ||
+      viewport_float_diff(inst->js_vv_scale, vps.vv_scale, 1e-5f) ||
+      viewport_float_diff(inst->js_vv_dpr, vps.vv_dpr, 1e-5f);
+  bool vv_offset_changed = !valid ||
+      viewport_float_diff(inst->js_vv_x, vps.vv_offset_left, 1e-4f) ||
+      viewport_float_diff(inst->js_vv_y, vps.vv_offset_top, 1e-4f) ||
+      viewport_float_diff(inst->js_vv_page_left, vps.vv_page_left, 1e-4f) ||
+      viewport_float_diff(inst->js_vv_page_top, vps.vv_page_top, 1e-4f);
+  bool scroll_changed = !valid || scroll_y != inst->js_scroll_y;
+
+  if (layout_changed || dpr_changed || vv_geom_changed || vv_offset_changed ||
+      scroll_changed) {
     JSValue g = JS_GetGlobalObject(ctx);
-    JS_SetPropertyStr(ctx, g, "__sq_scroll_y", JS_NewInt32(ctx, scroll_y));
+    auto setnum = [&](const char* name, double v) {
+      JS_SetPropertyStr(ctx, g, name, JS_NewFloat64(ctx, v));
+    };
+    if (layout_changed) {
+      setnum("__sq_vw", (double)vps.layout_w);
+      setnum("__sq_vh", (double)vps.layout_h);
+    }
+    if (dpr_changed) setnum("__sq_dpr", (double)vps.dpr);
+    if (vv_geom_changed || vv_offset_changed) {
+      setnum("__sq_vv_x", (double)vps.vv_offset_left);
+      setnum("__sq_vv_y", (double)vps.vv_offset_top);
+      setnum("__sq_vv_w", (double)vps.vv_width);
+      setnum("__sq_vv_h", (double)vps.vv_height);
+      setnum("__sq_vv_page_left", (double)vps.vv_page_left);
+      setnum("__sq_vv_page_top", (double)vps.vv_page_top);
+      setnum("__sq_vv_scale", (double)vps.vv_scale);
+      setnum("__sq_vv_dpr", (double)vps.vv_dpr);
+    }
+    if (scroll_changed) setnum("__sq_scroll_y", (double)scroll_y);
+    JSValue fn = JS_GetPropertyStr(ctx, g, "__sq_dispatch_viewport_event");
+    auto send = [&](const char* target, const char* type) {
+      if (!JS_IsFunction(ctx, fn)) return;
+      JSValue args[2] = {JS_NewString(ctx, target), JS_NewString(ctx, type)};
+      JSValue r;
+      { PerfScope jsp(g_perf.js_us, perf_js_depth());
+        r = JS_Call(ctx, fn, JS_UNDEFINED, 2, args);
+      }
+      if (JS_IsException(r)) report_js_exception(inst);
+      JS_FreeValue(ctx, r);
+      JS_FreeValue(ctx, args[0]);
+      JS_FreeValue(ctx, args[1]);
+    };
+    inst->js_viewport_valid = true;
+    inst->js_vw = vps.layout_w;
+    inst->js_vh = vps.layout_h;
+    inst->js_dpr = vps.dpr;
+    inst->js_vv_x = vps.vv_offset_left;
+    inst->js_vv_y = vps.vv_offset_top;
+    inst->js_vv_w = vps.vv_width;
+    inst->js_vv_h = vps.vv_height;
+    inst->js_vv_page_left = vps.vv_page_left;
+    inst->js_vv_page_top = vps.vv_page_top;
+    inst->js_vv_scale = vps.vv_scale;
+    inst->js_vv_dpr = vps.vv_dpr;
+    inst->js_scroll_y = scroll_y;
+    if (layout_changed || dpr_changed) send("window", "resize");
+    if (vv_geom_changed) send("visualViewport", "resize");
+    if (vv_offset_changed) send("visualViewport", "scroll");
+    if (scroll_changed) send("window", "scroll");
+    JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, g);
+    /* Layout/DPR/zoom changes also invalidate media queries and observers. */
+    if (layout_changed || dpr_changed || vv_geom_changed || vv_offset_changed)
+      inst->visual_update_pending.store(true, std::memory_order_relaxed);
   }
   if (!inst->has_visual_observers.load(std::memory_order_relaxed) ||
       !inst->visual_update_pending.exchange(false, std::memory_order_relaxed))

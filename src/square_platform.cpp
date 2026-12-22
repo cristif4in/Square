@@ -836,6 +836,133 @@ Surface* iframe_render(const std::string& url, int w, int h) {
   return &d->frame;
 }
 
+void ensure_layout_surface_locked(Instance* inst, int vw, int vh) {
+  if (!inst) return;
+  if (vw < 1) vw = 1;
+  if (vh < 1) vh = 1;
+  Surface& s = inst->layout_surface;
+  if (s.w != vw || s.h != vh || !s.pix) {
+    s.free_pix();
+    s.alloc(vw, vh);
+  }
+}
+
+void composite_surfaces(const Viewport& vp, const ZoomViewport& zv, Surface& dst,
+                        const Surface& src) {
+  if (!src.pix || src.w <= 0 || src.h <= 0) return;
+  int dw = vp.device_width_px(), dh = vp.device_height_px();
+  if (dst.w != dw || dst.h != dh || !dst.pix) {
+    dst.free_pix();
+    dst.alloc(dw, dh);
+  }
+  if (!dst.pix) return;
+  float pinch[6];
+  zv.transform_matrix(pinch);
+  float vs = vp.viewport_scale();
+  bool identity_pinch = !zv.has_zoom() && std::fabs(zv.zoom_factor() - 1.0f) < 1e-5f &&
+                        std::fabs(zv.offset_x()) < 1e-4f && std::fabs(zv.offset_y()) < 1e-4f;
+  if (identity_pinch && std::fabs(vs - 1.0f) < 1e-5f && src.w == dw && src.h == dh) {
+    for (int y = 0; y < dh; y++)
+      memcpy(dst.row32(y), src.row32(y), (size_t)dw * 4u);
+    return;
+  }
+  memset(dst.pix, 0, (size_t)dst.stride * (size_t)dst.h);
+  float mat[6] = {pinch[0] * vs, pinch[1] * vs, pinch[2] * vs,
+                  pinch[3] * vs, pinch[4], pinch[5]};
+  gfx_blit_matrix(dst, src, mat, 0.0f, 0.0f, 1.0f, nullptr);
+}
+
+void composite_locked(Instance* inst) {
+  if (!inst) return;
+  composite_surfaces(inst->viewport, inst->zoom_vp, inst->latest, inst->layout_surface);
+}
+
+void recomposite_current(Instance* inst) {
+  if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  if (!inst->layout_surface.pix) return;
+  composite_locked(inst);
+  inst->frame_version.fetch_add(1, std::memory_order_release);
+  inst->visual_update_pending.store(true, std::memory_order_relaxed);
+}
+
+void viewport_state_snapshot(Instance* inst, ViewportState* out) {
+  if (!out) return;
+  *out = ViewportState{};
+  if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  const Viewport& vp = inst->viewport;
+  const ZoomViewport& zv = inst->zoom_vp;
+  float vs = vp.viewport_scale();
+  ZoomViewport::RectF vv = zv.visual_rect_css(vs);
+  out->vv_offset_left = vv.x;
+  out->vv_offset_top = vv.y;
+  out->vv_width = vv.w;
+  out->vv_height = vv.h;
+  int scroll = inst->scroll_y.load(std::memory_order_relaxed);
+  out->vv_page_left = vv.x;
+  out->vv_page_top = vv.y + (float)scroll;
+  out->vv_scale = vp.initial_scale() * zv.zoom_factor();
+  out->dpr = vp.device_pixel_ratio();
+  out->vv_dpr = out->dpr * out->vv_scale;
+  out->page_zoom = vp.page_zoom();
+  out->hidpi = vp.hidpi_scale_factor();
+  out->pinch_zoom = zv.zoom_factor();
+  out->layout_w = inst->vw;
+  out->layout_h = inst->vh;
+  out->device_w = vp.device_width_px();
+  out->device_h = vp.device_height_px();
+  out->initial_scale = vp.initial_scale();
+  out->user_scalable = vp.user_scalable();
+}
+
+void apply_document_viewport_meta(Instance* inst, Document* doc) {
+  if (!inst) return;
+  ViewportDescription desc = ViewportDescription::defaults();
+  std::string content;
+  bool found = false;
+  if (doc && doc->root) {
+    std::vector<Node*> stack{doc->root};
+    while (!stack.empty() && !found) {
+      Node* n = stack.back();
+      stack.pop_back();
+      if (!n) continue;
+      if (n->type == N_ELEMENT && n->tag == "meta") {
+        const std::string* name = n->attr("name");
+        if (name) {
+          std::string nm;
+          nm.reserve(name->size());
+          for (char c : *name) {
+            if ((unsigned char)c <= 0x20) continue;
+            nm.push_back((char)tolower((unsigned char)c));
+          }
+          if (nm == "viewport") {
+            const std::string* c = n->attr("content");
+            if (c) content = *c;
+            found = true;
+            break;
+          }
+        }
+      }
+      for (size_t i = n->children.size(); i-- > 0;) stack.push_back(n->children[i]);
+    }
+  }
+  if (found) desc = ViewportDescription::parse(content);
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    std::lock_guard<std::mutex> plk(inst->paint_mtx);
+    inst->viewport.set_viewport_description(desc);
+    inst->zoom_vp.reset();
+    inst->zoom_vp.resize_unscaled_viewport((float)inst->viewport.device_width_px(),
+                                           (float)inst->viewport.device_height_px());
+    inst->vw = inst->viewport.layout_width_px();
+    inst->vh = inst->viewport.layout_height_px();
+    inst->frame_version.fetch_add(1, std::memory_order_release);
+  }
+  inst->visual_update_pending.store(true, std::memory_order_relaxed);
+}
+
 static void paint_current_frame(Instance* inst, int vw, int vh) {
   if (!inst || !inst->doc) return;
   inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : vh;
@@ -844,13 +971,11 @@ static void paint_current_frame(Instance* inst, int vw, int vh) {
   if (inst->scroll_y > scroll_max) inst->scroll_y = scroll_max;
   {
     std::lock_guard<std::mutex> plk(inst->paint_mtx);
-    if (inst->latest.w != vw || inst->latest.h != vh) {
-      inst->latest.free_pix();
-      inst->latest.alloc(vw, vh);
-    }
-    if (!getenv("SQRL_NO_PAINT"))
-      paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images, (float)inst->scroll_y,
-                     &inst->sel);
+    ensure_layout_surface_locked(inst, vw, vh);
+    if (!getenv("SQRL_NO_PAINT") && inst->layout_surface.pix)
+      paint_document(inst->doc, inst->root_box, &inst->layout_surface, &inst->images,
+                     (float)inst->scroll_y, &inst->sel);
+    composite_locked(inst);
     inst->frame_version.fetch_add(1, std::memory_order_release);
   }
 }
@@ -1140,6 +1265,7 @@ void page_main(Instance* inst, std::string url) {
     return;
   }
   g_document_node = inst->doc->root;
+  apply_document_viewport_meta(inst, inst->doc);
   perf_milestone(g_perf.parsed_us);
   inst->doc->base_url = inst->final_url;
   inst->images.set_base_url(inst->final_url);
@@ -1540,6 +1666,34 @@ void page_main(Instance* inst, std::string url) {
     JS_SetPropertyStr(inst->jctx, glob, "__sq_vw", JS_NewInt32(inst->jctx, inst->vw));
     JS_SetPropertyStr(inst->jctx, glob, "__sq_vh", JS_NewInt32(inst->jctx, inst->vh));
     {
+      ViewportState vps;
+      viewport_state_snapshot(inst, &vps);
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_dpr", JS_NewFloat64(inst->jctx, vps.dpr));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_x", JS_NewFloat64(inst->jctx, vps.vv_offset_left));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_y", JS_NewFloat64(inst->jctx, vps.vv_offset_top));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_w", JS_NewFloat64(inst->jctx, vps.vv_width));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_h", JS_NewFloat64(inst->jctx, vps.vv_height));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_page_left", JS_NewFloat64(inst->jctx, vps.vv_page_left));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_page_top", JS_NewFloat64(inst->jctx, vps.vv_page_top));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_scale", JS_NewFloat64(inst->jctx, vps.vv_scale));
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_vv_dpr", JS_NewFloat64(inst->jctx, vps.vv_dpr));
+      int scroll0 = inst->scroll_y.load(std::memory_order_relaxed);
+      JS_SetPropertyStr(inst->jctx, glob, "__sq_scroll_y", JS_NewInt32(inst->jctx, scroll0));
+      inst->js_scroll_y = scroll0;
+      inst->js_viewport_valid = true;
+      inst->js_vw = vps.layout_w;
+      inst->js_vh = vps.layout_h;
+      inst->js_dpr = vps.dpr;
+      inst->js_vv_x = vps.vv_offset_left;
+      inst->js_vv_y = vps.vv_offset_top;
+      inst->js_vv_w = vps.vv_width;
+      inst->js_vv_h = vps.vv_height;
+      inst->js_vv_page_left = vps.vv_page_left;
+      inst->js_vv_page_top = vps.vv_page_top;
+      inst->js_vv_scale = vps.vv_scale;
+      inst->js_vv_dpr = vps.vv_dpr;
+    }
+    {
       const char* sch = getenv("SQRL_COLOR_SCHEME");
       JS_SetPropertyStr(inst->jctx, glob, "__sq_color_scheme",
                         JS_NewString(inst->jctx, sch && *sch ? sch : "light"));
@@ -1789,9 +1943,11 @@ js_done:;
         if (inst->root_box) {
           PerfFrameTimer ft;
           std::lock_guard<std::mutex> plk(inst->paint_mtx);
-          if (!getenv("SQRL_NO_PAINT"))
-            paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
+          ensure_layout_surface_locked(inst, inst->vw, inst->vh);
+          if (!getenv("SQRL_NO_PAINT") && inst->layout_surface.pix)
+            paint_document(inst->doc, inst->root_box, &inst->layout_surface, &inst->images,
                            (float)inst->scroll_y, &inst->sel);
+          composite_locked(inst);
           inst->frame_version.fetch_add(1, std::memory_order_release);
           if (!getenv("SQRL_NO_PAINT")) ft.commit();
         }
@@ -1821,13 +1977,11 @@ js_done:;
         if (scroll_max < 0) scroll_max = 0;
         if (inst->scroll_y > scroll_max) inst->scroll_y = scroll_max;
         std::lock_guard<std::mutex> plk(inst->paint_mtx);
-        if (inst->latest.w != vw || inst->latest.h != vh) {
-          inst->latest.free_pix();
-          inst->latest.alloc(vw, vh);
-        }
-        if (!getenv("SQRL_NO_PAINT"))
-          paint_document(inst->doc, inst->root_box, &inst->latest, &inst->images,
+        ensure_layout_surface_locked(inst, vw, vh);
+        if (!getenv("SQRL_NO_PAINT") && inst->layout_surface.pix)
+          paint_document(inst->doc, inst->root_box, &inst->layout_surface, &inst->images,
                          (float)inst->scroll_y, &inst->sel);
+        composite_locked(inst);
         inst->frame_version.fetch_add(1, std::memory_order_release);
         if (!getenv("SQRL_NO_PAINT")) ft.commit();
         inst->visual_update_pending.store(true, std::memory_order_relaxed);

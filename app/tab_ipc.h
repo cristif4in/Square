@@ -34,12 +34,23 @@ enum Cmd : uint32_t {
   CMD_SET_SETTING = 17, /* str key, str value */
   CMD_ACTIVE = 18,    /* i32 active (only the active tab renders/sends frames) */
   CMD_SHUTDOWN = 19,  /* empty: exit cleanly */
+  CMD_SET_HIDPI = 20, /* f32 scale factor */
+  CMD_SET_PAGE_ZOOM = 21, /* f32 zoom (clamped 0.1..10) */
+  CMD_PINCH_ZOOM = 22,    /* f32 zoom, f32 center_x, f32 center_y (device px) */
+  CMD_PINCH_ZOOM_BY = 23, /* f32 magnification, f32 cx, f32 cy */
+  CMD_PINCH_RESET = 24,   /* empty */
+  CMD_PINCH_PAN = 25,     /* sync: u32 seq, f32 dx, f32 dy -> RESULT seq, 0, f32 rem_x, f32 rem_y */
 };
 
 enum Msg : uint32_t {
   MSG_FRAME = 1,   /* i32 w, i32 h, i32 stride, BGRA bytes (stride*h) */
   MSG_META = 2,    /* i32 state, i32 page_w, i32 page_h, i32 scroll,
-                      i32 thread_count, str title, str url */
+                      i32 thread_count, str title, str url,
+                      optional trailing viewport state:
+                      i32 layout_w, i32 layout_h, f32 hidpi, f32 page_zoom,
+                      f32 device_pixel_ratio, f32 vv_offset_left, f32 vv_offset_top,
+                      f32 vv_width, f32 vv_height, f32 vv_page_left,
+                      f32 vv_page_top, f32 vv_scale, f32 vv_dpr */
   MSG_STATE = 3,   /* i32 state, f32 progress, str info */
   MSG_SETTING = 4, /* str key, str value */
   MSG_RESULT = 5,  /* u32 seq, i32 value */

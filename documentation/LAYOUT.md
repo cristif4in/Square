@@ -6,6 +6,10 @@
 
 The central contract: parent code creates/configures a `Box`, setting its border-box origin and width/content width; `layout_element()` resolves edges and content, dispatches by display/type, computes height, and returns it. A box belongs to one layout pass. `layout_document()` creates the root box and updates document/page dimensions; old boxes are released by `free_box_tree` before replacement.
 
+## Layout viewport and page scale
+
+The layout viewport size (`Instance::vw`/`vh`) is derived by `sqrl::Viewport`: device rectangle divided by `device_pixel_ratio * initial_scale`, where `device_pixel_ratio` is the HiDPI scale factor times page zoom (pinch excluded). `<meta name="viewport">` content is parsed by `ViewportDescription` (comma/semicolon separated `key=value` pairs; scales in 0..10, `user-scalable` yes/no or 1/0; initial scale clamped to min/max) and applied before the first style/layout pass, resetting pinch. Resizing the device, changing HiDPI scale or page zoom and loading a new document recompute `vw`/`vh` and request relayout; pinch zoom and pan in `ZoomViewport` never change layout dimensions. Script visual viewport values come from `ZoomViewport::visual_rect_css(viewport_scale)`.
+
 ## Geometry and units
 
 Coordinates are CSS pixels in document/page space. A box stores border-box `x,y,w,h`; `cw,ch` describe content dimensions. Padding and borders are stored separately. Layout helpers resolve `px`, percentages, font-relative units, viewport units, and supported calculated/min/max/clamp forms using `LayoutCtx` (viewport, fonts, image access, and related context).

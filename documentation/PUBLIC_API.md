@@ -14,6 +14,15 @@ States are `IDLE`, `CONNECTING`, `DOCUMENT`, `STYLES`, `ASSETS`, `SCRIPT`, `READ
 
 `square_render_bgra` copies the newest top-down BGRA frame into a caller buffer using caller stride and destination height. `square_save_png` saves viewport or full-page output. `square_set_scroll` updates scroll and repaints. Mouse, click, key, focus traversal, cursor query, and scrollbar APIs route input to engine state. Coordinates are CSS pixels relative to the viewport. Returned click result indicates navigation; key/click results may reflect default prevention or focused dispatch as documented in the header.
 
+Viewport and zoom controls separate layout from pinch scaling:
+
+- `square_set_viewport` / `square_get_viewport`: set the output-device pixel rectangle (default 1280x800); get the layout viewport in CSS pixels, which is `device size / (device_pixel_ratio * initial_scale)`.
+- `square_set_hidpi_scale_factor`, `square_set_page_zoom`: change the non-pinch device pixel ratio (`hidpi * page_zoom`); page zoom is clamped to [0.1, 10] and both trigger relayout of the layout viewport.
+- `square_set_pinch_zoom`, `square_pinch_zoom_by`, `square_reset_pinch_zoom`, `square_pinch_pan`: visual-viewport pinch scale/translation without relayout, clamped to [1, max pinch zoom] and disabled by `user-scalable=no`. Centers and pan deltas are output-device pixels; `square_pinch_pan` reports unconsumed delta for scroll chaining.
+- `square_get_visual_viewport`: offsets, size, page offsets, scale and devicePixelRatio of the visual viewport (layout CSS px except the ratio).
+
+Host input coordinates (mouse/click/cursor/scrollbar APIs) are output-device pixels and are converted to layout CSS pixels internally. Media/viewport meta (`<meta name="viewport">`) is parsed when the document is parsed in both load paths.
+
 Thread safety is function-specific; rendering is documented as callable from any thread, and navigation is asynchronous. Do not retain returned internal string pointers indefinitely across navigation unless the API contract says they are copied.
 
 ## Headless executable

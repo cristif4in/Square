@@ -71,6 +71,7 @@ int g_dib_w = 0, g_dib_h = 0;
 int g_vw = 0, g_vh = 0;
 int g_scroll_y = 0;
 double g_ui_scale = 1.0;
+float g_dpi_scale = 1.0f;
 bool g_pointer_in_page = false;
 DWORD g_last_pointer_activity = 0;
 const UINT_PTR kTimerTick = 1;
@@ -218,6 +219,10 @@ static void tab_activate(size_t i) {
 static void tab_new() {
   Tab t;
   t.inst = square_create();
+  if (t.inst) {
+    if (g_dpi_scale != 1.0f) square_set_hidpi_scale_factor(t.inst, g_dpi_scale);
+    if (g_vw > 0 && g_vh > 0) square_set_viewport(t.inst, g_vw, g_vh);
+  }
   g_tabs().push_back(t);
   tab_activate(g_tabs().size() - 1);
   g_cui.addr_focused = true;
@@ -337,9 +342,51 @@ static void ui_apply_font() {
                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
 }
 
+/* Physical window/DPI helpers. Without DPI awareness Windows virtualizes
+   the window at 96 DPI and bitmap-stretches the whole frame (blurry, oversized
+   page). We render at native device pixels and tell the engine the HiDPI scale
+   so it lays out in CSS px and composites at device resolution. */
+static float win_dpi_scale(HWND hwnd) {
+  typedef UINT (WINAPI *GetDpiForWindowFn)(HWND);
+  static GetDpiForWindowFn get_dpi = (GetDpiForWindowFn)GetProcAddress(
+      GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+  UINT dpi = 0;
+  if (get_dpi && hwnd) dpi = get_dpi(hwnd);
+  if (dpi < 72) {
+    HDC dc = GetDC(nullptr);
+    dpi = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSX) : 96u;
+    if (dc) ReleaseDC(nullptr, dc);
+  }
+  if (dpi < 72) dpi = 96;
+  float s = (float)dpi / 96.0f;
+  if (s < 1.0f) s = 1.0f;
+  if (s > 5.0f) s = 5.0f;
+  return s;
+}
+
+static void enable_dpi_awareness() {
+  typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(HANDLE);
+  HMODULE u32 = GetModuleHandleW(L"user32.dll");
+  auto set_ctx = (SetProcessDpiAwarenessContextFn)GetProcAddress(
+      u32, "SetProcessDpiAwarenessContext");
+  if (set_ctx && set_ctx((HANDLE)(LONG_PTR)-4)) return; /* PER_MONITOR_AWARE_V2 */
+  HMODULE shcore = LoadLibraryW(L"shcore.dll");
+  if (shcore) {
+    typedef HRESULT (WINAPI *SetProcessDpiAwarenessFn)(int);
+    auto set_aware = (SetProcessDpiAwarenessFn)GetProcAddress(
+        shcore, "SetProcessDpiAwareness");
+    if (set_aware && set_aware(2) == 0) return; /* PROCESS_PER_MONITOR_DPI_AWARE */
+  }
+  SetProcessDPIAware();
+}
+
 static void ui_apply_scale(HWND hwnd) {
   const char* v = square_get_setting(nullptr, "ui.scale");
-  double s = v ? std::atof(v) : 1.0;
+  double setting = v ? std::atof(v) : 1.0;
+  if (!(setting >= 1.0)) setting = 1.0;
+  if (setting > 5.0) setting = 5.0;
+  g_dpi_scale = win_dpi_scale(hwnd);
+  double s = setting * (double)g_dpi_scale;
   if (!(s >= 1.0)) s = 1.0;
   if (s > 5.0) s = 5.0;
   if (std::fabs(s - g_ui_scale) < 0.001) return;
@@ -352,7 +399,10 @@ static void ui_apply_scale(HWND hwnd) {
   GetClientRect(hwnd, &rc);
   g_vw = rc.right;
   g_vh = std::max(50, (int)rc.bottom - toolbar_px());
-  for (auto& t : g_tabs()) square_set_viewport(t.inst, g_vw, g_vh);
+  for (auto& t : g_tabs()) {
+    square_set_hidpi_scale_factor(t.inst, g_dpi_scale);
+    square_set_viewport(t.inst, g_vw, g_vh);
+  }
   InvalidateRect(hwnd, nullptr, FALSE);
 }
 
@@ -517,6 +567,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
       g_hwnd = hwnd;
       SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)g_cur_inst());
+      g_dpi_scale = win_dpi_scale(hwnd);
+      for (auto& t : g_tabs()) square_set_hidpi_scale_factor(t.inst, g_dpi_scale);
       ui_apply_font();
       SetTimer(hwnd, kTimerTick, 90, nullptr);
       SetFocus(hwnd);
@@ -539,6 +591,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       cui_ui_resize(g_cui, w, h);
       ui_ensure_dib(w, h);
       InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+    case WM_DPICHANGED: {
+      g_dpi_scale = (float)HIWORD(wp) / 96.0f;
+      if (g_dpi_scale < 1.0f) g_dpi_scale = 1.0f;
+      for (auto& t : g_tabs()) square_set_hidpi_scale_factor(t.inst, g_dpi_scale);
+      RECT* r = (RECT*)lp;
+      if (r) SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
+                          r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+      ui_apply_scale(hwnd);
       return 0;
     }
     case WM_PAINT: {
@@ -771,6 +833,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int run_win32(square_instance* inst, const std::string& url, int vw, int vh) {
+  enable_dpi_awareness();
   Tab t0;
   t0.inst = inst;
   g_tabs().push_back(t0);

@@ -27,7 +27,8 @@ The library can also be embedded directly using `include/square.h`. The browser 
 - `Node` is an element, text, comment, or doctype. Element nodes keep attributes, parent/children, computed style, pseudo styles, current box pointer, and dirty/observer bookkeeping.
 - `ComputedStyle` contains resolved values consumed by layout and paint. CSS strings should not leak into downstream code except where the style model intentionally retains text.
 - `Box` is a per-layout snapshot. It refers back to a node and stores border/content geometry, children, out-of-flow children, fragments, and paint metadata. A relayout rebuilds this tree; do not treat boxes as persistent DOM objects.
-- `Surface` is the BGRA pixel buffer for a painted frame. `Instance::latest` is protected by `paint_mtx`; `frame_version` signals new pixels to hosts.
+- `Viewport` (`src/viewport.h/.cpp`) owns the device rect, HiDPI scale, page zoom and viewport-meta description, and derives layout CSS dimensions. `ZoomViewport` (`src/zoom_viewport.h/.cpp`) owns the pinch scale/translation over the unscaled device viewport and derives visual-viewport rectangles. Both are members of `Instance`.
+- `Surface` is the BGRA pixel buffer for a painted frame. `Instance::layout_surface` holds layout-resolution paint (`vw x vh` CSS px); `Instance::latest` holds the device-sized composited output (base viewport scale + pinch transform). Both are protected by `paint_mtx`; `frame_version` signals new pixels to hosts.
 
 ## Navigation lifecycle
 

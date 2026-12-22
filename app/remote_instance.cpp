@@ -124,7 +124,12 @@ struct square_instance {
 #endif
   /* synchronized state */
   std::mutex mtx;
-  int vw = 1280, vh = 800;
+  int vw = 1280, vh = 800;         /* output-device pixels */
+  int layout_w = 1280, layout_h = 800; /* layout CSS px reported by engine */
+  float hidpi = 1.0f;
+  float page_zoom = 1.0f;
+  float dpr = 1.0f;
+  square_visual_viewport vv{0, 0, 1280, 800, 0, 0, 1, 1};
   std::string ua;
   std::unordered_map<std::string, std::string> settings;
   square_log_fn log_fn = nullptr;
@@ -164,6 +169,7 @@ struct square_instance {
   uint32_t next_seq = 1, pending_seq = 0;
   bool has_result = false;
   int result_val = 0;
+  float result_f1 = 0, result_f2 = 0;
 };
 
 /* Dummy seqs for async query replies (cursor/scrollbar): never used as
@@ -417,6 +423,43 @@ static int call_sync(square_instance* inst, uint32_t type, const std::string& re
   return ok ? v : 0;
 }
 
+/* Variant of call_sync for CMD_PINCH_PAN: the reply carries two trailing f32
+ * values (remaining_x, remaining_y) after the i32 result. */
+static int call_sync_pan(square_instance* inst, float dx, float dy, float* rx,
+                         float* ry, int timeout_ms) {
+  if (rx) *rx = dx;
+  if (ry) *ry = dy;
+  if (inst->dead.load()) return 0;
+  std::lock_guard<std::mutex> call_lk(inst->call_mtx);
+  uint32_t seq;
+  {
+    std::lock_guard<std::mutex> lk(inst->sync_mtx);
+    seq = inst->next_seq++;
+    if (inst->next_seq == 0) inst->next_seq = 1;
+    inst->pending_seq = seq;
+    inst->has_result = false;
+  }
+  std::string payload;
+  put_u32(payload, seq);
+  put_f32(payload, dx);
+  put_f32(payload, dy);
+  if (!send_cmd(inst, CMD_PINCH_PAN, payload)) {
+    std::lock_guard<std::mutex> lk(inst->sync_mtx);
+    inst->pending_seq = 0;
+    return 0;
+  }
+  std::unique_lock<std::mutex> lk(inst->sync_mtx);
+  bool ok = inst->sync_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms),
+                                   [&]() { return inst->has_result || inst->dead.load(); });
+  if (ok && inst->has_result) {
+    if (rx) *rx = inst->result_f1;
+    if (ry) *ry = inst->result_f2;
+  }
+  inst->pending_seq = 0;
+  inst->has_result = false;
+  return ok ? 1 : 0;
+}
+
 static void reader_loop(square_instance* inst) {
   long dbg_frames = 0, dbg_msgs = 0;
   auto dbg_last = std::chrono::steady_clock::now();
@@ -459,11 +502,24 @@ static void reader_loop(square_instance* inst) {
         std::string title, url;
         if (r.i32(state) && r.i32(pw) && r.i32(ph) && r.i32(scroll) && r.i32(threads) &&
             r.str(title) && r.str(url)) {
+          int32_t lw = 0, lh = 0;
+          float hidpi = 0, pzoom = 0, dpr = 0;
+          square_visual_viewport vv{};
+          bool have_vp = r.i32(lw) && r.i32(lh) && r.f32(hidpi) && r.f32(pzoom) &&
+                         r.f32(dpr) && r.f32(vv.offset_left) && r.f32(vv.offset_top) &&
+                         r.f32(vv.width) && r.f32(vv.height) && r.f32(vv.page_left) &&
+                         r.f32(vv.page_top) && r.f32(vv.scale) &&
+                         r.f32(vv.device_pixel_ratio);
           std::lock_guard<std::mutex> lk(inst->mtx);
           inst->state = state;
           inst->page_w = pw; inst->page_h = ph;
           inst->scroll = scroll; inst->threads = threads;
           inst->title = title; inst->url = url;
+          if (have_vp) {
+            inst->layout_w = lw; inst->layout_h = lh;
+            inst->hidpi = hidpi; inst->page_zoom = pzoom; inst->dpr = dpr;
+            inst->vv = vv;
+          }
         }
         break;
       }
@@ -559,6 +615,8 @@ static void reader_loop(square_instance* inst) {
         uint32_t seq = 0;
         int32_t v = 0;
         if (r.u32(seq) && r.i32(v)) {
+          float rf1 = 0, rf2 = 0;
+          bool have_rf = r.remaining() >= 8 && r.f32(rf1) && r.f32(rf2);
           if (seq == kSeqCursor) {
             inst->cursor_cached.store(v);
             std::lock_guard<std::mutex> lk(inst->cursor_query_mtx);
@@ -572,6 +630,7 @@ static void reader_loop(square_instance* inst) {
               std::lock_guard<std::mutex> lk(inst->sync_mtx);
               if (seq == inst->pending_seq) {
                 inst->result_val = v;
+                if (have_rf) { inst->result_f1 = rf1; inst->result_f2 = rf2; }
                 inst->has_result = true;
               }
             }
@@ -733,14 +792,26 @@ static bool spawn_tab(square_instance* inst) {
   {
     std::string pl;
     int vw, vh;
+    float hidpi, pzoom;
     std::string ua;
     std::unordered_map<std::string, std::string> settings;
     {
       std::lock_guard<std::mutex> lk(inst->mtx);
-      vw = inst->vw; vh = inst->vh; ua = inst->ua; settings = inst->settings;
+      vw = inst->vw; vh = inst->vh; hidpi = inst->hidpi; pzoom = inst->page_zoom;
+      ua = inst->ua; settings = inst->settings;
     }
     put_i32(pl, vw); put_i32(pl, vh);
     send_cmd(inst, CMD_VIEWPORT, pl);
+    if (hidpi != 1.0f) {
+      std::string p;
+      put_f32(p, hidpi);
+      send_cmd(inst, CMD_SET_HIDPI, p);
+    }
+    if (pzoom != 1.0f) {
+      std::string p;
+      put_f32(p, pzoom);
+      send_cmd(inst, CMD_SET_PAGE_ZOOM, p);
+    }
     if (!ua.empty()) send_cmd(inst, CMD_SET_UA, ua);
     for (auto& kv : settings) {
       std::string p2;
@@ -873,9 +944,109 @@ void square_set_viewport(square_instance* p, int width, int height) {
 void square_get_viewport(square_instance* p, int* out_w, int* out_h) {
   square_instance* inst = as_inst(p);
   if (!inst) return;
+  int lw = 0, lh = 0;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    lw = inst->layout_w;
+    lh = inst->layout_h;
+  }
+  if (out_w) *out_w = lw;
+  if (out_h) *out_h = lh;
+}
+
+void square_set_hidpi_scale_factor(square_instance* p, float scale_factor) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    inst->hidpi = scale_factor;
+  }
+  if (!inst->dead.load()) {
+    std::string pl;
+    put_f32(pl, scale_factor);
+    send_cmd(inst, CMD_SET_HIDPI, pl);
+  }
+}
+
+float square_get_hidpi_scale_factor(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
   std::lock_guard<std::mutex> lk(inst->mtx);
-  if (out_w) *out_w = inst->vw;
-  if (out_h) *out_h = inst->vh;
+  return inst->hidpi;
+}
+
+float square_get_device_pixel_ratio(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->dpr;
+}
+
+void square_set_page_zoom(square_instance* p, float zoom) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    inst->page_zoom = zoom;
+  }
+  if (!inst->dead.load()) {
+    std::string pl;
+    put_f32(pl, zoom);
+    send_cmd(inst, CMD_SET_PAGE_ZOOM, pl);
+  }
+}
+
+float square_get_page_zoom(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->page_zoom;
+}
+
+void square_set_pinch_zoom(square_instance* p, float zoom, float center_x,
+                           float center_y) {
+  square_instance* inst = as_inst(p);
+  if (!inst || inst->dead.load()) return;
+  std::string pl;
+  put_f32(pl, zoom); put_f32(pl, center_x); put_f32(pl, center_y);
+  send_cmd(inst, CMD_PINCH_ZOOM, pl);
+}
+
+void square_pinch_zoom_by(square_instance* p, float magnification, float center_x,
+                          float center_y) {
+  square_instance* inst = as_inst(p);
+  if (!inst || inst->dead.load()) return;
+  std::string pl;
+  put_f32(pl, magnification); put_f32(pl, center_x); put_f32(pl, center_y);
+  send_cmd(inst, CMD_PINCH_ZOOM_BY, pl);
+}
+
+void square_reset_pinch_zoom(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst || inst->dead.load()) return;
+  send_cmd(inst, CMD_PINCH_RESET, std::string());
+}
+
+void square_pinch_pan(square_instance* p, float dx, float dy, float* remaining_x,
+                      float* remaining_y) {
+  square_instance* inst = as_inst(p);
+  float rx = dx, ry = dy;
+  if (inst) call_sync_pan(inst, dx, dy, &rx, &ry, 2000);
+  if (remaining_x) *remaining_x = rx;
+  if (remaining_y) *remaining_y = ry;
+}
+
+void square_get_visual_viewport(square_instance* p, square_visual_viewport* out) {
+  if (!out) return;
+  square_instance* inst = as_inst(p);
+  if (!inst) {
+    memset(out, 0, sizeof(*out));
+    out->scale = 1.0f;
+    out->device_pixel_ratio = 1.0f;
+    return;
+  }
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  *out = inst->vv;
 }
 
 void square_set_user_agent(square_instance* p, const char* ua) {

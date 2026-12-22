@@ -17,7 +17,7 @@ This index covers project-owned files outside `thirdparty/`. It groups related f
 - `app/browser_main.cpp`: host entry point, CLI, logging, tab setup.
 - `app/browser_win32.cpp`: Windows window/event/paint backend.
 - `app/browser_x11.cpp`: Linux X11 backend.
-- `app/cui_browser_ui.cpp`, `.h`: browser chrome UI and CUI integration.
+- `app/cui_browser_ui.cpp`, `.h`: browser interface UI and CUI integration.
 - `app/remote_instance.cpp`: browser-host implementation of public API through IPC.
 - `app/tab_main.cpp`: engine tab process command loop and frame publishing.
 - `app/tab_ipc.h`: wire IDs, framing and binary read/write helpers.
@@ -29,6 +29,8 @@ This index covers project-owned files outside `thirdparty/`. It groups related f
 - `src/square_platform_internal.h`: instance state, caches, queues, threads and platform cross-file declarations.
 - `src/square_platform.cpp`: instance lifecycle, navigation, resource orchestration, refresh and page event loop.
 - `src/square_platform_api.cpp`: exported C API implementation and input/hit-testing/selection.
+- `src/viewport.h`, `src/viewport.cpp`: browser/layout viewport model: device rect, HiDPI scale, page zoom, viewport-meta parsing (`ViewportDescription`) and derived layout CSS dimensions (`Viewport`).
+- `src/zoom_viewport.h`, `src/zoom_viewport.cpp`: pinch/visual viewport model: uniform scale + translation, zoom about a center, clamping to the unscaled viewport, pan with leftover-delta reporting, and the visual rect in CSS pixels (`ZoomViewport`).
 - `src/square_platform_dom.cpp`: DOM native mutation and dynamic subresource hooks.
 - `src/square_platform_js.cpp`: QuickJS initialization, module loading, native bindings, and JS prelude.
 - `src/square_platform_js_events.cpp`: page event-loop JS pumps, timers, fetch delivery, and dynamic script/style completion.
@@ -93,6 +95,8 @@ Flame is C code compiled into the QuickJS integration path; architecture support
 | Add JS DOM method | `square_platform_js.cpp` | `square_platform_dom.cpp`, event loop dirty handling |
 | Add resource type | `square_platform.cpp` | `square_net.cpp`, cache/decode module, JS hook if dynamic |
 | Add public operation | `include/square.h`, `square_platform_api.cpp` | IPC files for browser host |
+| Change viewport meta/page zoom/HiDPI | `src/viewport.h/.cpp`, `square_platform_api.cpp` | `apply_document_viewport_meta`, `square_platform.cpp` |
+| Change pinch/visual viewport | `src/zoom_viewport.h/.cpp` | `square_platform_api.cpp`, `square_platform.cpp` recomposite |
 | Change browser tab/UI | `app/*` | IPC/API, relevant OS backend |
 | Change pixels/blending | `square_layout_paint.cpp`, `square_gfx.cpp` | layout geometry and frame copy |
 | Add translation unit | source file | all explicit source/link lists in build scripts |

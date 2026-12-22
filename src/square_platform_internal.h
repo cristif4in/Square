@@ -2,6 +2,8 @@
 #pragma once
 
 #include "square_internal.h"
+#include "viewport.h"
+#include "zoom_viewport.h"
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -160,7 +162,9 @@ struct Instance {
   std::atomic<bool> dirty{false}; /* DOM/style changed to relayout */
   std::atomic<bool> force_full_style{false}; /* :hover changed: descendants need full restyle */
   std::atomic<int> loading{0};    /* pending resource fetches */
-  int vw = 1280, vh = 800;
+  Viewport viewport;               /* device rect, HiDPI/page zoom, viewport meta */
+  ZoomViewport zoom_vp;            /* pinch/visual viewport transform */
+  int vw = 1280, vh = 800;         /* layout viewport size in CSS px */
   std::atomic<int> scroll_y{0};   /* current scroll offset (page coords); UI + page threads */
   std::atomic<bool> visual_update_pending{false}; /* layout/scroll/viewport invalidated observers */
   std::atomic<bool> has_visual_observers{false};  /* page uses Resize/IntersectionObserver or matchMedia */
@@ -191,7 +195,8 @@ struct Instance {
   std::string final_script_url;
   std::string pending_html;      /* for load_html */
 
-  Surface latest;                 /* latest painted frame (viewport-sized or full) */
+  Surface latest;                 /* latest composited frame (device-sized) */
+  Surface layout_surface;         /* layout-resolution paint target (layout CSS px) */
   std::mutex paint_mtx;
   std::atomic<uint64_t> frame_version{0}; /* increments whenever latest pixels may change */
   int page_h = 0;
@@ -260,6 +265,12 @@ struct Instance {
   std::vector<JSValue> pending_rejections; /* unhandled-rejection reports awaiting dispatch (js_mtx) */
   double js_epoch = 0;
   int js_scroll_y = 0; /* last __sq_scroll_y synced into the JS context (JS thread) */
+  bool js_viewport_valid = false;
+  int js_vw = -1, js_vh = -1;
+  float js_dpr = 1;
+  float js_vv_x = 0, js_vv_y = 0, js_vv_w = 0, js_vv_h = 0, js_vv_scale = 1;
+  float js_vv_page_left = 0, js_vv_page_top = 0;
+  float js_vv_dpr = 1;
   bool js_ready = false;
   std::vector<JSValue> raf_queue;
   int raf_id = 1;
@@ -285,7 +296,10 @@ struct Instance {
   std::atomic<bool> nav_busy{false};   /* a navigation join/start is in flight */
   std::atomic<bool> destroying{false}; /* set by square_destroy before joining nav/page threads */
 
-  Instance() : pool(default_fetch_threads()), decode_pool(default_decode_threads()) {}
+  Instance() : pool(default_fetch_threads()), decode_pool(default_decode_threads()) {
+    zoom_vp.resize_unscaled_viewport((float)viewport.device_width_px(),
+                                     (float)viewport.device_height_px());
+  }
 };
 
 /* Install the single-flight image loader used by layout/paint lazy loads and
@@ -331,6 +345,33 @@ void report_js_exception(Instance* inst);
 JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue make_console(Instance* inst);
 void refresh_page(Instance* inst);
+/* Snapshot of the viewport/zoom state for public getters and the JS viewport
+ * pump. All coordinates are layout/CSS px unless noted. */
+struct ViewportState {
+  float vv_offset_left = 0, vv_offset_top = 0;
+  float vv_width = 0, vv_height = 0;
+  float vv_page_left = 0, vv_page_top = 0;
+  float vv_scale = 1;
+  float vv_dpr = 1;
+  float dpr = 1;
+  float page_zoom = 1, hidpi = 1, pinch_zoom = 1;
+  int layout_w = 1280, layout_h = 800;
+  int device_w = 1280, device_h = 800;
+  float initial_scale = 1;
+  bool user_scalable = true;
+};
+void viewport_state_snapshot(Instance* inst, ViewportState* out);
+/* Parse the document's <meta name="viewport"> (if any) and apply it before
+ * initial style/layout, resetting the pinch transform. */
+void apply_document_viewport_meta(Instance* inst, Document* doc);
+/* Rendering pipeline helpers. *_locked variants require inst->paint_mtx. */
+void ensure_layout_surface_locked(Instance* inst, int vw, int vh);
+void composite_surfaces(const Viewport& vp, const ZoomViewport& zv, Surface& dst,
+                        const Surface& src);
+void composite_locked(Instance* inst);
+/* Re-composite the existing layout surface after a pinch/zoom/pan change
+ * (no relayout) and publish a new frame version. */
+void recomposite_current(Instance* inst);
 /* Re-run the hit test at the last pointer position after a layout change, so
  * :hover follows the element that is now under a still pointer. */
 void sqrl_refresh_hover(Instance* inst);

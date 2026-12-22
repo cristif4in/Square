@@ -25,7 +25,7 @@ BEFORE STARTING THE BROWSER.
 - Understand a page load: Architecture → HTML/DOM → Networking → JavaScript.
 - Change a CSS property: CSS → Layout or Rendering depending on the property.
 - Add a layout feature: Layout → CSS → Rendering.
-- Change browser chrome or tabs: App/IPC → Public API.
+- Change browser interface or tabs: App/IPC → Public API.
 - Build or diagnose CI: Build → Source map.
 
 ## Scope and accuracy

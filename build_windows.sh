@@ -81,7 +81,7 @@ $ZIG cc -target $T -O2 -c thirdparty/fonts_embed.c -o $OUT/fonts_embed.o
 
 echo "[7/8] engine modules (C++)"
 CXXFLAGS="-std=c++17 -O2 -DSQUARE_BUILD_DLL -Iinclude -Isrc -Ithirdparty -I$WEBP/src -I$ZLIB -I$BROTLI/c/include -Ithirdparty/CUI/include"
-for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api EventStateManager; do
+for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api viewport zoom_viewport EventStateManager; do
   $ZIG c++ -target $T $CXXFLAGS -c src/$f.cpp -o $OUT/$f.o
 done
 $ZIG c++ -target $T $CXXFLAGS -c app/cui_browser_ui.cpp -o $OUT/cui_browser_ui.o
@@ -93,7 +93,7 @@ $ZIG c++ -target $T -std=c++17 -O2 -Iinclude -c app/tab_main.cpp -o $OUT/tab_mai
 
 echo "[8/8] square.dll + executables"
 $ZIG c++ -target $T -shared -o $OUT/square.dll \
-  $OUT/qjs_*.o $OUT/z_*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/fonts_embed.o $OUT/square_*.o \
+  $OUT/qjs_*.o $OUT/z_*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/fonts_embed.o $OUT/square_*.o $OUT/viewport.o $OUT/zoom_viewport.o \
   -static-libgcc -static-libstdc++ -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lm
 $ZIG dlltool -d $OUT/square.def -l $OUT/libsquare.a -m i386:x86-64
 $ZIG c++ -target $T -std=c++17 -O2 -Iinclude $OUT/engine_main.o $OUT/libsquare.a -o $OUT/square_engine.exe -lws2_32 -lcrypt32 -ladvapi32 -lsecur32 -lwsock32 -lm

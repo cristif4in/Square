@@ -166,6 +166,10 @@ int main(int argc, char** argv) {
   std::thread poller([&]() {
     int last_state = -99, last_pw = -1, last_ph = -1, last_scroll = -99, last_threads = -1;
     std::string last_title("\x01"), last_url("\x01"), last_scale("\x01");
+    int last_lw = -1, last_lh = -1;
+    float last_hidpi = -1, last_pzoom = -1, last_dpr = -1;
+    square_visual_viewport last_vv{};
+    bool last_vv_valid = false;
     int stats_ticks = 0;
     while (!poll_stop.load()) {
       int state = square_get_state(inst);
@@ -181,14 +185,41 @@ int main(int argc, char** argv) {
       if (poll_stop.load()) break;
       int scroll = square_get_scroll(inst);
       int threads = square_get_thread_count(inst);
+      int lw = 0, lh = 0;
+      square_get_viewport(inst, &lw, &lh);
+      float hidpi = square_get_hidpi_scale_factor(inst);
+      float pzoom = square_get_page_zoom(inst);
+      float dpr = square_get_device_pixel_ratio(inst);
+      square_visual_viewport vv{};
+      square_get_visual_viewport(inst, &vv);
+      auto fdiff = [](float a, float b) {
+        return !(a - b < 1e-4f && b - a < 1e-4f);
+      };
+      bool vv_changed = !last_vv_valid ||
+          fdiff(vv.offset_left, last_vv.offset_left) ||
+          fdiff(vv.offset_top, last_vv.offset_top) ||
+          fdiff(vv.width, last_vv.width) || fdiff(vv.height, last_vv.height) ||
+          fdiff(vv.page_left, last_vv.page_left) || fdiff(vv.page_top, last_vv.page_top) ||
+          fdiff(vv.scale, last_vv.scale) ||
+          fdiff(vv.device_pixel_ratio, last_vv.device_pixel_ratio);
       if (state != last_state || title != last_title || url != last_url ||
-          pw != last_pw || ph != last_ph || scroll != last_scroll || threads != last_threads) {
+          pw != last_pw || ph != last_ph || scroll != last_scroll || threads != last_threads ||
+          lw != last_lw || lh != last_lh || fdiff(hidpi, last_hidpi) ||
+          fdiff(pzoom, last_pzoom) || fdiff(dpr, last_dpr) || vv_changed) {
         last_state = state; last_title = title; last_url = url;
         last_pw = pw; last_ph = ph; last_scroll = scroll; last_threads = threads;
+        last_lw = lw; last_lh = lh; last_hidpi = hidpi; last_pzoom = pzoom; last_dpr = dpr;
+        last_vv = vv; last_vv_valid = true;
         std::string pl;
         put_i32(pl, state); put_i32(pl, pw); put_i32(pl, ph);
         put_i32(pl, scroll); put_i32(pl, threads);
         put_str(pl, title); put_str(pl, url);
+        put_i32(pl, lw); put_i32(pl, lh);
+        put_f32(pl, hidpi); put_f32(pl, pzoom); put_f32(pl, dpr);
+        put_f32(pl, vv.offset_left); put_f32(pl, vv.offset_top);
+        put_f32(pl, vv.width); put_f32(pl, vv.height);
+        put_f32(pl, vv.page_left); put_f32(pl, vv.page_top);
+        put_f32(pl, vv.scale); put_f32(pl, vv.device_pixel_ratio);
         tick_meta++;
         send_msg(MSG_META, pl);
       }
@@ -279,6 +310,19 @@ int main(int argc, char** argv) {
         case CMD_SCROLLBAR_DRAG:
           if (r.u32(seq) && r.i32(iv)) reply(square_scrollbar_drag(inst, iv));
           break;
+        case CMD_PINCH_PAN: {
+          float dx = 0, dy = 0, rx = 0, ry = 0;
+          if (r.u32(seq) && r.f32(dx) && r.f32(dy)) {
+            square_pinch_pan(inst, dx, dy, &rx, &ry);
+            std::string pl;
+            put_u32(pl, seq);
+            put_i32(pl, 0);
+            put_f32(pl, rx);
+            put_f32(pl, ry);
+            send_msg(MSG_RESULT, pl);
+          }
+          break;
+        }
         case CMD_SAVE_PNG: {
           int32_t full = 0;
           if (r.u32(seq) && r.i32(full) && r.str(s1))
@@ -346,7 +390,8 @@ int main(int argc, char** argv) {
       };
       if (it.type == CMD_CLICK || it.type == CMD_KEY || it.type == CMD_FOCUS_NEXT ||
           it.type == CMD_CURSOR_AT || it.type == CMD_SCROLLBAR_HIT ||
-          it.type == CMD_SCROLLBAR_DRAG || it.type == CMD_SAVE_PNG) {
+          it.type == CMD_SCROLLBAR_DRAG || it.type == CMD_SAVE_PNG ||
+          it.type == CMD_PINCH_PAN) {
         { std::lock_guard<std::mutex> lk(sync_mtx); sync_queue.push_back(it); }
         sync_cv.notify_one();
         continue;
@@ -392,6 +437,27 @@ int main(int argc, char** argv) {
           break;
         case CMD_SET_SETTING:
           if (r.str(s1) && r.str(s2)) square_set_setting(inst, s1.c_str(), s2.c_str());
+          break;
+        case CMD_SET_HIDPI:
+          if (r.f32(fx)) square_set_hidpi_scale_factor(inst, fx);
+          break;
+        case CMD_SET_PAGE_ZOOM:
+          if (r.f32(fx)) square_set_page_zoom(inst, fx);
+          break;
+        case CMD_PINCH_ZOOM: {
+          float zoom = 0, cx = 0, cy = 0;
+          if (r.f32(zoom) && r.f32(cx) && r.f32(cy))
+            square_set_pinch_zoom(inst, zoom, cx, cy);
+          break;
+        }
+        case CMD_PINCH_ZOOM_BY: {
+          float mag = 0, cx = 0, cy = 0;
+          if (r.f32(mag) && r.f32(cx) && r.f32(cy))
+            square_pinch_zoom_by(inst, mag, cx, cy);
+          break;
+        }
+        case CMD_PINCH_RESET:
+          square_reset_pinch_zoom(inst);
           break;
         case CMD_ACTIVE:
           if (r.i32(iv)) active = iv != 0;

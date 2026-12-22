@@ -26,6 +26,8 @@ A DOM mutation must preserve node ownership, mark the right state dirty, and arr
 
 ## Exposed surface and known shims
 
+Viewport globals are live: `innerWidth`, `innerHeight`, `outerWidth`, `outerHeight`, `devicePixelRatio`, `screen.width/height/availWidth/availHeight/orientation` and `visualViewport` (`SQVisualViewport`, an `EventTarget` with live getters `width`, `height`, `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `scale`, `devicePixelRatio`). The page loop pump (`pump_raf`) snapshots the engine viewport state, updates `__sq_vw/vh`, `__sq_dpr`, `__sq_vv_*` and `__sq_scroll_y`, and dispatches `resize`/`scroll` on `window` and `visualViewport` only when the corresponding value changed; layout, DPR and visual-viewport changes also refresh observers and media queries.
+
 The prelude implements common DOM/event/focus/forms/scroll/history behavior and shims for APIs used by pages. `ResizeObserver` and `IntersectionObserver` are present as JS classes driven by native/page visual updates. Some API objects are intentionally no-op or simplified. Examples visible in the prelude include simplified `requestIdleCallback`, animation behavior, `AbortController`/signals, XHR, and popup handling. Inspect the specific binding before assuming cancellation, streaming, security origins, or full event semantics.
 
 ## Dialog, popover and fullscreen subset

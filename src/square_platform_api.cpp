@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <new>
@@ -768,6 +770,31 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 using namespace sqrl;
 static Instance* as_inst(square_instance* p) { return (Instance*)p; }
 
+/* Host input arrives in output/device pixels. Hit testing, selection and
+ * scrollbar interactions run in layout CSS pixels, so undo the pinch
+ * transform (ZoomViewport) and the non-pinch viewport scale. */
+static void output_to_layout(Instance* inst, float x, float y, float* lx, float* ly) {
+  if (!inst) {
+    if (lx) *lx = x;
+    if (ly) *ly = y;
+    return;
+  }
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  float vs = inst->viewport.viewport_scale();
+  if (!(vs > 0.0f)) vs = 1.0f;
+  if (lx) *lx = inst->zoom_vp.inverse_x(x) / vs;
+  if (ly) *ly = inst->zoom_vp.inverse_y(y) / vs;
+}
+
+static int scrollbar_hit_layout_x(Instance* inst, float layout_x) {
+  if (!inst || !inst->doc || !inst->root_box) return 0;
+  float ty = 0, th = 0;
+  float w = scrollbar_metrics(inst->doc, (float)inst->vh, (float)inst->page_h,
+                              (float)inst->scroll_y, &ty, &th);
+  if (w <= 0) return 0;
+  return layout_x >= (float)inst->vw - w ? 1 : 0;
+}
+
 square_instance* square_create(void) {
   net_init();
   Instance* inst = new Instance();
@@ -840,6 +867,7 @@ void square_destroy(square_instance* p) {
   {
     std::lock_guard<std::mutex> plk(inst->paint_mtx);
     inst->latest.free_pix();
+    inst->layout_surface.free_pix();
   }
   image_cache_clear();
   delete inst;
@@ -851,23 +879,206 @@ void square_set_viewport(square_instance* p, int width, int height) {
   bool changed = false;
   {
     std::lock_guard<std::mutex> lk(inst->mtx);
-    if (inst->vw != width || inst->vh != height) {
-      inst->vw = width;
-      inst->vh = height;
-      changed = true;
-    }
+    std::lock_guard<std::mutex> plk(inst->paint_mtx);
+    int old_dw = inst->viewport.device_width_px();
+    int old_dh = inst->viewport.device_height_px();
+    int old_vw = inst->vw, old_vh = inst->vh;
+    inst->viewport.set_device_size((float)width, (float)height);
+    int dw = inst->viewport.device_width_px();
+    int dh = inst->viewport.device_height_px();
+    inst->zoom_vp.resize_unscaled_viewport((float)dw, (float)dh);
+    inst->vw = inst->viewport.layout_width_px();
+    inst->vh = inst->viewport.layout_height_px();
+    changed = old_dw != dw || old_dh != dh || old_vw != inst->vw || old_vh != inst->vh;
   }
   if (changed) {
     if (inst->doc) inst->dirty = true;
     inst->frame_version.fetch_add(1, std::memory_order_release);
+    inst->visual_update_pending.store(true, std::memory_order_relaxed);
   }
 }
 
 void square_get_viewport(square_instance* p, int* out_w, int* out_h) {
   Instance* inst = as_inst(p);
   if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
   if (out_w) *out_w = inst->vw;
   if (out_h) *out_h = inst->vh;
+}
+
+void square_set_hidpi_scale_factor(square_instance* p, float scale_factor) {
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    std::lock_guard<std::mutex> plk(inst->paint_mtx);
+    float old_hidpi = inst->viewport.hidpi_scale_factor();
+    int old_vw = inst->vw, old_vh = inst->vh;
+    inst->viewport.set_hidpi_scale_factor(scale_factor);
+    int dw = inst->viewport.device_width_px();
+    int dh = inst->viewport.device_height_px();
+    inst->zoom_vp.resize_unscaled_viewport((float)dw, (float)dh);
+    inst->vw = inst->viewport.layout_width_px();
+    inst->vh = inst->viewport.layout_height_px();
+    changed = old_vw != inst->vw || old_vh != inst->vh ||
+              std::fabs(inst->viewport.hidpi_scale_factor() - old_hidpi) > 1e-6f;
+  }
+  if (changed) {
+    if (inst->doc) inst->dirty = true;
+    inst->frame_version.fetch_add(1, std::memory_order_release);
+    inst->visual_update_pending.store(true, std::memory_order_relaxed);
+  }
+}
+
+float square_get_hidpi_scale_factor(square_instance* p) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->viewport.hidpi_scale_factor();
+}
+
+float square_get_device_pixel_ratio(square_instance* p) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->viewport.device_pixel_ratio();
+}
+
+void square_set_page_zoom(square_instance* p, float zoom) {
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    std::lock_guard<std::mutex> plk(inst->paint_mtx);
+    if (inst->viewport.set_page_zoom(zoom)) {
+      inst->vw = inst->viewport.layout_width_px();
+      inst->vh = inst->viewport.layout_height_px();
+      changed = true;
+    }
+  }
+  if (changed) {
+    if (inst->doc) inst->dirty = true;
+    inst->frame_version.fetch_add(1, std::memory_order_release);
+    inst->visual_update_pending.store(true, std::memory_order_relaxed);
+  }
+}
+
+float square_get_page_zoom(square_instance* p) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 1.0f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->viewport.page_zoom();
+}
+
+static void apply_pinch_zoom_locked(Instance* inst, float target, float center_x,
+                                    float center_y) {
+  float maxz = inst->viewport.max_pinch_zoom();
+  if (!inst->viewport.user_scalable()) maxz = 1.0f;
+  if (!(maxz >= 1.0f)) maxz = 1.0f;
+  if (!std::isfinite(target)) target = 1.0f;
+  if (target < 1.0f) target = 1.0f;
+  if (target > maxz) target = maxz;
+  if (target <= 1.0f + 1e-4f)
+    inst->zoom_vp.reset();
+  else
+    inst->zoom_vp.set_zoom(target, center_x, center_y);
+}
+
+static bool pinch_changed(const Instance* inst, float old_scale, float old_tx,
+                          float old_ty) {
+  return std::fabs(inst->zoom_vp.zoom_factor() - old_scale) > 1e-5f ||
+         std::fabs(inst->zoom_vp.offset_x() - old_tx) > 1e-3f ||
+         std::fabs(inst->zoom_vp.offset_y() - old_ty) > 1e-3f;
+}
+
+static void finish_pinch_locked(Instance* inst, bool changed) {
+  if (!changed) return;
+  composite_locked(inst);
+  inst->frame_version.fetch_add(1, std::memory_order_release);
+  inst->visual_update_pending.store(true, std::memory_order_relaxed);
+}
+
+void square_set_pinch_zoom(square_instance* p, float zoom, float center_x,
+                           float center_y) {
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  float os = inst->zoom_vp.zoom_factor();
+  float ox = inst->zoom_vp.offset_x();
+  float oy = inst->zoom_vp.offset_y();
+  apply_pinch_zoom_locked(inst, zoom, center_x, center_y);
+  finish_pinch_locked(inst, pinch_changed(inst, os, ox, oy));
+}
+
+void square_pinch_zoom_by(square_instance* p, float magnification, float center_x,
+                          float center_y) {
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  if (!std::isfinite(magnification) || magnification <= 0.0f) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  float os = inst->zoom_vp.zoom_factor();
+  float ox = inst->zoom_vp.offset_x();
+  float oy = inst->zoom_vp.offset_y();
+  float target = os * magnification;
+  apply_pinch_zoom_locked(inst, target, center_x, center_y);
+  finish_pinch_locked(inst, pinch_changed(inst, os, ox, oy));
+}
+
+void square_reset_pinch_zoom(square_instance* p) {
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  float os = inst->zoom_vp.zoom_factor();
+  float ox = inst->zoom_vp.offset_x();
+  float oy = inst->zoom_vp.offset_y();
+  inst->zoom_vp.reset();
+  finish_pinch_locked(inst, pinch_changed(inst, os, ox, oy));
+}
+
+void square_pinch_pan(square_instance* p, float dx, float dy, float* remaining_x,
+                      float* remaining_y) {
+  Instance* inst = as_inst(p);
+  if (!inst) {
+    if (remaining_x) *remaining_x = dx;
+    if (remaining_y) *remaining_y = dy;
+    return;
+  }
+  float rx = dx, ry = dy;
+  bool changed = false;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    std::lock_guard<std::mutex> plk(inst->paint_mtx);
+    float os = inst->zoom_vp.zoom_factor();
+    float ox = inst->zoom_vp.offset_x();
+    float oy = inst->zoom_vp.offset_y();
+    inst->zoom_vp.pan_with_device_scroll(dx, dy, &rx, &ry);
+    changed = pinch_changed(inst, os, ox, oy);
+    finish_pinch_locked(inst, changed);
+  }
+  if (remaining_x) *remaining_x = rx;
+  if (remaining_y) *remaining_y = ry;
+}
+
+void square_get_visual_viewport(square_instance* p, square_visual_viewport* out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+  Instance* inst = as_inst(p);
+  if (!inst) return;
+  ViewportState vps;
+  viewport_state_snapshot(inst, &vps);
+  out->offset_left = vps.vv_offset_left;
+  out->offset_top = vps.vv_offset_top;
+  out->width = vps.vv_width;
+  out->height = vps.vv_height;
+  out->page_left = vps.vv_page_left;
+  out->page_top = vps.vv_page_top;
+  out->scale = vps.vv_scale;
+  out->device_pixel_ratio = vps.vv_dpr;
 }
 
 void square_set_user_agent(square_instance* p, const char* ua) {
@@ -1053,6 +1264,7 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       set_state_public(inst, SQ_STATE_ERROR, 0, "document parse failed");
       return;
     }
+    apply_document_viewport_meta(inst, inst->doc);
     perf_milestone(g_perf.parsed_us);
     inst->doc->base_url = inst->final_url;
     {
@@ -1192,22 +1404,24 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
 }
 
 static void show_loading_placeholder(Instance* inst) {
-  int vw = inst->vw, vh = inst->vh;
-  {
-    std::lock_guard<std::mutex> lk(inst->mtx);
-    if (inst->root_box) {
-      free_box_tree(inst->root_box);
-      inst->root_box = nullptr;
-    }
-    inst->page_h = vh;
-    inst->scroll_y = 0;
-  }
-  if (vw <= 0 || vh <= 0) return;
+  std::lock_guard<std::mutex> lk(inst->mtx);
   std::lock_guard<std::mutex> plk(inst->paint_mtx);
+  if (inst->root_box) {
+    free_box_tree(inst->root_box);
+    inst->root_box = nullptr;
+  }
+  inst->page_h = inst->vh;
+  inst->scroll_y = 0;
+  /* Drop the previous document's layout pixels so a stray recomposite cannot
+   * flash them at the new device/zoom scale. */
+  inst->layout_surface.free_pix();
+  int dw = inst->viewport.device_width_px();
+  int dh = inst->viewport.device_height_px();
+  if (dw <= 0 || dh <= 0) return;
   Surface& s = inst->latest;
-  if (!s.pix || s.w != vw || s.h != vh) {
+  if (!s.pix || s.w != dw || s.h != dh) {
     s.free_pix();
-    s.alloc(vw, vh);
+    s.alloc(dw, dh);
   }
   if (!s.pix) return;
   const uint32_t bg = 0xFF202124u;
@@ -1379,19 +1593,21 @@ SQRL_API void square_send_mouse_move(square_instance* p, float x, float y) {
   Instance* inst = as_inst(p);
   if (!inst) return;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
-  inst->mouse_x = x;
-  inst->mouse_y = y;
+  float lx = x, ly = y;
+  output_to_layout(inst, x, y, &lx, &ly);
+  inst->mouse_x = lx;
+  inst->mouse_y = ly;
   inst->mouse_valid = true;
-  if (square_scrollbar_hit((square_instance*)inst, (int)x)) {
+  if (scrollbar_hit_layout_x(inst, lx)) {
     /* over the scrollbar: no page hover */
     if (g_hover_node) { g_hover_node = nullptr; inst->dirty = true; }
     return;
   }
-  Node* hit = hit_test_page(inst, x, y + inst->scroll_y); /* screen y -> page y */
+  Node* hit = hit_test_page(inst, lx, ly + inst->scroll_y); /* screen y -> page y */
   if (inst->sel_dragging) {
     Node* tn = nullptr;
     int toff = 0;
-    if (inst->root_box && hit_text_pos(inst->root_box, x, y + inst->scroll_y, &tn, &toff)) {
+    if (inst->root_box && hit_text_pos(inst->root_box, lx, ly + inst->scroll_y, &tn, &toff)) {
       if (tn != inst->sel.focus || toff != inst->sel.focus_off) {
         inst->sel.focus = tn;
         inst->sel.focus_off = toff;
@@ -1473,7 +1689,9 @@ void sqrl_refresh_hover(Instance* inst) {
     g_synth_hops = 0;
   }
   if (g_synth_hops >= 3) return;
-  if (square_scrollbar_hit((square_instance*)inst, (int)inst->mouse_x)) {
+  /* mouse_x/mouse_y are layout CSS px; use the internal helper so the
+   * layout->device conversion of the public hit test is not re-applied. */
+  if (scrollbar_hit_layout_x(inst, inst->mouse_x)) {
     if (g_hover_node) { g_hover_node = nullptr; inst->dirty = true; }
     return;
   }
@@ -1486,8 +1704,10 @@ SQRL_API int square_cursor_at(square_instance* p, float x, float y) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
-  if (square_scrollbar_hit(p, (int)x)) return 0;
-  return event_cursor_at(inst, hit_test_page(inst, x, y + inst->scroll_y));
+  float lx = x, ly = y;
+  output_to_layout(inst, x, y, &lx, &ly);
+  if (scrollbar_hit_layout_x(inst, lx)) return 0;
+  return event_cursor_at(inst, hit_test_page(inst, lx, ly + inst->scroll_y));
 }
 
 /* ev.preventDefault(), sets defaultPrevented on the event object (this);
@@ -1604,13 +1824,15 @@ SQRL_API void square_send_mouse_down(square_instance* p, float x, float y, int b
   Instance* inst = as_inst(p);
   if (!inst || button != 0) return;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
-  if (square_scrollbar_hit(p, (int)x)) return;
+  float lx = x, ly = y;
+  output_to_layout(inst, x, y, &lx, &ly);
+  if (scrollbar_hit_layout_x(inst, lx)) return;
   inst->press_valid = true;
-  inst->press_x = x;
-  inst->press_y = y;
+  inst->press_x = lx;
+  inst->press_y = ly;
   Node* tn = nullptr;
   int toff = 0;
-  if (inst->root_box && hit_text_pos(inst->root_box, x, y + inst->scroll_y, &tn, &toff)) {
+  if (inst->root_box && hit_text_pos(inst->root_box, lx, ly + inst->scroll_y, &tn, &toff)) {
     inst->sel.anchor = tn;
     inst->sel.anchor_off = toff;
     inst->sel.focus = tn;
@@ -1634,10 +1856,12 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
   bool is_click = false;
   {
     std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
-    if (square_scrollbar_hit(p, (int)x)) return 0;
+    float lx = x, ly = y;
+    output_to_layout(inst, x, y, &lx, &ly);
+    if (scrollbar_hit_layout_x(inst, lx)) return 0;
     if (was_dragging) {
       inst->sel_dragging = false;
-      float dx = x - inst->press_x, dy = y - inst->press_y;
+      float dx = lx - inst->press_x, dy = ly - inst->press_y;
       is_click = !inst->press_valid || (dx * dx + dy * dy <= 9.f);
       if (is_click) inst->sel = TextSelection{};
       inst->sel_dirty = true;
@@ -1646,7 +1870,7 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
     }
     inst->press_valid = false;
     if (is_click) {
-      Node* hit = hit_test_page(inst, x, y + inst->scroll_y); /* screen y -> page y */
+      Node* hit = hit_test_page(inst, lx, ly + inst->scroll_y); /* screen y -> page y */
       Node* n = nullptr;
       for (Node* cur = hit; cur; cur = cur->parent) {
         if (cur->type == N_ELEMENT) { n = cur; break; }
@@ -1739,7 +1963,8 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
         std::lock_guard<std::mutex> lk(inst->js_mtx);
         int64_t id = node_id_for(n);
         if (id) {
-          inst->click_queue.push_back({(int)id, x, y});
+          /* clientX/clientY are layout CSS viewport coordinates. */
+          inst->click_queue.push_back({(int)id, lx, ly});
           inst->dirty = true;
         }
       }
@@ -1823,6 +2048,7 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
  * the exposed strip instead of rasterizing the whole page on every scroll. */
 static void apply_scroll(Instance* inst, int y) {
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::mutex> lk(inst->mtx);
   PerfFrameTimer ft;
   int vh = inst->vh;
   int scroll_max = inst->page_h - vh;
@@ -1851,11 +2077,12 @@ static void apply_scroll(Instance* inst, int y) {
   }
   std::lock_guard<std::mutex> plk(inst->paint_mtx);
   int prev_y = inst->scroll_y;
-  if (!inst->latest.pix || !inst->doc || !inst->root_box) {
+  if (!inst->doc || !inst->root_box) {
     inst->scroll_y = new_y;
     if (new_y != prev_y) inst->visual_update_pending.store(true, std::memory_order_relaxed);
     return;
   }
+  ensure_layout_surface_locked(inst, inst->vw, inst->vh);
   int dy = new_y - prev_y;
   /* sticky/fixed boxes track the viewport: blitting would smear them */
   bool has_viewport_boxes = false;
@@ -1877,7 +2104,11 @@ static void apply_scroll(Instance* inst, int y) {
   int content_w = inst->vw - sbwi; /* blit only left of the scrollbar */
   inst->scroll_y = new_y;
   if (dy != 0) inst->visual_update_pending.store(true, std::memory_order_relaxed);
-  Surface& s = inst->latest;
+  Surface& s = inst->layout_surface;
+  if (!s.pix) {
+    inst->frame_version.fetch_add(1, std::memory_order_release);
+    return;
+  }
   if (dy != 0 && !has_viewport_boxes && dy > -vh && dy < vh && content_w > 0) {
     int row_bytes = content_w * 4;
     if (dy > 0) {
@@ -1897,39 +2128,50 @@ static void apply_scroll(Instance* inst, int y) {
   } else {
     paint_document(inst->doc, inst->root_box, &s, &inst->images, (float)inst->scroll_y);
   }
+  /* The painted surface is layout-resolution; refresh the device-resolution
+   * output under the current viewport scale and visual (pinch) transform. */
+  composite_locked(inst);
   inst->frame_version.fetch_add(1, std::memory_order_release);
   ft.commit();
 }
 
-/* returns 1 when viewport x is inside the page scrollbar */
+/* returns 1 when viewport x (output-device px) is inside the page scrollbar */
 SQRL_API int square_scrollbar_hit(square_instance* p, int viewport_x) {
   Instance* inst = as_inst(p);
-  if (!inst || !inst->doc || !inst->root_box) return 0;
-  float ty = 0, th = 0;
-  float w = scrollbar_metrics(inst->doc, (float)inst->vh, (float)inst->page_h,
-                              (float)inst->scroll_y, &ty, &th);
-  if (w <= 0) return 0;
-  return viewport_x >= (int)(inst->vw - w) ? 1 : 0;
+  if (!inst) return 0;
+  float lx = (float)viewport_x, ly = 0.0f;
+  output_to_layout(inst, (float)viewport_x, 0.0f, &lx, &ly);
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return scrollbar_hit_layout_x(inst, lx);
 }
 
-/* scrollbar drag: place the thumb center at viewport_y; returns new scroll */
+/* scrollbar drag: place the thumb center at viewport y (output-device px);
+ * returns the new scroll offset in layout CSS px. */
 SQRL_API int square_scrollbar_drag(square_instance* p, int viewport_y) {
   Instance* inst = as_inst(p);
-  if (!inst || !inst->doc || !inst->root_box) return 0;
-  float ty = 0, th = 0;
-  float w = scrollbar_metrics(inst->doc, (float)inst->vh, (float)inst->page_h,
-                              (float)inst->scroll_y, &ty, &th);
-  if (w <= 0) return inst->scroll_y;
-  float track_h = (float)inst->vh;
-  float max_travel = track_h - th;
-  if (max_travel < 1) return inst->scroll_y;
-  float frac = ((float)viewport_y - th / 2) / max_travel;
-  if (frac < 0) frac = 0;
-  if (frac > 1) frac = 1;
-  int scroll_max = inst->page_h - inst->vh;
-  if (scroll_max < 0) scroll_max = 0;
-  apply_scroll(inst, (int)(frac * scroll_max));
-  return inst->scroll_y;
+  if (!inst) return 0;
+  float lx = 0.0f, ly = (float)viewport_y;
+  output_to_layout(inst, 0.0f, (float)viewport_y, &lx, &ly);
+  int target_scroll = 0;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    if (!inst->doc || !inst->root_box) return 0;
+    float ty = 0, th = 0;
+    float w = scrollbar_metrics(inst->doc, (float)inst->vh, (float)inst->page_h,
+                                (float)inst->scroll_y, &ty, &th);
+    if (w <= 0) return inst->scroll_y.load();
+    float track_h = (float)inst->vh;
+    float max_travel = track_h - th;
+    if (max_travel < 1) return inst->scroll_y.load();
+    float frac = (ly - th / 2) / max_travel;
+    if (frac < 0) frac = 0;
+    if (frac > 1) frac = 1;
+    int scroll_max = inst->page_h - inst->vh;
+    if (scroll_max < 0) scroll_max = 0;
+    target_scroll = (int)(frac * scroll_max);
+  }
+  apply_scroll(inst, target_scroll);
+  return inst->scroll_y.load();
 }
 
 SQRL_API void square_set_scroll(square_instance* p, int y) {
@@ -2021,6 +2263,7 @@ int square_save_png(square_instance* p, const char* path, int full_page) {
   if (!inst || !path) return 0;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   std::lock_guard<std::mutex> lk(inst->mtx);
+  std::lock_guard<std::mutex> plk(inst->paint_mtx);
   if (!inst->doc || !inst->doc->body) return 0;
   int w = inst->vw;
   int h = full_page ? std::max(inst->page_h, inst->vh) : inst->vh;

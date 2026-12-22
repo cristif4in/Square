@@ -2379,26 +2379,69 @@ globalThis.Window.prototype = globalThis;
 globalThis.addEventListener = (t, f, o) => addEventListenerImpl2(t, f, o);
 globalThis.removeEventListener = (t, f, o) => removeEventListenerImpl2(t, f, o);
 globalThis.dispatchEvent = (ev) => dispatchImpl(globalThis, ev);
-globalThis.innerWidth = globalThis.__sq_vw;
-globalThis.innerHeight = globalThis.__sq_vh;
-globalThis.outerWidth = globalThis.__sq_vw;
-globalThis.outerHeight = globalThis.__sq_vh;
+/* Viewport globals are live getters over the engine-synced __sq_* values so
+ * scripts always observe the current layout viewport, DPR and pinch state. */
+function __sqNum(v, fallback) {
+  return (typeof v === 'number' && isFinite(v)) ? v : fallback;
+}
+function __sqDefineLive(name, getter) {
+  try {
+    Object.defineProperty(globalThis, name, { configurable: true, enumerable: true, get: getter });
+  } catch (e) {
+    try { globalThis[name] = getter(); } catch (e2) {}
+  }
+}
+__sqDefineLive('innerWidth', () => __sqNum(globalThis.__sq_vw, 0));
+__sqDefineLive('innerHeight', () => __sqNum(globalThis.__sq_vh, 0));
+__sqDefineLive('outerWidth', () => __sqNum(globalThis.__sq_vw, 0));
+__sqDefineLive('outerHeight', () => __sqNum(globalThis.__sq_vh, 0));
+__sqDefineLive('devicePixelRatio', () => __sqNum(globalThis.__sq_dpr, 1));
 globalThis.screen = {
-  width: globalThis.__sq_vw, height: globalThis.__sq_vh,
-  availWidth: globalThis.__sq_vw, availHeight: globalThis.__sq_vh,
+  get width() { return __sqNum(globalThis.__sq_vw, 0); },
+  get height() { return __sqNum(globalThis.__sq_vh, 0); },
+  get availWidth() { return __sqNum(globalThis.__sq_vw, 0); },
+  get availHeight() { return __sqNum(globalThis.__sq_vh, 0); },
   colorDepth: 24, pixelDepth: 24,
-  orientation: { type: 'landscape-primary', angle: 0 },
+  get orientation() {
+    const w = __sqNum(globalThis.__sq_vw, 0);
+    const h = __sqNum(globalThis.__sq_vh, 0);
+    return { type: w >= h ? 'landscape-primary' : 'portrait-primary', angle: w >= h ? 0 : 90 };
+  },
 };
 globalThis.screenX = 0;
 globalThis.screenY = 0;
 globalThis.screenLeft = 0;
 globalThis.screenTop = 0;
-globalThis.devicePixelRatio = 1;
-globalThis.visualViewport = {
-  width: globalThis.__sq_vw, height: globalThis.__sq_vh,
-  offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
-  scale: 1, devicePixelRatio: 1,
-  addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }
+class SQVisualViewport extends EventTarget {
+  get width() { return __sqNum(globalThis.__sq_vv_w, 0); }
+  get height() { return __sqNum(globalThis.__sq_vv_h, 0); }
+  get offsetLeft() { return __sqNum(globalThis.__sq_vv_x, 0); }
+  get offsetTop() { return __sqNum(globalThis.__sq_vv_y, 0); }
+  get pageLeft() { return __sqNum(globalThis.__sq_vv_page_left, 0); }
+  get pageTop() { return __sqNum(globalThis.__sq_vv_page_top, 0); }
+  get scale() { return __sqNum(globalThis.__sq_vv_scale, 1); }
+  get devicePixelRatio() { return __sqNum(globalThis.__sq_vv_dpr, 1); }
+  get onresize() { return this._onresize || null; }
+  set onresize(fn) { this._onresize = typeof fn === 'function' ? fn : null; }
+  get onscroll() { return this._onscroll || null; }
+  set onscroll(fn) { this._onscroll = typeof fn === 'function' ? fn : null; }
+}
+globalThis.SQVisualViewport = SQVisualViewport;
+globalThis.visualViewport = new SQVisualViewport();
+/* Called by the engine pump after syncing viewport state into __sq_* */
+globalThis.__sq_dispatch_viewport_event = function(target, type) {
+  try {
+    if (target === 'visualViewport') {
+      if (globalThis.visualViewport)
+        dispatchImpl(globalThis.visualViewport, new SQEvent(String(type)));
+    } else if (type === 'resize') {
+      dispatchImpl(globalThis, new SQEvent('resize'));
+    } else if (type === 'scroll') {
+      dispatchImpl(globalThis, new SQEvent('scroll'));
+    }
+  } catch (e) {
+    try { console.error(e && e.stack || e); } catch (_) {}
+  }
 };
 /* CSS namespace: page bootstraps and many libraries touch CSS.escape /
  * CSS.supports unconditionally. Provide a real implementation rather than

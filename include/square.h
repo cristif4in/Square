@@ -92,9 +92,49 @@ typedef struct square_debug_stats {
 SQRL_API square_instance* square_create(void);
 SQRL_API void             square_destroy(square_instance* inst);
 
-/* viewport in CSS pixels; default 1280x800. Safe to change between paints. */
+/* Viewport in output-device pixels; default 1280x800. The layout viewport in
+ * CSS pixels is derived from the device size, HiDPI scale, page zoom and the
+ * document's viewport meta initial-scale (see square_get_viewport). Safe to
+ * change between paints. */
 SQRL_API void square_set_viewport(square_instance* inst, int width, int height);
+/* Layout viewport size in CSS pixels (what the document is laid out at). */
 SQRL_API void square_get_viewport(square_instance* inst, int* out_w, int* out_h);
+
+/* Viewport scale controls. device_pixel_ratio is hidpi * page_zoom; page zoom
+ * is clamped to [0.1, 10] and changes the layout dimensions (relayout). */
+SQRL_API void  square_set_hidpi_scale_factor(square_instance* inst, float scale_factor);
+SQRL_API float square_get_hidpi_scale_factor(square_instance* inst);
+SQRL_API float square_get_device_pixel_ratio(square_instance* inst);
+SQRL_API void  square_set_page_zoom(square_instance* inst, float zoom);
+SQRL_API float square_get_page_zoom(square_instance* inst);
+
+/* Pinch zoom (visual viewport), independent of layout: scales and translates
+ * the painted frame without relayout. Centers and pan deltas are in
+ * output-device pixels relative to the viewport origin. Scale is clamped to
+ * [1, max_pinch_zoom] and ignored when the viewport meta sets
+ * user-scalable=no. square_pinch_pan stores the delta it could not consume in
+ * remaining_x/remaining_y so the caller can chain it to scrolling. */
+SQRL_API void square_set_pinch_zoom(square_instance* inst, float zoom,
+                                    float center_x, float center_y);
+SQRL_API void square_pinch_zoom_by(square_instance* inst, float magnification,
+                                   float center_x, float center_y);
+SQRL_API void square_reset_pinch_zoom(square_instance* inst);
+SQRL_API void square_pinch_pan(square_instance* inst, float dx, float dy,
+                               float* remaining_x, float* remaining_y);
+
+/* Current visual viewport (layout CSS px except device_pixel_ratio). */
+typedef struct square_visual_viewport {
+  float offset_left;
+  float offset_top;
+  float width;
+  float height;
+  float page_left;
+  float page_top;
+  float scale;
+  float device_pixel_ratio;
+} square_visual_viewport;
+SQRL_API void square_get_visual_viewport(square_instance* inst,
+                                         square_visual_viewport* out);
 
 /* default UA mimics a modern browser on the host OS */
 SQRL_API void square_set_user_agent(square_instance* inst, const char* ua);

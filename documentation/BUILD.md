@@ -17,7 +17,7 @@ git submodule update --init thirdparty/CUI
 - `build.bat mingw`: Windows MinGW build; `build.bat msvc`: MSVC-labelled path. The file's MinGW path uses GCC/G++ commands even though its header calls MinGW recommended.
 - `build_windows.sh`: cross-build from Linux using Zig at `../tools/zig/zig` by default (override with `ZIG`). Output directory is `build-win`.
 
-All scripts compile named source lists directly; there is no generated project/build graph to update. When adding a source translation unit, update each supported script's engine source list and link inputs.
+All scripts compile named source lists directly; there is no generated project/build graph to update. When adding a source translation unit, update each supported script's engine source list and link inputs. `src/viewport.cpp` and `src/zoom_viewport.cpp` are named in the engine source lists and link object lists of `build.bat` (MinGW and MSVC paths), `build.sh`, `build_windows.sh`, and `ci-build.sh`; `.github/workflows/build.yml` has no source list of its own and delegates to `ci-build.sh`.
 
 ## Repository discrepancies to know
 
