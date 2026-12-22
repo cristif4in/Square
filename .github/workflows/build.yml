@@ -29,9 +29,9 @@ jobs:
 
       - name: Smoke test (local file load)
         run: |
-          if [ -f build/square_engine ]; then
+          if [ -f Build/square_engine ]; then
             echo '<html><head><title>CI smoke</title></head><body><h1>hello from CI</h1></body></html>' > /tmp/smoke.html
-            ./build/square_engine "file:///tmp/smoke.html"
+            ./Build/square_engine "file:///tmp/smoke.html"
           else
             echo "engine harness not present (test/ removed) — skipping smoke test"
           fi
@@ -41,10 +41,10 @@ jobs:
         with:
           name: square-linux-x64
           path: |
-            build/libsquare.so
-            build/square_engine
-            build/square_tab_process
-            build/square
+            Build/libsquare.so
+            Build/square_engine
+            Build/square_tab_process
+            Build/square
 
   windows:
     name: Windows build (MinGW-w64)
@@ -71,9 +71,9 @@ jobs:
 
       - name: Smoke test (local file load)
         run: |
-          if [ -f build/square_engine.exe ]; then
+          if [ -f Build/square_engine.exe ]; then
             echo '<html><head><title>CI smoke</title></head><body><h1>hello from CI</h1></body></html>' > /tmp/smoke.html
-            ./build/square_engine.exe "file:///tmp/smoke.html"
+            ./Build/square_engine.exe "file:///tmp/smoke.html"
           else
             echo "engine harness not present (test/ removed) — skipping smoke test"
           fi
@@ -83,11 +83,11 @@ jobs:
         with:
           name: square-windows-x64
           path: |
-            build/square.dll
-            build/libsquare.a
-            build/square_engine.exe
-            build/square_tab_process.exe
-            build/square.exe
+            Build/square.dll
+            Build/libsquare.a
+            Build/square_engine.exe
+            Build/square_tab_process.exe
+            Build/square.exe
 
   # ---------------------------------------------------------------------------
   # Alpha release job
