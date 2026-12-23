@@ -251,7 +251,7 @@ inline const HuffEntry kHuff[257] = {
   {0x03ffffedu, 26},
   {0x07ffffe7u, 27},
   {0x07ffffe8u, 27},
-  {0x07ffffe9u, 27},
+  {0x07ffffe9u, 27}, /* long long stuff */
   {0x07ffffeau, 27},
   {0x07ffffebu, 27},
   {0x0ffffffeu, 28},

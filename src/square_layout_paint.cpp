@@ -1,5 +1,6 @@
 /* Paint traversal of the box tree into the gfx rasterizer: backgrounds, borders, inline fragments, replaced content, z-ordering, transform /, opacity layering, scrollbar and the document paint entry point */
 #include "square_layout_internal.h"
+#include "square_renderer.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -1030,6 +1031,17 @@ class CpuRendererBackend final : public RendererBackend {
                       const TextSelection* selection, const Rect* clip) override {
     paint_document_cpu(doc, root, surface, images, scroll_y, selection, clip);
   }
+  bool initialize(Surface* surface, const RendererConfig& cfg) override {
+    (void)surface; (void)cfg;
+    return true;
+  }
+  bool healthy() override { return true; }
+  RendererCapabilities capabilities() const override {
+    RendererCapabilities c;
+    c.gpu_available = false;
+    c.backend_name = "cpu";
+    return c;
+  }
 };
 } // namespace
 
@@ -1038,30 +1050,125 @@ RendererBackend* cpu_renderer_backend() {
   return &backend;
 }
 
+/* Choose the backend honoring SQRL_RENDERER and platform capabilities.
+ * Windows: DX11 preferred, OpenGL 3.1 fallback. Linux: OpenGL 3.1 only. */
 RendererBackend* configured_renderer_backend() {
-  enum class Mode { Auto, Cpu, Gpu };
   static std::once_flag once;
-  static Mode requested = Mode::Auto;
-  static const char* mode_name = "auto";
+  static RendererBackend* chosen = nullptr;
   std::call_once(once, []() {
-    const char* value = std::getenv("SQRL_RENDERER");
-    if (value && (std::strcmp(value, "cpu") == 0 || std::strcmp(value, "CPU") == 0)) {
-      requested = Mode::Cpu;
-      mode_name = "cpu";
-    } else if (value && (std::strcmp(value, "gpu") == 0 || std::strcmp(value, "GPU") == 0)) {
-      requested = Mode::Gpu;
-      mode_name = "gpu";
-    } else if (value && *value && std::strcmp(value, "auto") != 0 && std::strcmp(value, "AUTO") != 0) {
-      engine_log(2, "[renderer] unknown SQRL_RENDERER mode '%s'; using auto", value);
+    RendererConfig cfg = renderer_config_from_env();
+
+    if (cfg.force_cpu) {
+      chosen = cpu_renderer_backend();
+      engine_log(1, "[renderer] requested=cpu selected=cpu");
+      return;
     }
-    RendererBackend* backend = cpu_renderer_backend();
-    if (requested == Mode::Gpu)
-      engine_log(2, "[renderer] requested=%s selected=%s reason=no GPU backend is available; using CPU fallback",
-                 mode_name, backend->name());
-    else
-      engine_log(1, "[renderer] requested=%s selected=%s", mode_name, backend->name());
+
+#ifdef _WIN32
+    /* Windows: try DX11 first, then OpenGL 3.1 fallback. */
+    if (cfg.prefer_gpu) {
+      chosen = dx11_renderer_backend();
+      if (!chosen->initialize(nullptr, cfg)) {
+        engine_log(2, "[renderer] DX11 init failed; trying OpenGL 3.1 fallback");
+        chosen->shutdown();
+        if (cfg.allow_gl_fallback) {
+          chosen = gl_renderer_backend();
+          if (!chosen->initialize(nullptr, cfg)) {
+            engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
+            chosen->shutdown();
+            chosen = cpu_renderer_backend();
+          }
+        } else {
+          chosen = cpu_renderer_backend();
+        }
+      }
+      engine_log(1, "[renderer] requested=gpu selected=%s", chosen->name());
+      return;
+    }
+    /* Auto on Windows: prefer DX11, fall back to GL, then CPU. */
+    chosen = dx11_renderer_backend();
+    if (!chosen->initialize(nullptr, cfg)) {
+      engine_log(2, "[renderer] DX11 init failed; trying OpenGL 3.1 fallback");
+      chosen->shutdown();
+      if (cfg.allow_gl_fallback) {
+        chosen = gl_renderer_backend();
+        if (!chosen->initialize(nullptr, cfg)) {
+          engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
+          chosen->shutdown();
+          chosen = cpu_renderer_backend();
+        }
+      } else {
+        chosen = cpu_renderer_backend();
+      }
+    }
+    engine_log(1, "[renderer] requested=auto selected=%s", chosen->name());
+#else
+    /* Linux: OpenGL 3.1 only. */
+    chosen = gl_renderer_backend();
+    if (cfg.prefer_gpu || true) { /* always try GPU on Linux */
+      if (!chosen->initialize(nullptr, cfg)) {
+        engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
+        chosen->shutdown();
+        chosen = cpu_renderer_backend();
+      }
+    }
+    engine_log(1, "[renderer] requested=%s selected=%s",
+               cfg.prefer_gpu ? "gpu" : "auto", chosen->name());
+#endif
   });
-  return cpu_renderer_backend();
+  return chosen;
+}
+
+RendererConfig renderer_config_from_env() {
+  RendererConfig cfg;
+  const char* value = std::getenv("SQRL_RENDERER");
+  if (!value) return cfg; /* defaults: auto, CPU */
+  if (std::strcmp(value, "cpu") == 0 || std::strcmp(value, "CPU") == 0) {
+    cfg.force_cpu = true;
+    return cfg;
+  }
+  if (std::strcmp(value, "gpu") == 0 || std::strcmp(value, "GPU") == 0) {
+    cfg.prefer_gpu = true;
+    return cfg;
+  }
+  if (std::strcmp(value, "auto") == 0 || std::strcmp(value, "AUTO") == 0) {
+    return cfg; /* auto = default */
+  }
+  if (std::strcmp(value, "gl") == 0 || std::strcmp(value, "opengl") == 0 ||
+      std::strcmp(value, "opengl31") == 0) {
+    cfg.prefer_gpu = true;
+#ifdef _WIN32
+    cfg.allow_gl_fallback = true; /* on Windows, gl means try GL directly */
+#endif
+    return cfg;
+  }
+#ifdef _WIN32
+  if (std::strcmp(value, "dx11") == 0 || std::strcmp(value, "directx11") == 0) {
+    cfg.prefer_gpu = true;
+    cfg.allow_gl_fallback = false; /* dx11 means DX11 only, no GL fallback */
+    return cfg;
+  }
+#endif
+  engine_log(2, "[renderer] unknown SQRL_RENDERER mode '%s'; using auto", value);
+  return cfg;
+}
+
+void renderer_gpu_budget_policy(size_t adapter_vram_bytes,
+                                size_t* per_tab_bytes,
+                                size_t* browser_bytes) {
+  const size_t kPerTabMin = 128ull * 1024 * 1024;    /* 128 MiB */
+  const size_t kBrowserMin = 256ull * 1024 * 1024;   /* 256 MiB */
+  if (adapter_vram_bytes == 0) {
+    if (per_tab_bytes) *per_tab_bytes = kPerTabMin;
+    if (browser_bytes) *browser_bytes = kBrowserMin;
+    return;
+  }
+  size_t per_tab = adapter_vram_bytes / 10;   /* 10% */
+  if (per_tab < kPerTabMin) per_tab = kPerTabMin;
+  size_t browser = adapter_vram_bytes / 4;    /* 25% */
+  if (browser < kBrowserMin) browser = kBrowserMin;
+  if (per_tab_bytes) *per_tab_bytes = per_tab;
+  if (browser_bytes) *browser_bytes = browser;
 }
 
 void paint_document(Document* doc, Box* root, Surface* surface, ImageCacheView* images,

@@ -116,7 +116,7 @@ if [ "$WINDOWS" = "1" ]; then
   CXXFLAGS="$CXXFLAGS -I$ZLIB"
 fi
 pids=""
-for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api viewport zoom_viewport EventStateManager; do
+for f in square_content square_css square_style square_layout_common square_layout_inline square_layout_block square_layout_flex square_layout_grid square_layout_table square_layout_paint square_css_selectors square_css_values square_font square_image square_svg square_gfx square_net square_platform square_platform_dom square_platform_js square_platform_js_events square_platform_api viewport zoom_viewport EventStateManager renderer_gl; do
   $CXX -c $CXXFLAGS src/$f.cpp -o $OUT/$f.o &
   pids="$pids $!"
 done
@@ -128,8 +128,9 @@ if [ "$WINDOWS" = "1" ]; then
     $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/z/*.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_js_events.o $OUT/square_platform_api.o $OUT/viewport.o $OUT/zoom_viewport.o $OUT/EventStateManager.o \
+    $OUT/renderer_gl.o $OUT/renderer_dx11.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
-    -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32
+    -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lopengl32 -ld3d11 -ldxgi
   if [ -f test/engine_main.cpp ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread
@@ -144,7 +145,8 @@ else
     $OUT/qjs_*.o $OUT/fonts_embed.o $OUT/webp/*.o $OUT/pluto_*.o $OUT/luna_*.o $OUT/brotli_*.o $OUT/harfbuzz.o $CUI_OBJS \
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_js_events.o $OUT/square_platform_api.o $OUT/viewport.o $OUT/zoom_viewport.o $OUT/EventStateManager.o \
-    -lz -lssl -lcrypto -lpthread -ldl -lm
+    $OUT/renderer_gl.o \
+    -lz -lssl -lcrypto -lpthread -ldl -lm -lGL
   if [ -f test/engine_main.cpp ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread

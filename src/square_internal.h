@@ -758,6 +758,27 @@ struct TextSelection {
   int focus_off = 0;
 };
 
+/* GPU renderer configuration (see square_renderer.h for full docs). */
+struct RendererConfig {
+  bool prefer_gpu = false;
+  bool force_cpu = false;
+  bool allow_gl_fallback = true;
+  int max_texture_size = 4096;
+  int max_layer_size = 2048;
+  size_t per_tab_budget_bytes = 0;
+  size_t browser_budget_bytes = 0;
+};
+
+/* Backend capabilities reported after initialize(). */
+struct RendererCapabilities {
+  bool gpu_available = false;
+  bool texture_upload = false;
+  bool readback = false;
+  int max_texture_size = 0;
+  int max_layer_size = 0;
+  const char* backend_name = "cpu";
+};
+
 /* Internal page-paint boundary. Layout and paint ordering stay in the engine;
  * a backend owns rasterization of a complete document frame. The CPU backend
  * remains the reference implementation and is used by headless rendering. */
@@ -769,9 +790,25 @@ class RendererBackend {
   virtual void paint_document(Document* doc, Box* root, Surface* surface,
                               ImageCacheView* images, float scroll_y,
                               const TextSelection* selection, const Rect* clip) = 0;
+  /* GPU resource setup for the given surface size. Return false on failure. */
+  virtual bool initialize(Surface* surface, const RendererConfig& cfg) { return true; }
+  virtual void shutdown() {}
+  virtual bool resize(Surface* surface, int w, int h) { return true; }
+  virtual bool healthy() { return true; }
+  virtual RendererCapabilities capabilities() const {
+    RendererCapabilities c; c.backend_name = name(); return c;
+  }
 };
 RendererBackend* cpu_renderer_backend();
 RendererBackend* configured_renderer_backend();
+#ifdef _WIN32
+RendererBackend* dx11_renderer_backend();
+#endif
+RendererBackend* gl_renderer_backend();
+RendererConfig renderer_config_from_env();
+void renderer_gpu_budget_policy(size_t adapter_vram_bytes,
+                                size_t* per_tab_bytes,
+                                size_t* browser_bytes);
 
 /* layout entry (square_layout_*.cpp) */
 struct ImageCacheView {

@@ -349,7 +349,14 @@ int main(int argc, char** argv) {
     } else if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--full-page") full_page = 1;
     else if (a == "--debug") g_debug = true;
-    else url = a;
+    else if (a == "--software") {
+      /* Force the CPU software renderer, bypassing GPU backends entirely. */
+#ifdef _WIN32
+      _putenv("SQRL_RENDERER=cpu");
+#else
+      setenv("SQRL_RENDERER", "cpu", 1);
+#endif
+    } else url = a;
   }
   if (g_debug) {
     /* propagate to the remote shim (same process) and tab children (env is
