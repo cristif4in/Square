@@ -138,7 +138,7 @@ if [ "$WINDOWS" = "1" ]; then
   $CXX -std=c++17 -O2 -Iinclude app/tab_main.cpp -o $OUT/square_tab_process.exe \
     -L$OUT -lsquare -static -lpthread
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
-    -o $OUT/square.exe -static -lgdi32 -luser32 -lshell32 -lpthread $CUI_OBJS
+    -o $OUT/square.exe -static -lgdi32 -luser32 -lshell32 -ladvapi32 -lpthread $CUI_OBJS
   echo "Done: $OUT/square.dll $OUT/square_tab_process.exe $OUT/square.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \

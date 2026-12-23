@@ -58,6 +58,7 @@ class Dx11RendererBackend : public RendererBackend {
   ID3D11VertexShader* vs_tex_ = nullptr;
   ID3D11PixelShader* ps_tex_ = nullptr;
   ID3D11InputLayout* input_layout_ = nullptr;
+  ID3D11InputLayout* input_layout_tex_ = nullptr;
   ID3D11Buffer* vb_ = nullptr;
 
   /* Constant buffer for MVP */
@@ -87,6 +88,10 @@ class Dx11RendererBackend : public RendererBackend {
     float u, v;   /* texcoord */
     float r, g, b, a;
   };
+  /* Largest batch written into the dynamic VB: a rounded rect emits a
+   * center + 4 corners * 9 arc points = 37 verts, i.e. 35 triangles = 105
+   * vertices. Keep headroom for future primitive changes. */
+  static constexpr size_t kVertexBufferVertices = 128;
 
   bool draw_solid_rect(float x, float y, float w, float h,
                        uint8_t r, uint8_t g, uint8_t b, uint8_t a);

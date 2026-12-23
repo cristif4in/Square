@@ -1054,69 +1054,75 @@ RendererBackend* cpu_renderer_backend() {
 }
 
 /* Choose the backend honoring SQRL_RENDERER and platform capabilities.
- * Windows: DX11 preferred, OpenGL 3.1 fallback. Linux: OpenGL 3.1 only. */
+ * Both GPU backends are preferred over CPU: DX11 first by default on
+ * Windows with OpenGL 3.1 fallback; OpenGL 3.1 on Linux. */
 RendererBackend* configured_renderer_backend() {
   static std::once_flag once;
   static RendererBackend* chosen = nullptr;
   std::call_once(once, []() {
     RendererConfig cfg = renderer_config_from_env();
+    const char* env_mode = std::getenv("SQRL_RENDERER");
+    const char* requested = "auto";
+    if (cfg.force_cpu) requested = "cpu";
+    else if (cfg.prefer_gl) requested = "opengl";
+    else if (env_mode && (std::strcmp(env_mode, "dx11") == 0 ||
+                          std::strcmp(env_mode, "directx11") == 0))
+      requested = "dx11";
+    else if (env_mode && (std::strcmp(env_mode, "gpu") == 0 ||
+                          std::strcmp(env_mode, "GPU") == 0))
+      requested = "gpu";
 
     if (cfg.force_cpu) {
       chosen = cpu_renderer_backend();
-      engine_log(1, "[renderer] requested=cpu selected=cpu");
+      engine_log(1, "[renderer] requested=%s selected=%s", requested, chosen->name());
       return;
     }
 
 #ifdef _WIN32
-    /* Windows: try DX11 first, then OpenGL 3.1 fallback. */
-    if (cfg.prefer_gpu) {
+    auto try_dx11 = [&]() -> bool {
       chosen = dx11_renderer_backend();
-      if (!chosen->initialize(nullptr, cfg)) {
-        engine_log(2, "[renderer] DX11 init failed; trying OpenGL 3.1 fallback");
-        chosen->shutdown();
-        if (cfg.allow_gl_fallback) {
-          chosen = gl_renderer_backend();
-          if (!chosen->initialize(nullptr, cfg)) {
-            engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
-            chosen->shutdown();
-            chosen = cpu_renderer_backend();
-          }
-        } else {
-          chosen = cpu_renderer_backend();
-        }
-      }
-      engine_log(1, "[renderer] requested=gpu selected=%s", chosen->name());
-      return;
-    }
-    /* Auto on Windows: prefer DX11, fall back to GL, then CPU. */
-    chosen = dx11_renderer_backend();
-    if (!chosen->initialize(nullptr, cfg)) {
-      engine_log(2, "[renderer] DX11 init failed; trying OpenGL 3.1 fallback");
+      if (chosen->initialize(nullptr, cfg)) return true;
       chosen->shutdown();
-      if (cfg.allow_gl_fallback) {
-        chosen = gl_renderer_backend();
-        if (!chosen->initialize(nullptr, cfg)) {
-          engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
-          chosen->shutdown();
+      return false;
+    };
+    auto try_gl = [&]() -> bool {
+      chosen = gl_renderer_backend();
+      if (chosen->initialize(nullptr, cfg)) return true;
+      chosen->shutdown();
+      return false;
+    };
+
+    if (cfg.prefer_gl) {
+      /* --opengl/--gl: try OpenGL first, then DX11, then CPU. */
+      if (!try_gl()) {
+        engine_log(2, "[renderer] OpenGL 3.1 init failed; trying DX11 fallback");
+        if (!try_dx11()) {
+          engine_log(2, "[renderer] DX11 init failed; using CPU");
           chosen = cpu_renderer_backend();
         }
-      } else {
-        chosen = cpu_renderer_backend();
       }
-    }
-    engine_log(1, "[renderer] requested=auto selected=%s", chosen->name());
-#else
-    /* Linux: OpenGL 3.1 only. */
-    chosen = gl_renderer_backend();
-    if (cfg.prefer_gpu || true) { /* always try GPU on Linux */
-      if (!chosen->initialize(nullptr, cfg)) {
+    } else if (try_dx11()) {
+      /* --dx11/auto/gpu: DX11 first; OpenGL 3.1 is the real fallback. */
+    } else if (!cfg.allow_gl_fallback) {
+      engine_log(2, "[renderer] DX11 init failed; OpenGL fallback disabled; using CPU");
+      chosen = cpu_renderer_backend();
+    } else {
+      engine_log(2, "[renderer] DX11 init failed; trying OpenGL 3.1 fallback");
+      if (!try_gl()) {
         engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
-        chosen->shutdown();
         chosen = cpu_renderer_backend();
       }
     }
-    engine_log(1, "[renderer] requested=%s selected=%s",
-               cfg.prefer_gpu ? "gpu" : "auto", chosen->name());
+    engine_log(1, "[renderer] requested=%s selected=%s", requested, chosen->name());
+#else
+    /* Linux: OpenGL 3.1, CPU only if GL cannot initialize. */
+    chosen = gl_renderer_backend();
+    if (!chosen->initialize(nullptr, cfg)) {
+      engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
+      chosen->shutdown();
+      chosen = cpu_renderer_backend();
+    }
+    engine_log(1, "[renderer] requested=%s selected=%s", requested, chosen->name());
 #endif
   });
   return chosen;
@@ -1125,7 +1131,7 @@ RendererBackend* configured_renderer_backend() {
 RendererConfig renderer_config_from_env() {
   RendererConfig cfg;
   const char* value = std::getenv("SQRL_RENDERER");
-  if (!value) return cfg; /* defaults: auto, CPU */
+  if (!value || !*value) return cfg; /* default auto: GPU (DX11/GL) first */
   if (std::strcmp(value, "cpu") == 0 || std::strcmp(value, "CPU") == 0) {
     cfg.force_cpu = true;
     return cfg;
@@ -1135,20 +1141,19 @@ RendererConfig renderer_config_from_env() {
     return cfg;
   }
   if (std::strcmp(value, "auto") == 0 || std::strcmp(value, "AUTO") == 0) {
-    return cfg; /* auto = default */
+    return cfg; /* auto = default: DX11 first on Windows, GL on Linux */
   }
   if (std::strcmp(value, "gl") == 0 || std::strcmp(value, "opengl") == 0 ||
       std::strcmp(value, "opengl31") == 0) {
     cfg.prefer_gpu = true;
-#ifdef _WIN32
-    cfg.allow_gl_fallback = true; /* on Windows, gl means try GL directly */
-#endif
+    cfg.prefer_gl = true;
     return cfg;
   }
 #ifdef _WIN32
   if (std::strcmp(value, "dx11") == 0 || std::strcmp(value, "directx11") == 0) {
     cfg.prefer_gpu = true;
-    cfg.allow_gl_fallback = false; /* dx11 means DX11 only, no GL fallback */
+    cfg.prefer_gl = false;
+    cfg.allow_gl_fallback = true; /* dx11 tries DX11 first, then OpenGL */
     return cfg;
   }
 #endif

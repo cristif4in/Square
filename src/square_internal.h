@@ -763,8 +763,9 @@ struct TextSelection {
 
 /* GPU renderer configuration (see square_renderer.h for full docs). */
 struct RendererConfig {
-  bool prefer_gpu = false;
+  bool prefer_gpu = true;   /* GPU (DX11/OpenGL) is the default; CPU is last resort */
   bool force_cpu = false;
+  bool prefer_gl = false;   /* try OpenGL before DX11 on Windows */
   bool allow_gl_fallback = true;
   int max_texture_size = 4096;
   int max_layer_size = 2048;

@@ -524,6 +524,19 @@ void GlRendererBackend::ortho_matrix(float* m, float l, float r, float b, float 
   m[12] = -(r + l) / rl; m[13] = -(t + b) / tb; m[14] = 0; m[15] = 1.f;
 }
 
+/* out = a * b for column-major matrices (column-vector convention). */
+static void gl_mat4_mul(float* out, const float* a, const float* b) {
+  for (int col = 0; col < 4; col++) {
+    for (int row = 0; row < 4; row++) {
+      out[col * 4 + row] =
+        a[0 * 4 + row] * b[col * 4 + 0] +
+        a[1 * 4 + row] * b[col * 4 + 1] +
+        a[2 * 4 + row] * b[col * 4 + 2] +
+        a[3 * 4 + row] * b[col * 4 + 3];
+    }
+  }
+}
+
 /* creation context or whatever */
 #ifdef _WIN32
 /* Create a hidden message-only window, choose a pixel format, and create
@@ -701,28 +714,38 @@ bool GlRendererBackend::initialize(Surface* surface, const RendererConfig& cfg) 
 }
 
 void GlRendererBackend::shutdown() {
-  if (!initialized_) return;
+  /* Release GL objects only when init completed far enough to have a
+   * current context and loaded entry points; always release the window /
+   * context even on partial init failure. */
+  if (initialized_) {
+    teardown_framebuffer();
 
-  teardown_framebuffer();
-
-  if (prog_solid_) glDeleteProgram(prog_solid_);
-  if (prog_tex_) glDeleteProgram(prog_tex_);
-  if (vbo_) glDeleteBuffers(1, &vbo_);
-  if (vao_) glDeleteVertexArrays(1, &vao_);
+    if (prog_solid_) glDeleteProgram(prog_solid_);
+    if (prog_tex_) glDeleteProgram(prog_tex_);
+    if (vbo_) glDeleteBuffers(1, &vbo_);
+    if (vao_) glDeleteVertexArrays(1, &vao_);
+  }
+  prog_solid_ = 0;
+  prog_tex_ = 0;
+  vbo_ = 0;
+  vao_ = 0;
 
 #ifdef _WIN32
   if (hglrc_) {
-    p_wglMakeCurrent(nullptr, nullptr);
-    p_wglDeleteContext(hglrc_);
+    if (p_wglMakeCurrent) p_wglMakeCurrent(nullptr, nullptr);
+    if (p_wglDeleteContext) p_wglDeleteContext(hglrc_);
     hglrc_ = nullptr;
   }
   if (hdc_) { ReleaseDC(hwnd_, hdc_); hdc_ = nullptr; }
   if (hwnd_) { DestroyWindow(hwnd_); hwnd_ = nullptr; }
 #else
-  eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-  if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
-  if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
-  if (display_ != EGL_NO_DISPLAY) eglTerminate(display_);
+  if (display_ != EGL_NO_DISPLAY) {
+    if (context_ != EGL_NO_CONTEXT)
+      eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (context_ != EGL_NO_CONTEXT) eglDestroyContext(display_, context_);
+    if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
+    eglTerminate(display_);
+  }
   display_ = EGL_NO_DISPLAY;
   config_ = nullptr;
   surface_ = EGL_NO_SURFACE;
@@ -815,27 +838,18 @@ void GlRendererBackend::draw_solid_rect(float x, float y, float w, float h,
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   glViewport(0, 0, fw_, fh_);
 
-  float mvp[16];
-  ortho_matrix(mvp, 0.f, (float)fw_, (float)fh_, 0.f);
+  float ortho[16];
+  ortho_matrix(ortho, 0.f, (float)fw_, (float)fh_, 0.f);
 
-  
+  /* [-1,1] quad -> screen rect (x,y,w,h), column-major. */
   float model[16] = {
-    w, 0, 0, 0,
-    0, h, 0, 0,
+    w * 0.5f, 0, 0, 0,
+    0, h * 0.5f, 0, 0,
     0, 0, 1, 0,
-    x, y, 0, 1,
+    x + w * 0.5f, y + h * 0.5f, 0, 1,
   };
-  /* mvp * model */
   float m[16];
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      m[i * 4 + j] =
-        mvp[i * 4 + 0] * model[0 * 4 + j] +
-        mvp[i * 4 + 1] * model[1 * 4 + j] +
-        mvp[i * 4 + 2] * model[2 * 4 + j] +
-        mvp[i * 4 + 3] * model[3 * 4 + j];
-    }
-  }
+  gl_mat4_mul(m, ortho, model);
 
   glUseProgram(prog_solid_);
   glUniformMatrix4fv(uni_mvp_solid_, 1, GL_FALSE, m);
@@ -944,25 +958,17 @@ void GlRendererBackend::draw_texture(GLuint tex_id, float x, float y, float w, f
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   glViewport(0, 0, fw_, fh_);
 
-  float mvp[16];
-  ortho_matrix(mvp, 0.f, (float)fw_, (float)fh_, 0.f);
+  float ortho[16];
+  ortho_matrix(ortho, 0.f, (float)fw_, (float)fh_, 0.f);
 
   float model[16] = {
-    w, 0, 0, 0,
-    0, h, 0, 0,
+    w * 0.5f, 0, 0, 0,
+    0, h * 0.5f, 0, 0,
     0, 0, 1, 0,
-    x, y, 0, 1,
+    x + w * 0.5f, y + h * 0.5f, 0, 1,
   };
   float m[16];
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      m[i * 4 + j] =
-        mvp[i * 4 + 0] * model[0 * 4 + j] +
-        mvp[i * 4 + 1] * model[1 * 4 + j] +
-        mvp[i * 4 + 2] * model[2 * 4 + j] +
-        mvp[i * 4 + 3] * model[3 * 4 + j];
-    }
-  }
+  gl_mat4_mul(m, ortho, model);
 
   glUseProgram(prog_tex_);
   glUniformMatrix4fv(uni_mvp_tex_, 1, GL_FALSE, m);
@@ -972,8 +978,9 @@ void GlRendererBackend::draw_texture(GLuint tex_id, float x, float y, float w, f
 
   float col[4] = {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
   float verts[4 * 8]; /* x,y,u,v,r,g,b,a per vertex */
+  /* top-left, top-right, bottom-left, bottom-right; row 0 is v=0. */
   float tex_uvs[4][2] = {
-    {tx0, ty1}, {tx1, ty1}, {tx0, ty0}, {tx1, ty0},
+    {tx0, ty0}, {tx1, ty0}, {tx0, ty1}, {tx1, ty1},
   };
   for (int i = 0; i < 4; i++) {
     verts[i * 8 + 0] = g_quad_verts[i * 4 + 0];
@@ -1013,8 +1020,8 @@ void GlRendererBackend::draw_texture_matrix(GLuint tex_id, const float mat[6],
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   glViewport(0, 0, fw_, fh_);
 
-  float mvp[16];
-  ortho_matrix(mvp, 0.f, (float)fw_, (float)fh_, 0.f);
+  float ortho[16];
+  ortho_matrix(ortho, 0.f, (float)fw_, (float)fh_, 0.f);
 
   float m00 = mat[0], m01 = mat[1], m02 = mat[2], m03 = mat[3], m04 = mat[4], m05 = mat[5];
   float model[16] = {
@@ -1024,15 +1031,7 @@ void GlRendererBackend::draw_texture_matrix(GLuint tex_id, const float mat[6],
     m04, m05,  0, 1,
   };
   float m[16];
-  for (int i = 0; i < 4; i++) {
-    for (int j = 0; j < 4; j++) {
-      m[i * 4 + j] =
-        mvp[i * 4 + 0] * model[0 * 4 + j] +
-        mvp[i * 4 + 1] * model[1 * 4 + j] +
-        mvp[i * 4 + 2] * model[2 * 4 + j] +
-        mvp[i * 4 + 3] * model[3 * 4 + j];
-    }
-  }
+  gl_mat4_mul(m, ortho, model);
 
   glUseProgram(prog_tex_);
   glUniformMatrix4fv(uni_mvp_tex_, 1, GL_FALSE, m);
@@ -1043,7 +1042,7 @@ void GlRendererBackend::draw_texture_matrix(GLuint tex_id, const float mat[6],
   float col[4] = {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
   float verts[4 * 8];
   float tex_uvs[4][2] = {
-    {0.f, 1.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 0.f},
+    {0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}, {1.f, 1.f},
   };
   for (int i = 0; i < 4; i++) {
     verts[i * 8 + 0] = g_quad_verts[i * 4 + 0];
@@ -1083,10 +1082,11 @@ static void gl_readback_rgba_to_bgra(GLuint fbo, int w, int h, uint8_t* dst,
   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-  /* Convert RGBA -> BGRA (Surface stores BGRA). */
+  /* Convert RGBA -> BGRA (Surface stores BGRA) and flip rows:
+   * glReadPixels returns the FBO bottom-up, Surface is top-down. */
   for (int y = 0; y < h; y++) {
     uint8_t* row = dst + (size_t)y * stride;
-    const uint8_t* src = rgba.data() + (size_t)y * (size_t)w * 4;
+    const uint8_t* src = rgba.data() + (size_t)(h - 1 - y) * (size_t)w * 4;
     for (int x = 0; x < w; x++) {
       row[x * 4 + 0] = src[x * 4 + 2]; /* B */
       row[x * 4 + 1] = src[x * 4 + 1]; /* G */

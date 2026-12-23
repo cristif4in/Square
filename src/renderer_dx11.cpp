@@ -22,7 +22,7 @@ static PFND3DCOMPILE p_D3DCompile = nullptr;
 /* Compiled at runtime */
 static const char* g_vs_solid =
 "cbuffer MVP : register(b0) {\n"
-"    float4x4 mvp;\n"
+"    row_major float4x4 mvp;\n"
 "}\n"
 "struct VS_INPUT {\n"
 "    float2 pos : POSITION;\n"
@@ -49,7 +49,7 @@ static const char* g_ps_solid =
 
 static const char* g_vs_tex =
 "cbuffer MVP : register(b0) {\n"
-"    float4x4 mvp;\n"
+"    row_major float4x4 mvp;\n"
 "}\n"
 "struct VS_INPUT {\n"
 "    float2 pos : POSITION;\n"
@@ -186,6 +186,7 @@ void Dx11RendererBackend::release_shaders() {
   if (vs_tex_) { vs_tex_->Release(); vs_tex_ = nullptr; }
   if (ps_tex_) { ps_tex_->Release(); ps_tex_ = nullptr; }
   if (input_layout_) { input_layout_->Release(); input_layout_ = nullptr; }
+  if (input_layout_tex_) { input_layout_tex_->Release(); input_layout_tex_ = nullptr; }
   if (vb_) { vb_->Release(); vb_ = nullptr; }
   if (cb_mvp_) { cb_mvp_->Release(); cb_mvp_ = nullptr; }
   if (sampler_) { sampler_->Release(); sampler_ = nullptr; }
@@ -194,7 +195,8 @@ void Dx11RendererBackend::release_shaders() {
 }
 
 void Dx11RendererBackend::shutdown() {
-  if (!initialized_) return;
+  /* Clean up partial init too: initialize() calls shutdown() on failure
+   * before initialized_ is set. */
   release_staging();
   release_render_target();
   release_shaders();
@@ -353,11 +355,12 @@ bool Dx11RendererBackend::create_shaders() {
     return false;
   }
 
-  /* Input layout for solid shader: POSITION (float2) + COLOR (float4). */
+  /* Input layout for solid shader: POSITION (float2) + COLOR (float4).
+   * Vertex layout is x,y | u,v | r,g,b,a, so COLOR is at byte 16. */
   D3D11_INPUT_ELEMENT_DESC layout[] = {
     { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0,
       D3D11_INPUT_PER_VERTEX_DATA, 0 },
-    { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 8,
+    { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16,
       D3D11_INPUT_PER_VERTEX_DATA, 0 },
   };
   hr = device_->CreateInputLayout(layout, 2, vs_blob->GetBufferPointer(),
@@ -394,12 +397,29 @@ bool Dx11RendererBackend::create_shaders() {
     return false;
   }
 
+  /* Input layout for texture shader: POSITION + TEXCOORD0 + COLOR. */
+  D3D11_INPUT_ELEMENT_DESC tex_layout[] = {
+    { "POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0,
+      D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8,
+      D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    { "COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16,
+      D3D11_INPUT_PER_VERTEX_DATA, 0 },
+  };
+  hr = device_->CreateInputLayout(tex_layout, 3, vs_blob->GetBufferPointer(),
+                                  vs_blob->GetBufferSize(), &input_layout_tex_);
+  if (FAILED(hr)) {
+    engine_log(2, "[dx11] CreateInputLayout (tex) failed: 0x%08lx", hr);
+    vs_blob->Release(); ps_blob->Release();
+    return false;
+  }
+
   vs_blob->Release();
   ps_blob->Release();
 
-  /* Vertex buffer (quad). */
+  /* Vertex buffer (quads and rounded-rect triangle fans). */
   D3D11_BUFFER_DESC vb_desc = {};
-  vb_desc.ByteWidth = sizeof(Vertex) * 4;
+  vb_desc.ByteWidth = sizeof(Vertex) * kVertexBufferVertices;
   vb_desc.Usage = D3D11_USAGE_DYNAMIC;
   vb_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
   vb_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -470,25 +490,26 @@ bool Dx11RendererBackend::draw_solid_rect(float x, float y, float w, float h,
   ctx_->PSSetSamplers(0, 0, nullptr);
   ctx_->PSSetShaderResources(0, 0, nullptr);
 
-  /* MVP matrix: ortho * model. */
-  float mvp[16];
-  ortho_matrix_row_major(mvp, 0.f, (float)rt_w_, (float)rt_h_, 0.f);
-  /* model matrix: scale (w,h) then translate (x,y). Row-major. */
+  /* Ortho matrix maps pixel coords -> NDC (row-vector convention). */
+  float ortho[16];
+  ortho_matrix_row_major(ortho, 0.f, (float)rt_w_, (float)rt_h_, 0.f);
+  /* Model matrix maps the [-1,1] quad to screen rect (x,y,w,h):
+   * scale by half-size and translate to the rect center. */
   float model[16] = {
-    w, 0, 0, 0,
-    0, h, 0, 0,
+    w * 0.5f, 0, 0, 0,
+    0, h * 0.5f, 0, 0,
     0, 0, 1, 0,
-    x, y, 0, 1,
+    x + w * 0.5f, y + h * 0.5f, 0, 1,
   };
-  /* mvp = mvp * model (row-major). */
+  /* m = model * ortho (row-major, row-vector multiply v * m). */
   float m[16];
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 4; j++) {
       m[i * 4 + j] =
-        mvp[i * 4 + 0] * model[0 * 4 + j] +
-        mvp[i * 4 + 1] * model[1 * 4 + j] +
-        mvp[i * 4 + 2] * model[2 * 4 + j] +
-        mvp[i * 4 + 3] * model[3 * 4 + j];
+        model[i * 4 + 0] * ortho[0 * 4 + j] +
+        model[i * 4 + 1] * ortho[1 * 4 + j] +
+        model[i * 4 + 2] * ortho[2 * 4 + j] +
+        model[i * 4 + 3] * ortho[3 * 4 + j];
     }
   }
 
@@ -556,6 +577,7 @@ bool Dx11RendererBackend::draw_rounded_rect(float x, float y, float w, float h,
     triangles.push_back(verts[i]);
     triangles.push_back(verts[i + 1]);
   }
+  if (triangles.size() > kVertexBufferVertices) return false;
   float ident[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
   D3D11_MAPPED_SUBRESOURCE mapped;
   if (FAILED(ctx_->Map(cb_mvp_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
@@ -594,29 +616,29 @@ bool Dx11RendererBackend::draw_texture(ID3D11ShaderResourceView* srv,
                                        uint8_t a) {
   if (!initialized_) return false;
 
-  ctx_->IASetInputLayout(input_layout_);
+  ctx_->IASetInputLayout(input_layout_tex_);
   ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
   ctx_->VSSetShader(vs_tex_, nullptr, 0);
   ctx_->PSSetShader(ps_tex_, nullptr, 0);
   ctx_->PSSetSamplers(0, 1, &sampler_);
   ctx_->PSSetShaderResources(0, 1, &srv);
 
-  float mvp[16];
-  ortho_matrix_row_major(mvp, 0.f, (float)rt_w_, (float)rt_h_, 0.f);
+  float ortho[16];
+  ortho_matrix_row_major(ortho, 0.f, (float)rt_w_, (float)rt_h_, 0.f);
   float model[16] = {
-    w, 0, 0, 0,
-    0, h, 0, 0,
+    w * 0.5f, 0, 0, 0,
+    0, h * 0.5f, 0, 0,
     0, 0, 1, 0,
-    x, y, 0, 1,
+    x + w * 0.5f, y + h * 0.5f, 0, 1,
   };
   float m[16];
   for (int i = 0; i < 4; i++) {
     for (int j = 0; j < 4; j++) {
       m[i * 4 + j] =
-        mvp[i * 4 + 0] * model[0 * 4 + j] +
-        mvp[i * 4 + 1] * model[1 * 4 + j] +
-        mvp[i * 4 + 2] * model[2 * 4 + j] +
-        mvp[i * 4 + 3] * model[3 * 4 + j];
+        model[i * 4 + 0] * ortho[0 * 4 + j] +
+        model[i * 4 + 1] * ortho[1 * 4 + j] +
+        model[i * 4 + 2] * ortho[2 * 4 + j] +
+        model[i * 4 + 3] * ortho[3 * 4 + j];
     }
   }
 
@@ -628,8 +650,10 @@ bool Dx11RendererBackend::draw_texture(ID3D11ShaderResourceView* srv,
   ctx_->VSSetConstantBuffers(0, 1, &cb_mvp_);
 
   float col[4] = {r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f};
+  /* vertex order: top-left, top-right, bottom-left, bottom-right.
+   * D3D texture row 0 is v=0, matching Surface's top row. */
   float uvs[4][2] = {
-    {tx0, ty1}, {tx1, ty1}, {tx0, ty0}, {tx1, ty0},
+    {tx0, ty0}, {tx1, ty0}, {tx0, ty1}, {tx1, ty1},
   };
   Vertex verts[4] = {
     {-1.f, -1.f, uvs[0][0], uvs[0][1], col[0], col[1], col[2], col[3]},
@@ -651,6 +675,9 @@ bool Dx11RendererBackend::draw_texture(ID3D11ShaderResourceView* srv,
   ctx_->RSSetViewports(1, &vp);
 
   ctx_->Draw(4, 0);
+  /* Unbind the SRV before the caller releases it. */
+  ID3D11ShaderResourceView* null_srv = nullptr;
+  ctx_->PSSetShaderResources(0, 1, &null_srv);
   return true;
 }
 
@@ -753,6 +780,11 @@ bool Dx11RendererBackend::begin_hybrid_frame(Surface* surface, Color clear) {
   if (surface->w != rt_w_ || surface->h != rt_h_)
     if (!resize(surface, surface->w, surface->h)) return false;
   ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
+  D3D11_VIEWPORT vp = {0, 0, (float)rt_w_, (float)rt_h_, 0.f, 1.f};
+  ctx_->RSSetViewports(1, &vp);
+  float blend_factor[4] = {0, 0, 0, 0};
+  ctx_->OMSetBlendState(blend_, blend_factor, 0xffffffffu);
+  ctx_->RSSetState(rasterizer_);
   float c[4] = {clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, clear.a / 255.f};
   ctx_->ClearRenderTargetView(rt_view_, c);
   D3D11_RECT full = {0, 0, rt_w_, rt_h_};

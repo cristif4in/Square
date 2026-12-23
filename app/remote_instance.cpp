@@ -348,9 +348,143 @@ static void host_log(square_instance* inst, const std::string& msg) {
   else fprintf(stderr, "[tab_process] %s\n", msg.c_str());
 }
 
+#ifdef _WIN32
+/* Windows crash details for a dead tab process. The exception code is
+ * available from the process exit code; the faulting module/offset are in
+ * the Application Error event (ID 1000) Windows writes for the crash. */
+static bool event_log_pid_match(const std::string& tok, DWORD pid) {
+  if (tok.empty()) return false;
+  const char* s = tok.c_str();
+  while (*s == ' ' || *s == '\t') ++s;
+  char* end = nullptr;
+  unsigned long v = 0;
+  if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    v = strtoul(s + 2, &end, 16);
+  else
+    v = strtoul(s, &end, 10);
+  if (end && *end == '\0' && v == pid) return true;
+  end = nullptr;
+  v = strtoul(s, &end, 16);
+  return end && *end == '\0' && v == pid;
+}
+
+static bool read_crash_event_for_pid(DWORD pid, std::string* exception_code,
+                                     std::string* module_name,
+                                     std::string* module_path,
+                                     std::string* fault_offset) {
+  HANDLE h = OpenEventLogA(nullptr, "Application");
+  if (!h) return false;
+  std::vector<char> buf(256 * 1024);
+  DWORD read = 0, needed = 0;
+  bool ok = false;
+  DWORD flags = EVENTLOG_BACKWARDS_READ | EVENTLOG_SEQUENTIAL_READ;
+  if (!ReadEventLogA(h, flags, 0, buf.data(), (DWORD)buf.size(), &read, &needed)) {
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && needed > buf.size()) {
+      buf.resize(needed);
+      if (ReadEventLogA(h, flags, 0, buf.data(), (DWORD)buf.size(), &read, &needed))
+        ok = true;
+    }
+  } else {
+    ok = true;
+  }
+  CloseEventLog(h);
+  if (!ok || read == 0) return false;
+
+  size_t pos = 0;
+  while (pos + sizeof(EVENTLOGRECORD) <= read) {
+    const EVENTLOGRECORD* rec = (const EVENTLOGRECORD*)(buf.data() + pos);
+    if (rec->Length < sizeof(EVENTLOGRECORD) || pos + rec->Length > read) break;
+    if ((rec->EventID & 0xFFFF) == 1000 && rec->NumStrings >= 9) {
+      const char* src = (const char*)rec + sizeof(EVENTLOGRECORD);
+      if (strcmp(src, "Application Error") == 0) {
+        std::vector<std::string> strs;
+        strs.reserve(rec->NumStrings);
+        const char* sp = (const char*)rec + rec->StringOffset;
+        const char* endp = (const char*)rec + rec->Length;
+        for (WORD i = 0; i < rec->NumStrings && sp < endp; ++i) {
+          size_t len = 0;
+          while (sp + len < endp && sp[len]) ++len;
+          strs.emplace_back(sp, len);
+          sp += len + 1;
+        }
+        if (strs.size() >= 9 && event_log_pid_match(strs[8], pid)) {
+          auto norm_hex = [](std::string s) {
+            if (s.empty()) return s;
+            if (s.rfind("0x", 0) != 0 && s.rfind("0X", 0) != 0) s = "0x" + s;
+            return s;
+          };
+          if (exception_code) *exception_code = norm_hex(strs[6]);
+          if (fault_offset) *fault_offset = norm_hex(strs[7]);
+          if (module_name) *module_name = strs[3];
+          if (module_path && strs.size() > 11) *module_path = strs[11];
+          return true;
+        }
+      }
+    }
+    pos += rec->Length;
+  }
+  return false;
+}
+
+static std::string describe_dead_tab(square_instance* inst) {
+  if (!inst) return std::string();
+  DWORD pid = 0;
+  DWORD exit_code = 0;
+  bool have_exit = false;
+  if (inst->proc) {
+    pid = GetProcessId(inst->proc);
+    if (WaitForSingleObject(inst->proc, 200) == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(inst->proc, &exit_code) &&
+        exit_code != STILL_ACTIVE && exit_code != 0) {
+      have_exit = true;
+    }
+  }
+  std::string exc_code, module_name, module_path, fault_offset;
+  if (pid && have_exit) {
+    /* The Application Error record may be written just after process exit. */
+    for (int attempt = 0; attempt < 10; ++attempt) {
+      if (read_crash_event_for_pid(pid, &exc_code, &module_name, &module_path,
+                                   &fault_offset))
+        break;
+      if (attempt < 9) Sleep(50);
+    }
+  }
+  char code_buf[32];
+  if (exc_code.empty() && have_exit) {
+    snprintf(code_buf, sizeof(code_buf), "0x%08lx", (unsigned long)exit_code);
+    exc_code = code_buf;
+  }
+  if (exc_code.empty() && module_name.empty() && fault_offset.empty())
+    return std::string();
+  std::string out = " [exception=";
+  out += exc_code.empty() ? "unknown" : exc_code;
+  if (!module_name.empty()) {
+    out += " module=";
+    out += module_name;
+    if (!module_path.empty()) {
+      out += " (";
+      out += module_path;
+      out += ")";
+    }
+  }
+  if (!fault_offset.empty()) {
+    out += " offset=";
+    out += fault_offset;
+  }
+  out += "]";
+  return out;
+}
+#else
+static std::string describe_dead_tab(square_instance*) { return std::string(); }
+#endif
+
 static void mark_dead(square_instance* inst, const char* why) {
   if (!inst) return;
   if (inst->dead.exchange(true)) return;
+  std::string reason = why ? why : "unknown";
+  if (!inst->destroying.load() &&
+      strcmp(reason.c_str(), "tab process crashed") == 0)
+    reason += describe_dead_tab(inst);
   square_state_fn cb = nullptr;
   void* ud = nullptr;
   {
@@ -373,11 +507,11 @@ static void mark_dead(square_instance* inst, const char* why) {
       for (size_t i = 0; i < g_insts.size(); i++)
         if (g_insts[i] == inst) { tab_no = (int)i + 1; break; }
     }
-    char buf[512];
-    snprintf(buf, sizeof(buf), "tab (%d) process died; reload to recover. (%s)", tab_no, why);
+    char buf[2048];
+    snprintf(buf, sizeof(buf), "tab (%d) process died; reload to recover. (%s)", tab_no, reason.c_str());
     host_log(inst, buf);
   }
-  if (cb && !inst->destroying.load()) cb(ud, SQ_STATE_ERROR, 0.0f, why);
+  if (cb && !inst->destroying.load()) cb(ud, SQ_STATE_ERROR, 0.0f, reason.c_str());
 }
 
 static bool send_cmd(square_instance* inst, uint32_t type, const std::string& payload) {

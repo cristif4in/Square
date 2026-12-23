@@ -1864,11 +1864,12 @@ static int flame_compile_tier(JSContext *ctx, JSFunctionBytecode *b,
     c.epilogue = fl_label(e);
 
     /* prologue: int entry(FlameJitState *st); rsp%16 == 8 on entry, three
-       pushes keep the helper-call alignment invariant */
-    fl_mov_rr(e, FL_RSTATE, FL_RARG);
+       pushes keep the helper-call alignment invariant. Save the caller's
+       callee-saved registers BEFORE loading the JIT state into them. */
     fl_push(e, FL_RSTATE);
     fl_push(e, FL_RSP);
     fl_push(e, FL_RLOC);
+    fl_mov_rr(e, FL_RSTATE, FL_RARG);
     fl_mov_rm(e, FL_RLOC, FL_RSTATE, FL_OFF_LOCAL_BUF);
     fl_mov_rm(e, FL_RSP, FL_RSTATE, FL_OFF_SP);
 
@@ -1943,13 +1944,14 @@ static int flame_compile_tier(JSContext *ctx, JSFunctionBytecode *b,
         for (k = 0; k < n; k++) {
             int lbl = fl_label(e);
             size_t stub_at = e->len;
-            fl_mov_rr(e, FL_RSTATE, FL_RARG);
-            fl_mov_rm(e, FL_RLOC, FL_RSTATE, FL_OFF_LOCAL_BUF);
-            fl_mov_rm(e, FL_RSP, FL_RSTATE, FL_OFF_SP);
-            /* match the main prologue: the epilogue pops these */
+            /* match the main prologue: save the caller's callee-saved
+               registers before loading the JIT state into them */
             fl_push(e, FL_RSTATE);
             fl_push(e, FL_RSP);
             fl_push(e, FL_RLOC);
+            fl_mov_rr(e, FL_RSTATE, FL_RARG);
+            fl_mov_rm(e, FL_RLOC, FL_RSTATE, FL_OFF_LOCAL_BUF);
+            fl_mov_rm(e, FL_RSP, FL_RSTATE, FL_OFF_SP);
             fl_jmp(e, lbl);
             fl_bind_offset(e, lbl, c.nat[c.osr_bc[k]]);
             osr_bc[k] = c.osr_bc[k];

@@ -67,7 +67,7 @@ g++ -shared -o %OUT%\square.dll %OUT%\qjs_*.o %OUT%\fonts_embed.o %OUT%\z_*.o %O
   -Wl,--out-implib,%OUT%\libsquare.a -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lgdi32 -lopengl32 -ld3d11 -ldxgi
 g++ -std=c++17 -O2 -Iinclude tools\headless_main.cpp -o %OUT%\square_engine.exe -L%OUT% -lsquare -static -lpthread
 g++ -std=c++17 -O2 -Iinclude app\tab_main.cpp -o %OUT%\square_tab_process.exe -L%OUT% -lsquare -static -lpthread
-g++ -std=c++17 -O2 -Iinclude -I%CUI%\include app\browser_main.cpp app\browser_win32.cpp app\remote_instance.cpp %OUT%\cui_*.o -o %OUT%\square.exe -static -lgdi32 -luser32 -lshell32 -lpthread -lm
+g++ -std=c++17 -O2 -Iinclude -I%CUI%\include app\browser_main.cpp app\browser_win32.cpp app\remote_instance.cpp %OUT%\cui_*.o -o %OUT%\square.exe -static -lgdi32 -luser32 -lshell32 -ladvapi32 -lpthread -lm
 echo Done: %OUT%\square.dll %OUT%\square_engine.exe %OUT%\square_tab_process.exe %OUT%\square.exe
 goto :eof
 
@@ -112,5 +112,5 @@ echo [6/6] square.dll + executables
 link /DLL /OUT:%OUT%\square.dll /IMPLIB:%OUT%\square.lib %OUT%\qjs_*.obj %OUT%\fonts_embed.obj %OUT%\webp_*.obj %OUT%\pluto_*.obj %OUT%\luna_*.obj %OUT%\brotli_*.obj %OUT%\harfbuzz.obj %OUT%\square_*.obj %OUT%\viewport.obj %OUT%\zoom_viewport.obj %OUT%\renderer_gl.obj %OUT%\renderer_dx11.obj ws2_32.lib secur32.lib crypt32.lib advapi32.lib opengl32.lib d3d11.lib dxgi.lib
 cl /std:c++17 /O2 /Iinclude test\engine_main.cpp /Fe%OUT%\square_engine.exe /link /LIBPATH:%OUT% square.lib
 cl /std:c++17 /O2 /Iinclude app\tab_main.cpp /Fe%OUT%\square_tab_process.exe /link /LIBPATH:%OUT% square.lib
-cl /std:c++17 /O2 /Iinclude -I%CUI%\include app\browser_main.cpp app\browser_win32.cpp app\remote_instance.cpp %OUT%\cui_*.obj /Fe%OUT%\square.exe /link user32.lib gdi32.lib shell32.lib
+cl /std:c++17 /O2 /Iinclude -I%CUI%\include app\browser_main.cpp app\browser_win32.cpp app\remote_instance.cpp %OUT%\cui_*.obj /Fe%OUT%\square.exe /link user32.lib gdi32.lib shell32.lib advapi32.lib
 echo Done: %OUT%\square.dll %OUT%\square_engine.exe %OUT%\square_tab_process.exe %OUT%\square.exe
