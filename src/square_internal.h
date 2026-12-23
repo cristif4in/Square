@@ -651,6 +651,8 @@ struct Surface {
   uint8_t* pix = nullptr;
   bool own = false;
   class RendererBackend* renderer = nullptr; /* paint backend; CPU by default */
+  bool hybrid_gpu_active = false;
+  bool hybrid_cpu_synced = false;
   Surface() {}
   Surface(int ww, int hh) { alloc(ww, hh); }
   ~Surface() { free_pix(); }
@@ -689,6 +691,7 @@ void image_cache_clear();
  * passed via `clip` (axis-aligned, may be nullptr) and optional rounded clip `rc`. */
 void gfx_ring_rect(Surface& s, const Rect& r, const float radius[4], const float bwd[4],
                    Color c, const Rect* clip, const RoundedClip* rc);
+void gfx_prepare_cpu(Surface& s);
 void gfx_fill_rect(Surface& s, const Rect& r, Color c, const float radius[4],
                    const Rect* clip, const RoundedClip* rc);
 void gfx_fill_gradient(Surface& s, const Rect& r, const GradSpec& g,
@@ -798,6 +801,16 @@ class RendererBackend {
   virtual RendererCapabilities capabilities() const {
     RendererCapabilities c; c.backend_name = name(); return c;
   }
+  /* Phrase 3 ordered primitive path. A frame starts with a cleared GPU target;
+   * CPU-only primitives call flush_to_cpu and permanently take over that
+   * Surface for the rest of the frame. */
+  virtual bool begin_hybrid_frame(Surface*, Color) { return false; }
+  virtual bool draw_fill_rect(Surface*, const Rect&, Color, const float[4],
+                              const Rect*, const RoundedClip*, float) { return false; }
+  virtual bool draw_ring_rect(Surface*, const Rect&, const float[4], const float[4],
+                              Color, const Rect*, const RoundedClip*, float) { return false; }
+  virtual bool draw_surface(Surface*, const Surface*, float, const Rect*, const RoundedClip*) { return false; }
+  virtual void flush_to_cpu(Surface*) {}
 };
 RendererBackend* cpu_renderer_backend();
 RendererBackend* configured_renderer_backend();

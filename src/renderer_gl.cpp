@@ -3,6 +3,8 @@
 
 #include "renderer_gl.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -634,7 +636,10 @@ bool GlRendererBackend::initialize(Surface* surface, const RendererConfig& cfg) 
     return false;
   }
 
-  surface_ = eglCreatePbufferSurface(display_, config_, nullptr);
+  EGLint pbuffer_attrs[] = { EGL_WIDTH, surface && surface->w > 0 ? surface->w : 1,
+                             EGL_HEIGHT, surface && surface->h > 0 ? surface->h : 1,
+                             EGL_NONE };
+  surface_ = eglCreatePbufferSurface(display_, config_, pbuffer_attrs);
   if (surface_ == EGL_NO_SURFACE) {
     engine_log(2, "[gl] eglCreatePbufferSurface failed");
     return false;
@@ -772,7 +777,8 @@ bool GlRendererBackend::setup_framebuffer(int w, int h) {
 
   GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
   if (status != GL_FRAMEBUFFER_COMPLETE) {
-    engine_log(2, "[gl] FBO incomplete: 0x%04x", (unsigned)status);
+    engine_log(2, "[gl] FBO incomplete: 0x%04x glerr=0x%04x size=%dx%d tex=%u fbo=%u",
+               (unsigned)status, (unsigned)glGetError(), w, h, (unsigned)tex_, (unsigned)fbo_);
     teardown_framebuffer();
     return false;
   }
@@ -861,6 +867,73 @@ void GlRendererBackend::draw_solid_rect(float x, float y, float w, float h,
   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   glBindVertexArray(0);
   gl_check("draw_solid_rect");
+}
+
+void GlRendererBackend::draw_rounded_rect(float x, float y, float w, float h,
+                                          const float radius[4], uint8_t r, uint8_t g,
+                                          uint8_t b, uint8_t a) {
+  if (!initialized_ || !make_current()) return;
+  float maxr = std::min(w, h) * 0.5f;
+  float rr[4];
+  for (int i = 0; i < 4; ++i) rr[i] = std::max(0.f, std::min(maxr, radius[i]));
+  std::vector<float> verts;
+  const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+  auto emit = [&](float px, float py) {
+    verts.push_back(2.f * px / fw_ - 1.f);
+    verts.push_back(1.f - 2.f * py / fh_);
+    verts.push_back(r / 255.f); verts.push_back(g / 255.f);
+    verts.push_back(b / 255.f); verts.push_back(a / 255.f);
+  };
+  emit(cx, cy);
+  const float centers[4][2] = {{x + rr[0], y + rr[0]}, {x + w - rr[1], y + rr[1]},
+                              {x + w - rr[2], y + h - rr[2]}, {x + rr[3], y + h - rr[3]}};
+  const float starts[4] = {3.1415926535f, 4.7123889804f, 0.f, 1.5707963268f};
+  for (int c = 0; c < 4; ++c) {
+    for (int i = 0; i <= 8; ++i) {
+      float t = starts[c] + (3.1415926535f * 0.5f) * i / 8.f;
+      emit(centers[c][0] + cosf(t) * rr[c], centers[c][1] + sinf(t) * rr[c]);
+    }
+  }
+  float ident[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  glViewport(0, 0, fw_, fh_);
+  glUseProgram(prog_solid_);
+  glUniformMatrix4fv(uni_mvp_solid_, 1, GL_FALSE, ident);
+  glBindVertexArray(vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(verts.size() * sizeof(float)), verts.data(), GL_DYNAMIC_DRAW);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(2 * sizeof(float)));
+  glEnableVertexAttribArray(2);
+  glDisableVertexAttribArray(1);
+  glDrawArrays(GL_TRIANGLE_FAN, 0, (GLsizei)(verts.size() / 6));
+  glBindVertexArray(0);
+}
+
+void GlRendererBackend::flush_rect_batch() {
+  if (pending_rects_.empty() || !initialized_ || !make_current()) return;
+  std::vector<float> verts;
+  verts.reserve(pending_rects_.size() * 24);
+  for (const auto& q : pending_rects_) {
+    float x0 = 2.f * q.x / fw_ - 1.f, x1 = 2.f * (q.x + q.w) / fw_ - 1.f;
+    float y0 = 1.f - 2.f * q.y / fh_, y1 = 1.f - 2.f * (q.y + q.h) / fh_;
+    const float v[4][6] = {{x0,y0,q.r/255.f,q.g/255.f,q.b/255.f,q.a/255.f},
+                           {x1,y0,q.r/255.f,q.g/255.f,q.b/255.f,q.a/255.f},
+                           {x0,y1,q.r/255.f,q.g/255.f,q.b/255.f,q.a/255.f},
+                           {x1,y1,q.r/255.f,q.g/255.f,q.b/255.f,q.a/255.f}};
+    const int order[6] = {0,1,2,2,1,3};
+    for (int oi : order) verts.insert(verts.end(), v[oi], v[oi] + 6);
+  }
+  float ident[16] = {1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_); glViewport(0,0,fw_,fh_);
+  glUseProgram(prog_solid_); glUniformMatrix4fv(uni_mvp_solid_,1,GL_FALSE,ident);
+  glBindVertexArray(vao_); glBindBuffer(GL_ARRAY_BUFFER,vbo_);
+  glBufferData(GL_ARRAY_BUFFER,(GLsizeiptr)(verts.size()*sizeof(float)),verts.data(),GL_DYNAMIC_DRAW);
+  glVertexAttribPointer(0,2,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)0); glEnableVertexAttribArray(0);
+  glVertexAttribPointer(2,4,GL_FLOAT,GL_FALSE,6*sizeof(float),(void*)(2*sizeof(float))); glEnableVertexAttribArray(2);
+  glDisableVertexAttribArray(1); glDrawArrays(GL_TRIANGLES,0,(GLsizei)(verts.size()/6)); glBindVertexArray(0);
+  pending_rects_.clear();
 }
 
 /* Draw a texture region into the current FBO. */
@@ -1023,6 +1096,77 @@ static void gl_readback_rgba_to_bgra(GLuint fbo, int w, int h, uint8_t* dst,
   }
 }
 
+bool GlRendererBackend::begin_hybrid_frame(Surface* surface, Color clear) {
+  if (!surface || !surface->pix || !initialized_ || !make_current()) return false;
+  if (surface->w != fw_ || surface->h != fh_)
+    if (!resize(surface, surface->w, surface->h)) return false;
+  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+  glViewport(0, 0, fw_, fh_);
+  glDisable(GL_SCISSOR_TEST);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glClearColor(clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, clear.a / 255.f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  return true;
+}
+
+bool GlRendererBackend::draw_fill_rect(Surface* surface, const Rect& rect, Color color,
+                                       const float radius[4], const Rect* clip,
+                                       const RoundedClip* rc, float alpha) {
+  if (!surface || !initialized_) return false;
+  if (rc && rc->active && radius && (radius[0] > .001f || radius[1] > .001f || radius[2] > .001f)) return false;
+  float clip_radius[4] = {0,0,0,0};
+  if (rc && rc->active) { for (int i=0;i<4;++i) clip_radius[i]=rc->radius[i]; radius=clip_radius; }
+  uint8_t a = (uint8_t)std::min(255.f, color.a * alpha);
+  if (a == 0 || rect.empty()) return true;
+  if (!make_current()) return false;
+  bool rounded = radius && (radius[0] > 0.001f || radius[1] > 0.001f || radius[2] > 0.001f || radius[3] > 0.001f);
+  Rect effective = rect;
+  if (rc && rc->active) {
+    float x0=std::max(rect.x,rc->bounds.x), y0=std::max(rect.y,rc->bounds.y);
+    float x1=std::min(rect.x+rect.w,rc->bounds.x+rc->bounds.w), y1=std::min(rect.y+rect.h,rc->bounds.y+rc->bounds.h);
+    effective={x0,y0,std::max(0.f,x1-x0),std::max(0.f,y1-y0)};
+  }
+  bool full_clip = !clip && !(rc && rc->active);
+  if (!rounded && full_clip) {
+    pending_rects_.push_back({effective.x, effective.y, effective.w, effective.h, color.r, color.g, color.b, a, {}, false});
+    return true;
+  }
+  flush_rect_batch();
+  if (clip && clip->w > 0 && clip->h > 0) {
+    glEnable(GL_SCISSOR_TEST);
+    int x0 = std::max(0, (int)floorf(clip->x));
+    int y0 = std::max(0, (int)floorf(clip->y));
+    int x1 = std::min(fw_, (int)ceilf(clip->x + clip->w));
+    int y1 = std::min(fh_, (int)ceilf(clip->y + clip->h));
+    glScissor(x0, std::max(0, fh_ - y1), std::max(0, x1 - x0), std::max(0, y1 - y0));
+  } else glDisable(GL_SCISSOR_TEST);
+  if (rounded) draw_rounded_rect(effective.x, effective.y, effective.w, effective.h, radius, color.r, color.g, color.b, a);
+  else draw_solid_rect(effective.x, effective.y, effective.w, effective.h, color.r, color.g, color.b, a);
+  glDisable(GL_SCISSOR_TEST);
+  return glGetError() == GL_NO_ERROR;
+}
+
+bool GlRendererBackend::draw_ring_rect(Surface* surface, const Rect& rect,
+                                       const float radius[4], const float widths[4],
+                                       Color color, const Rect* clip,
+                                       const RoundedClip* rc, float alpha) {
+  if (!surface || !radius || !widths || (rc && rc->active)) return false;
+  for (int i = 0; i < 4; ++i) if (radius[i] > 0.001f) return false;
+  bool ok = true;
+  if (widths[0] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y, rect.w, widths[0]}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[2] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y + rect.h - widths[2], rect.w, widths[2]}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[3] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y + widths[0], widths[3], std::max(0.f, rect.h - widths[0] - widths[2])}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[1] > 0) ok = draw_fill_rect(surface, {rect.x + rect.w - widths[1], rect.y + widths[0], widths[1], std::max(0.f, rect.h - widths[0] - widths[2])}, color, nullptr, clip, rc, alpha) && ok;
+  return ok;
+}
+
+void GlRendererBackend::flush_to_cpu(Surface* surface) {
+  if (!surface || !surface->pix || !initialized_ || !make_current()) return;
+  flush_rect_batch();
+  gl_readback_rgba_to_bgra(fbo_, surface->w, surface->h, surface->pix, surface->stride);
+}
+
 /* upload stuff */
 static GLuint gl_upload_texture(int w, int h, const uint8_t* bgra) {
   GLuint tex = 0;
@@ -1035,6 +1179,24 @@ static GLuint gl_upload_texture(int w, int h, const uint8_t* bgra) {
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, bgra);
   glBindTexture(GL_TEXTURE_2D, 0);
   return tex;
+}
+
+bool GlRendererBackend::draw_surface(Surface* dst, const Surface* src, float alpha,
+                                     const Rect* clip, const RoundedClip* rc) {
+  if (!dst || !src || !src->pix || (rc && rc->active) || !initialized_) return false;
+  flush_rect_batch();
+  GLuint tex = gl_upload_texture(src->w, src->h, src->pix);
+  if (!tex) return false;
+  uint8_t a = (uint8_t)std::min(255.f, 255.f * alpha);
+  if (clip && clip->w > 0 && clip->h > 0) {
+    glEnable(GL_SCISSOR_TEST);
+    int x0=std::max(0,(int)floorf(clip->x)), y0=std::max(0,(int)floorf(clip->y));
+    int x1=std::min(fw_,(int)ceilf(clip->x+clip->w)), y1=std::min(fh_,(int)ceilf(clip->y+clip->h));
+    glScissor(x0, std::max(0,fh_-y1), std::max(0,x1-x0), std::max(0,y1-y0));
+  }
+  draw_texture(tex, 0, 0, (float)src->w, (float)src->h, 0, 0, 1, 1, 255, 255, 255, a);
+  glDisable(GL_SCISSOR_TEST); glDeleteTextures(1, &tex);
+  return true;
 }
 
 void GlRendererBackend::paint_document(Document* doc, Box* root, Surface* surface,
@@ -1062,41 +1224,21 @@ void GlRendererBackend::paint_document(Document* doc, Box* root, Surface* surfac
     return;
   }
 
-  /* bootstrap: CPU paint into surface->pix, then GPU roundtrip.
-   *
-   * 1. CPU rasterizer fills surface->pix (reference implementation).
-   * 2. Upload surface->pix to GPU texture.
-   * 3. Render texture through FBO (identity transform).
-   * 4. Read back FBO to surface->pix.
-   *
-   * The readback should match the CPU paint if the pipeline is correct.
-   * GPU draw commands (draw_solid_rect, draw_texture, draw_texture_matrix)
-   * can be used here in third Phrase  to replace individual CPU paint ops.
-   */
-
-  /* Step 1: CPU paint into surface->pix via the reference CPU backend. */
+  /* Phrase 3 ordered hybrid frame. CPU paint remains the traversal and
+   * reference implementation; eligible fills are submitted directly to the
+   * GPU until a CPU-only primitive requires one readback. */
+  if (!begin_hybrid_frame(surface, Color{0, 0, 0, 0})) {
+    cpu_renderer_backend()->paint_document(doc, root, surface, images, scroll_y, sel, clip);
+    return;
+  }
+  surface->hybrid_gpu_active = true;
+  surface->hybrid_cpu_synced = false;
   cpu_renderer_backend()->paint_document(doc, root, surface, images,
                                          scroll_y, sel, clip);
-
-  /* Step 2: Upload to GPU texture. */
-  if (!make_current()) return;
-  GLuint upload_tex = gl_upload_texture(surface->w, surface->h, surface->pix);
-
-  /* Step 3: Render through FBO. */
-  glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
-  glViewport(0, 0, fw_, fh_);
-  glClearColor(0, 0, 0, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
-
-  draw_texture(upload_tex, 0.f, 0.f, (float)surface->w, (float)surface->h,
-               0.f, 0.f, 1.f, 1.f, 255, 255, 255, 255);
-
+  if (surface->hybrid_gpu_active) flush_to_cpu(surface);
+  surface->hybrid_gpu_active = false;
+  surface->hybrid_cpu_synced = true;
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
-  glDeleteTextures(1, &upload_tex);
-
-  /* Step 4: Read back to surface->pix. */
-  gl_readback_rgba_to_bgra(fbo_, surface->w, surface->h, surface->pix,
-                           surface->stride);
 
   gl_check("paint_document");
 }

@@ -316,6 +316,11 @@ static inline uint32_t sample_bilinear(const StoredImage& im, float fx, float fy
 
 void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_crop,
                     uint8_t fit, const Rect* clip, const RoundedClip* rc, float alpha) {
+  if (s.hybrid_gpu_active && !s.hybrid_cpu_synced) {
+    if (s.renderer) s.renderer->flush_to_cpu(&s);
+    s.hybrid_gpu_active = false;
+    s.hybrid_cpu_synced = true;
+  }
   if (dst.empty() || !(dst.w > 0) || !(dst.h > 0) || !std::isfinite(dst.w) ||
       !std::isfinite(dst.h) || !std::isfinite(dst.x) || !std::isfinite(dst.y))
     return;

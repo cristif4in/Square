@@ -857,6 +857,11 @@ static GlyphBitmap* glyph_bitmap(FontEntry* fe, uint32_t gi) {
 void gfx_draw_glyphs(Surface& s, void* font, float x, float y_baseline,
                      const std::vector<GlyphPos>& glyphs, Color color, float alpha,
                      const Rect* clip) {
+  if (s.hybrid_gpu_active && !s.hybrid_cpu_synced) {
+    if (s.renderer) s.renderer->flush_to_cpu(&s);
+    s.hybrid_gpu_active = false;
+    s.hybrid_cpu_synced = true;
+  }
   if (!font || glyphs.empty()) return;
   FontEntry* fe = (FontEntry*)font;
   uint32_t col = color_u32(color);

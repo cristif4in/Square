@@ -3,6 +3,8 @@
 
 #include "renderer_dx11.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -20,7 +22,7 @@ static PFND3DCOMPILE p_D3DCompile = nullptr;
 /* Compiled at runtime */
 static const char* g_vs_solid =
 "cbuffer MVP : register(b0) {\n"
-"    matrix4x4 mvp;\n"
+"    float4x4 mvp;\n"
 "}\n"
 "struct VS_INPUT {\n"
 "    float2 pos : POSITION;\n"
@@ -47,7 +49,7 @@ static const char* g_ps_solid =
 
 static const char* g_vs_tex =
 "cbuffer MVP : register(b0) {\n"
-"    matrix4x4 mvp;\n"
+"    float4x4 mvp;\n"
 "}\n"
 "struct VS_INPUT {\n"
 "    float2 pos : POSITION;\n"
@@ -187,6 +189,8 @@ void Dx11RendererBackend::release_shaders() {
   if (vb_) { vb_->Release(); vb_ = nullptr; }
   if (cb_mvp_) { cb_mvp_->Release(); cb_mvp_ = nullptr; }
   if (sampler_) { sampler_->Release(); sampler_ = nullptr; }
+  if (blend_) { blend_->Release(); blend_ = nullptr; }
+  if (rasterizer_) { rasterizer_->Release(); rasterizer_ = nullptr; }
 }
 
 void Dx11RendererBackend::shutdown() {
@@ -431,6 +435,24 @@ bool Dx11RendererBackend::create_shaders() {
     return false;
   }
 
+  D3D11_BLEND_DESC blend_desc = {};
+  blend_desc.RenderTarget[0].BlendEnable = TRUE;
+  blend_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+  blend_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+  blend_desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+  blend_desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+  blend_desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+  blend_desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+  blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+  if (FAILED(device_->CreateBlendState(&blend_desc, &blend_))) return false;
+
+  D3D11_RASTERIZER_DESC rast = {};
+  rast.FillMode = D3D11_FILL_SOLID;
+  rast.CullMode = D3D11_CULL_NONE;
+  rast.ScissorEnable = TRUE;
+  rast.DepthClipEnable = TRUE;
+  if (FAILED(device_->CreateRasterizerState(&rast, &rasterizer_))) return false;
+
   return true;
 }
 
@@ -497,11 +519,72 @@ bool Dx11RendererBackend::draw_solid_rect(float x, float y, float w, float h,
 
  
   ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
+  float blend_factor[4] = {0, 0, 0, 0};
+  ctx_->OMSetBlendState(blend_, blend_factor, 0xffffffffu);
+  ctx_->RSSetState(rasterizer_);
   D3D11_VIEWPORT vp = {0, 0, (float)rt_w_, (float)rt_h_, 0.f, 1.f};
   ctx_->RSSetViewports(1, &vp);
 
   ctx_->Draw(4, 0);
   return true;
+}
+
+bool Dx11RendererBackend::draw_rounded_rect(float x, float y, float w, float h,
+                                            const float radius[4], uint8_t r, uint8_t g,
+                                            uint8_t b, uint8_t a) {
+  if (!initialized_ || !radius) return false;
+  float maxr = std::min(w, h) * 0.5f;
+  float rr[4];
+  for (int i = 0; i < 4; ++i) rr[i] = std::max(0.f, std::min(maxr, radius[i]));
+  std::vector<Vertex> verts;
+  float col[4] = {r / 255.f, g / 255.f, b / 255.f, a / 255.f};
+  auto emit = [&](float px, float py) {
+    verts.push_back({2.f * px / rt_w_ - 1.f, 1.f - 2.f * py / rt_h_, 0, 0,
+                     col[0], col[1], col[2], col[3]});
+  };
+  emit(x + w * .5f, y + h * .5f);
+  const float centers[4][2] = {{x + rr[0], y + rr[0]}, {x + w - rr[1], y + rr[1]},
+                              {x + w - rr[2], y + h - rr[2]}, {x + rr[3], y + h - rr[3]}};
+  const float starts[4] = {3.1415926535f, 4.7123889804f, 0.f, 1.5707963268f};
+  for (int c = 0; c < 4; ++c) for (int i = 0; i <= 8; ++i) {
+    float t = starts[c] + (3.1415926535f * .5f) * i / 8.f;
+    emit(centers[c][0] + cosf(t) * rr[c], centers[c][1] + sinf(t) * rr[c]);
+  }
+  std::vector<Vertex> triangles;
+  for (size_t i = 1; i + 1 < verts.size(); ++i) {
+    triangles.push_back(verts[0]);
+    triangles.push_back(verts[i]);
+    triangles.push_back(verts[i + 1]);
+  }
+  float ident[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+  D3D11_MAPPED_SUBRESOURCE mapped;
+  if (FAILED(ctx_->Map(cb_mvp_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+  memcpy(mapped.pData, ident, sizeof(ident));
+  ctx_->Unmap(cb_mvp_, 0);
+  ctx_->VSSetConstantBuffers(0, 1, &cb_mvp_);
+  ctx_->IASetInputLayout(input_layout_);
+  ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx_->VSSetShader(vs_solid_, nullptr, 0);
+  ctx_->PSSetShader(ps_solid_, nullptr, 0);
+  float blend_factor[4] = {0, 0, 0, 0};
+  ctx_->OMSetBlendState(blend_, blend_factor, 0xffffffffu);
+  ctx_->RSSetState(rasterizer_);
+  if (FAILED(ctx_->Map(vb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
+  memcpy(mapped.pData, triangles.data(), triangles.size() * sizeof(Vertex));
+  ctx_->Unmap(vb_, 0);
+  UINT stride = sizeof(Vertex), offset = 0;
+  ctx_->IASetVertexBuffers(0, 1, &vb_, &stride, &offset);
+  ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
+  D3D11_VIEWPORT vp = {0, 0, (float)rt_w_, (float)rt_h_, 0.f, 1.f};
+  ctx_->RSSetViewports(1, &vp);
+  ctx_->Draw((UINT)triangles.size(), 0);
+  return true;
+}
+
+void Dx11RendererBackend::flush_rect_batch() {
+  for (const auto& q : pending_rects_)
+    draw_solid_rect(q.x, q.y, q.w, q.h, q.r, q.g, q.b, q.a);
+  pending_rects_.clear();
 }
 
 bool Dx11RendererBackend::draw_texture(ID3D11ShaderResourceView* srv,
@@ -646,6 +729,96 @@ void Dx11RendererBackend::release_upload(ID3D11ShaderResourceView* srv) {
   if (srv) srv->Release();
 }
 
+bool Dx11RendererBackend::draw_surface(Surface* dst, const Surface* src, float alpha,
+                                       const Rect* clip, const RoundedClip* rc) {
+  if (!dst || !src || !src->pix || (rc && rc->active) || !initialized_) return false;
+  flush_rect_batch();
+  ID3D11ShaderResourceView* srv = upload_texture(src->w, src->h, src->pix);
+  if (!srv) return false;
+  D3D11_RECT sc = {0, 0, rt_w_, rt_h_};
+  if (clip) {
+    sc.left = std::max((LONG)0, (LONG)floorf(clip->x)); sc.top = std::max((LONG)0, (LONG)floorf(clip->y));
+    sc.right = std::min((LONG)rt_w_, (LONG)ceilf(clip->x + clip->w)); sc.bottom = std::min((LONG)rt_h_, (LONG)ceilf(clip->y + clip->h));
+  }
+  ctx_->RSSetScissorRects(1, &sc);
+  draw_texture(srv, 0, 0, (float)src->w, (float)src->h, 0, 0, 1, 1, 255, 255, 255,
+               (uint8_t)std::min(255.f, 255.f * alpha));
+  D3D11_RECT full = {0,0,rt_w_,rt_h_}; ctx_->RSSetScissorRects(1, &full);
+  release_upload(srv);
+  return true;
+}
+
+bool Dx11RendererBackend::begin_hybrid_frame(Surface* surface, Color clear) {
+  if (!surface || !surface->pix || !initialized_) return false;
+  if (surface->w != rt_w_ || surface->h != rt_h_)
+    if (!resize(surface, surface->w, surface->h)) return false;
+  ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
+  float c[4] = {clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, clear.a / 255.f};
+  ctx_->ClearRenderTargetView(rt_view_, c);
+  D3D11_RECT full = {0, 0, rt_w_, rt_h_};
+  ctx_->RSSetScissorRects(1, &full);
+  return true;
+}
+
+bool Dx11RendererBackend::draw_fill_rect(Surface* surface, const Rect& rect, Color color,
+                                         const float radius[4], const Rect* clip,
+                                         const RoundedClip* rc, float alpha) {
+  if (!surface || !initialized_) return false;
+  if (rc && rc->active && radius && (radius[0] > .001f || radius[1] > .001f || radius[2] > .001f || radius[3] > .001f)) return false;
+  float clip_radius[4] = {0,0,0,0};
+  if (rc && rc->active) { for (int i=0;i<4;++i) clip_radius[i]=rc->radius[i]; radius=clip_radius; }
+  if (clip && (clip->x < 0 || clip->y < 0 || clip->x + clip->w > rt_w_ || clip->y + clip->h > rt_h_)) {
+    /* Clipped draws are still supported; clamp the scissor to the target. */
+  }
+  Rect effective = rect;
+  if (rc && rc->active) {
+    float x0=std::max(rect.x,rc->bounds.x), y0=std::max(rect.y,rc->bounds.y);
+    float x1=std::min(rect.x+rect.w,rc->bounds.x+rc->bounds.w), y1=std::min(rect.y+rect.h,rc->bounds.y+rc->bounds.h);
+    effective={x0,y0,std::max(0.f,x1-x0),std::max(0.f,y1-y0)};
+  }
+  D3D11_RECT sc = {0, 0, rt_w_, rt_h_};
+  if (clip) {
+    sc.left = std::max((LONG)0, (LONG)floorf(clip->x));
+    sc.top = std::max((LONG)0, (LONG)floorf(clip->y));
+    sc.right = std::min((LONG)rt_w_, (LONG)ceilf(clip->x + clip->w));
+    sc.bottom = std::min((LONG)rt_h_, (LONG)ceilf(clip->y + clip->h));
+  }
+  ctx_->RSSetScissorRects(1, &sc);
+  uint8_t a = (uint8_t)std::min(255.f, color.a * alpha);
+  bool rounded = radius && (radius[0] > 0.001f || radius[1] > 0.001f || radius[2] > 0.001f || radius[3] > 0.001f);
+  bool full_clip = !clip && !(rc && rc->active);
+  if (!rounded && full_clip) {
+    pending_rects_.push_back({effective.x, effective.y, effective.w, effective.h, color.r, color.g, color.b, a, {}, false});
+    return true;
+  }
+  flush_rect_batch();
+  bool ok = rounded ? draw_rounded_rect(effective.x, effective.y, effective.w, effective.h, radius, color.r, color.g, color.b, a)
+                    : draw_solid_rect(effective.x, effective.y, effective.w, effective.h, color.r, color.g, color.b, a);
+  D3D11_RECT full = {0, 0, rt_w_, rt_h_};
+  ctx_->RSSetScissorRects(1, &full);
+  return ok;
+}
+
+bool Dx11RendererBackend::draw_ring_rect(Surface* surface, const Rect& rect,
+                                         const float radius[4], const float widths[4],
+                                         Color color, const Rect* clip,
+                                         const RoundedClip* rc, float alpha) {
+  if (!surface || !radius || !widths || (rc && rc->active)) return false;
+  for (int i = 0; i < 4; ++i) if (radius[i] > 0.001f) return false;
+  bool ok = true;
+  if (widths[0] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y, rect.w, widths[0]}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[2] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y + rect.h - widths[2], rect.w, widths[2]}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[3] > 0) ok = draw_fill_rect(surface, {rect.x, rect.y + widths[0], widths[3], std::max(0.f, rect.h - widths[0] - widths[2])}, color, nullptr, clip, rc, alpha) && ok;
+  if (widths[1] > 0) ok = draw_fill_rect(surface, {rect.x + rect.w - widths[1], rect.y + widths[0], widths[1], std::max(0.f, rect.h - widths[0] - widths[2])}, color, nullptr, clip, rc, alpha) && ok;
+  return ok;
+}
+
+void Dx11RendererBackend::flush_to_cpu(Surface* surface) {
+  if (!surface || !surface->pix || !initialized_) return;
+  flush_rect_batch();
+  readback_rgba_to_bgra(surface->pix, surface->w, surface->h, surface->stride);
+}
+
 
 void Dx11RendererBackend::paint_document(Document* doc, Box* root,
                                          Surface* surface,
@@ -674,43 +847,20 @@ void Dx11RendererBackend::paint_document(Document* doc, Box* root,
     return;
   }
 
-  /* planned bootstrap:
-   * 1. CPU rasterizer fills surface->pix.
-   * 2. Upload surface->pix to GPU shader resource view.
-   * 3. Render full-screen quad textured with the upload.
-   * 4. Read back render target to surface->pix.
-   */
-
-  /* Step 1: CPU paint. */
-  cpu_renderer_backend()->paint_document(doc, root, surface, images,
-                                         scroll_y, sel, clip);
-
-  /* Step 2: Upload to GPU. */
-  ID3D11ShaderResourceView* upload_srv =
-      upload_texture(surface->w, surface->h, surface->pix);
-  if (!upload_srv) {
-    /* Upload failed — CPU paint already in surface->pix, so just return. */
+  if (!begin_hybrid_frame(surface, Color{0, 0, 0, 0})) {
+    cpu_renderer_backend()->paint_document(doc, root, surface, images, scroll_y, sel, clip);
     return;
   }
+  surface->hybrid_gpu_active = true;
+  surface->hybrid_cpu_synced = false;
+  cpu_renderer_backend()->paint_document(doc, root, surface, images,
+                                         scroll_y, sel, clip);
+  if (surface->hybrid_gpu_active) flush_to_cpu(surface);
+  surface->hybrid_gpu_active = false;
+  surface->hybrid_cpu_synced = true;
 
-  /* Step 3: Render to render target. */
-  ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
-  D3D11_VIEWPORT vp = {0, 0, (float)rt_w_, (float)rt_h_, 0.f, 1.f};
-  ctx_->RSSetViewports(1, &vp);
-  float clear[4] = {0, 0, 0, 0};
-  ctx_->ClearRenderTargetView(rt_view_, clear);
-
-  draw_texture(upload_srv, 0.f, 0.f, (float)surface->w, (float)surface->h,
-               0.f, 0.f, 1.f, 1.f, 255, 255, 255, 255);
-
-  /* Step 4: Read back to surface->pix. */
-  readback_rgba_to_bgra(surface->pix, surface->w, surface->h, surface->stride);
-
-  /* Restore default render target (unbind our RTV so subsequent calls work). */
   ID3D11RenderTargetView* null_rtv[] = { nullptr };
   ctx_->OMSetRenderTargets(1, null_rtv, nullptr);
-
-  release_upload(upload_srv);
 }
 
 /* THE END. */

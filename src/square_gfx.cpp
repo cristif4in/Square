@@ -12,6 +12,37 @@
 
 namespace sqrl {
 
+/* A hybrid frame owns one ordered target. Once a CPU primitive is needed we
+ * read the target back exactly once and keep the remainder of the frame on
+ * the CPU; this prevents GPU/CPU reordering and preserves straight-alpha
+ * Surface semantics. */
+static inline void sync_surface_cpu(Surface& s) {
+  if (!s.hybrid_gpu_active || s.hybrid_cpu_synced) return;
+  if (s.renderer) s.renderer->flush_to_cpu(&s);
+  s.hybrid_gpu_active = false;
+  s.hybrid_cpu_synced = true;
+}
+
+void gfx_prepare_cpu(Surface& s) { sync_surface_cpu(s); }
+
+static inline bool try_gpu_fill(Surface& s, const Rect& r, Color c,
+                                const float radius[4], const Rect* clip,
+                                const RoundedClip* rc) {
+  if (!s.hybrid_gpu_active || s.hybrid_cpu_synced || !s.renderer) return false;
+  if (s.renderer->draw_fill_rect(&s, r, c, radius, clip, rc, 1.f)) return true;
+  sync_surface_cpu(s);
+  return false;
+}
+
+static inline bool try_gpu_ring(Surface& s, const Rect& r, const float radius[4],
+                                const float widths[4], Color c, const Rect* clip,
+                                const RoundedClip* rc) {
+  if (!s.hybrid_gpu_active || s.hybrid_cpu_synced || !s.renderer) return false;
+  if (s.renderer->draw_ring_rect(&s, r, radius, widths, c, clip, rc, 1.f)) return true;
+  sync_surface_cpu(s);
+  return false;
+}
+
 void Surface::alloc(int ww, int hh) {
   free_pix();
   renderer = configured_renderer_backend();
@@ -20,12 +51,16 @@ void Surface::alloc(int ww, int hh) {
   stride = (w * 4 + 31) & ~31;
   pix = (uint8_t*)calloc(1, (size_t)stride * (h > 0 ? h : 1));
   own = true;
+  hybrid_gpu_active = false;
+  hybrid_cpu_synced = false;
 }
 void Surface::free_pix() {
   if (own && pix) free(pix);
   pix = nullptr;
   w = h = stride = 0;
   own = false;
+  hybrid_gpu_active = false;
+  hybrid_cpu_synced = false;
 }
 
 uint32_t blend_src_over(uint32_t d, uint32_t s) {
@@ -120,6 +155,7 @@ void bounds_intersect(const Rect& r, const Rect* clip, int* x0, int* y0, int* x1
 void gfx_fill_rect(Surface& s, const Rect& r, Color c, const float radius[4],
                    const Rect* clip, const RoundedClip* rc) {
   if (c.a == 0 || r.empty()) return;
+  if (try_gpu_fill(s, r, c, radius, clip, rc)) return;
   float rad[4] = {0, 0, 0, 0};
   bool rounded = false;
   if (radius) {
@@ -154,6 +190,7 @@ void gfx_fill_rect(Surface& s, const Rect& r, Color c, const float radius[4],
 void gfx_ring_rect(Surface& s, const Rect& r, const float radius[4], const float bwd[4],
                    Color c, const Rect* clip, const RoundedClip* rc) {
   if (c.a == 0 || r.empty()) return;
+  if (try_gpu_ring(s, r, radius, bwd, c, clip, rc)) return;
   float rad[4] = {0, 0, 0, 0};
   bool rounded = false;
   if (radius) {
@@ -240,6 +277,7 @@ void build_lut(const std::vector<GradStop>& stops, GradLUT* lut) {
 
 void gfx_fill_gradient(Surface& s, const Rect& r, const GradSpec& g,
                        const Rect* clip, const RoundedClip* rc) {
+  sync_surface_cpu(s);
   if (r.empty() || g.stops.empty()) return;
   int x0, y0, x1, y1;
   bounds_intersect(r, clip, &x0, &y0, &x1, &y1, s);
@@ -299,6 +337,7 @@ static uint8_t clamp_u8(float v) {
 }
 
 void gfx_apply_filter(Surface& s, const Rect& r, const FilterSpec& fx) {
+  sync_surface_cpu(s);
   if (r.empty() || r.w <= 0 || r.h <= 0) return;
   if (fx.hue_rotate != 0) {
     /* hue rotation via the standard SVG hue-rotate matrix */
@@ -376,6 +415,7 @@ std::string trim_copy(const std::string& s) {
 }
 void gfx_draw_shadow(Surface& s, const Rect& r, const float radius[4], const Shadow& sh,
                      const Rect* clip) {
+  sync_surface_cpu(s);
   if (r.empty()) return;
   if (sh.inset) { engine_log(2, "inset shadows not supported"); return; }
   float rad[4] = {0, 0, 0, 0};
@@ -517,6 +557,7 @@ static void path_coverage(const PathData& p, int bw, int bh, const Rect& bounds,
 }
 
 void gfx_draw_path(Surface& s, const PathData& p, const Rect* clip) {
+  sync_surface_cpu(s);
   if (p.pts.empty() || p.cmds.empty()) return;
   Rect bounds;
   float minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
@@ -597,6 +638,9 @@ void gfx_draw_path(Surface& s, const PathData& p, const Rect* clip) {
 
 void gfx_blit(Surface& dst, const Surface& src, float alpha, const Rect* clip,
               const RoundedClip* rc) {
+  if (dst.hybrid_gpu_active && !dst.hybrid_cpu_synced && dst.renderer &&
+      dst.renderer->draw_surface(&dst, &src, alpha, clip, rc)) return;
+  sync_surface_cpu(dst);
   int x0 = 0, y0 = 0;
   int w = std::min(dst.w, src.w), h = std::min(dst.h, src.h);
   /* respect the clip rect (e.g. reduced by a parent's overflow:hidden) */
@@ -645,6 +689,7 @@ bool gfx_write_png(const char* path, const uint8_t* bgra, int w, int h, int stri
 }
 void gfx_blit_matrix(Surface& dst, const Surface& src, const float mat[6],
                      float pivot_x, float pivot_y, float alpha, const Rect* clip) {
+  sync_surface_cpu(dst);
   /* src coords -> dst coords: d = M * (s - pivot) + pivot */
   float det = mat[0] * mat[3] - mat[1] * mat[2];
   if (fabsf(det) < 1e-9f) return;
@@ -693,6 +738,7 @@ void gfx_blit_matrix(Surface& dst, const Surface& src, const float mat[6],
 }
 
 void gfx_blur_region(Surface& s, const Rect& r, float radius_px) {
+  sync_surface_cpu(s);
   int x0 = std::max(0, (int)floorf(r.x));
   int y0 = std::max(0, (int)floorf(r.y));
   int x1 = std::min(s.w, (int)ceilf(r.x + r.w));

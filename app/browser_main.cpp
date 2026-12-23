@@ -307,6 +307,20 @@ static bool is_url(const std::string& s) {
          s.rfind("browser:", 0) == 0;
 }
 
+static bool is_http_url(const std::string& s) {
+  return s.rfind("http://", 0) == 0 || s.rfind("https://", 0) == 0;
+}
+
+static void set_renderer_mode(const char* mode) {
+#ifdef _WIN32
+  std::string value = std::string("SQRL_RENDERER=") + mode;
+  _putenv(value.c_str());
+#else
+  std::string value = mode;
+  setenv("SQRL_RENDERER", value.c_str(), 1);
+#endif
+}
+
 /* headless */
 int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
                         const std::string& out, int full_page) {
@@ -349,14 +363,25 @@ int main(int argc, char** argv) {
     } else if (a == "--out" && i + 1 < argc) out = argv[++i];
     else if (a == "--full-page") full_page = 1;
     else if (a == "--debug") g_debug = true;
-    else if (a == "--software") {
+    else if (a == "--software" || a == "--cpu") {
       /* Force the CPU software renderer, bypassing GPU backends entirely. */
-#ifdef _WIN32
-      _putenv("SQRL_RENDERER=cpu");
-#else
-      setenv("SQRL_RENDERER", "cpu", 1);
-#endif
-    } else url = a;
+      set_renderer_mode("cpu");
+    } else if (a == "--dx11" || a == "--d3d11") {
+      set_renderer_mode("dx11");
+    } else if (a == "--opengl" || a == "--gl") {
+      set_renderer_mode("opengl31");
+    } else if (a == "--gpu") {
+      set_renderer_mode("gpu");
+    } else if (a.rfind("--renderer=", 0) == 0) {
+      set_renderer_mode(a.c_str() + 11);
+    } else if (is_http_url(a)) {
+      url = a;
+    } else if (!a.empty() && a[0] != '-') {
+      /* Keep local-file support, but never reinterpret an unknown flag as a
+       * hostname. Unknown options are ignored so flag order is harmless. */
+      FILE* f = fopen(a.c_str(), "rb");
+      if (f) { fclose(f); url = a; }
+    }
   }
   if (g_debug) {
     /* propagate to the remote shim (same process) and tab children (env is

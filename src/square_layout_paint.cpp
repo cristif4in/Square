@@ -298,6 +298,7 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
       Color cc = ics ? ics->color : Color{255, 0, 0, 0};
       Surface* sv = svg_render(svg_text, r.w, r.h, cc, 1);
       if (sv) {
+        gfx_prepare_cpu(s);
         /* blit sv onto s at r */
         Rect region = {r.x, r.y, (float)std::min(sv->w, (int)r.w), (float)std::min(sv->h, (int)r.h)};
         for (int y = 0; y < (int)region.h; y++) {
@@ -663,6 +664,7 @@ static void paint_box(Box* b, PaintCtx& ctx) {
       if (src && !src->empty()) {
         Surface* frame = iframe_render(*src, (int)content.w, (int)content.h);
         if (frame) {
+          gfx_prepare_cpu(ts);
           int cw = std::min(frame->w, (int)content.w);
           int chh = std::min(frame->h, (int)content.h);
           for (int yy = 0; yy < chh; yy++) {
@@ -702,6 +704,7 @@ static void paint_box(Box* b, PaintCtx& ctx) {
       Color cc = cs->color;
       Surface* sv = svg_render(svg_text, content.w, content.h, cc, 1);
       if (sv) {
+        gfx_prepare_cpu(ts);
         for (int y = 0; y < sv->h && (int)content.y + y < ts.h; y++) {
           int dy = (int)content.y + y;
           if (dy < 0) continue;

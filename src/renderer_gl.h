@@ -25,6 +25,15 @@ class GlRendererBackend : public RendererBackend {
   bool resize(Surface* surface, int w, int h) override;
   bool healthy() override;
   RendererCapabilities capabilities() const override;
+  bool begin_hybrid_frame(Surface* surface, Color clear) override;
+  bool draw_fill_rect(Surface* surface, const Rect& rect, Color color,
+                      const float radius[4], const Rect* clip,
+                      const RoundedClip* rc, float alpha) override;
+  bool draw_ring_rect(Surface* surface, const Rect& rect, const float radius[4],
+                      const float widths[4], Color color, const Rect* clip,
+                      const RoundedClip* rc, float alpha) override;
+  void flush_to_cpu(Surface* surface) override;
+  bool draw_surface(Surface*, const Surface*, float, const Rect*, const RoundedClip*) override;
 
   void paint_document(Document* doc, Box* root, Surface* surface,
                       ImageCacheView* images, float scroll_y,
@@ -56,6 +65,8 @@ class GlRendererBackend : public RendererBackend {
 
   int fw_ = 0, fh_ = 0;
   bool initialized_ = false;
+  struct PendingRect { float x,y,w,h; uint8_t r,g,b,a; Rect clip; bool clipped; };
+  std::vector<PendingRect> pending_rects_;
 
   bool make_current();
   bool compile_program(GLuint* out, const char* vs, const char* fs);
@@ -66,6 +77,9 @@ class GlRendererBackend : public RendererBackend {
   void ortho_matrix(float* m, float l, float r, float b, float t);
   void draw_solid_rect(float x, float y, float w, float h,
                        uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+  void draw_rounded_rect(float x, float y, float w, float h, const float radius[4],
+                         uint8_t r, uint8_t g, uint8_t b, uint8_t a);
+  void flush_rect_batch();
   void draw_texture(GLuint tex_id, float x, float y, float w, float h,
                     float tx0, float ty0, float tx1, float ty1,
                     uint8_t r, uint8_t g, uint8_t b, uint8_t a);

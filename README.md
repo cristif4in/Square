@@ -57,6 +57,7 @@ The second segment (`.a`) marks the milestone. It is currently **Alpha** and may
 
 ## Todo
 
+1. rounded border rings with nonzero radii still use the CPU fallback because exact ring coverage needs a dedicated ring shader or stencil mask. (Phrase 3)
 
 ## Contributing
 
