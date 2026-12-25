@@ -64,7 +64,7 @@ g++ -c %CXXFLAGS% app\cui_browser_ui.cpp -o %OUT%\cui_browser_ui.o
 echo [6/6] square.dll + executables
 g++ -shared -o %OUT%\square.dll %OUT%\qjs_*.o %OUT%\fonts_embed.o %OUT%\z_*.o %OUT%\webp_*.o %OUT%\pluto_*.o %OUT%\luna_*.o %OUT%\brotli_*.o %OUT%\harfbuzz.o %OUT%\square_content.o %OUT%\square_css.o %OUT%\square_style.o %OUT%\square_layout_common.o %OUT%\square_layout_inline.o %OUT%\square_layout_block.o %OUT%\square_layout_flex.o %OUT%\square_layout_grid.o %OUT%\square_layout_table.o %OUT%\square_layout_paint.o %OUT%\square_css_selectors.o %OUT%\square_css_values.o %OUT%\square_font.o %OUT%\square_image.o %OUT%\square_svg.o %OUT%\square_gfx.o %OUT%\square_net.o %OUT%\square_platform.o %OUT%\square_platform_api.o %OUT%\EventStateManager.o %OUT%\square_platform_dom.o %OUT%\square_platform_js.o %OUT%\square_platform_js_events.o %OUT%\viewport.o %OUT%\zoom_viewport.o %OUT%\renderer_gl.o %OUT%\renderer_dx11.o ^
   -static -Wl,--output-def,%OUT%\square.def ^
-  -Wl,--out-implib,%OUT%\libsquare.a -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lgdi32 -lopengl32 -ld3d11 -ldxgi
+  -Wl,--out-implib,%OUT%\libsquare.a -Linclude -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lgdi32 -lopengl32 -ld3d11 -ldxgi
 g++ -std=c++17 -O2 -Iinclude tools\headless_main.cpp -o %OUT%\square_engine.exe -L%OUT% -lsquare -static -lpthread
 g++ -std=c++17 -O2 -Iinclude app\tab_main.cpp -o %OUT%\square_tab_process.exe -L%OUT% -lsquare -static -lpthread
 g++ -std=c++17 -O2 -Iinclude -I%CUI%\include app\browser_main.cpp app\browser_win32.cpp app\remote_instance.cpp %OUT%\cui_*.o -o %OUT%\square.exe -static -lgdi32 -luser32 -lshell32 -ladvapi32 -lpthread -lm

@@ -1,12 +1,9 @@
-/* square_tab_process: per-tab engine process. The browser host spawns one of these
+/* Square_tab_process: per-tab engine process. The browser host spawns one of these
  * per tab; it owns exactly one square_instance (the real libsquare engine)
- * and talks to the host over stdin/stdout pipes using tab_ipc.h framing.
- * stderr is inherited, so engine logs go to the host's stderr.
- *
- * Isolation: this process has its own address space. The host applies
- * resource limits at spawn (POSIX setrlimit + PR_SET_NO_NEW_PRIVS, Windows
- * Job Object); if it crashes, the host marks the tab crashed and can
- * respawn a fresh process on reload/navigation. */
+ * and talks to the host over stdin/stdout pipes using tab_ipc.h framing. */
+
+// Copyright @2026 Square Project (by cristif4in)
+
 #include "square.h"
 #include "../src/square_platform_internal.h"
 #include "tab_ipc.h"
@@ -86,8 +83,6 @@ static bool send_msg(uint32_t type, const std::string& payload) {
   return write_all_out(frame.data(), frame.size());
 }
 
-/* Forward engine logs to the host (engine_log drops them without a
- * callback, and stderr alone bypasses the host's log file). */
 static void log_cb_fwd(void*, int level, const char* msg) {
   std::string pl;
   put_i32(pl, level);
@@ -154,10 +149,7 @@ int main(int argc, char** argv) {
     q_cv.notify_all();
   });
 
-  /* Off-loop workers: the command loop must never block on engine locks.
-   * The poller may stall harmlessly behind a long layout (refresh holds
-   * inst->mtx); the sync worker absorbs blocking input calls (click/key/
-   * cursor/...) so command processing and rendering keep flowing. */
+  /* Off-loop workers: the command loop must never block on engine locks. */
   std::atomic<bool> poll_stop{false}, stop_sync{false};
   std::atomic<long> tick_meta{0}; /* declared here: the poller thread below increments it */
   std::mutex sync_mtx;
@@ -342,8 +334,6 @@ int main(int argc, char** argv) {
   bool active = true, shutdown = false;
   std::chrono::steady_clock::time_point last_pointer_cmd{};
 
-  /* META change tracking */
-
   std::atomic<long> tick_iters{0}, tick_items{0}, tick_frames{0}; /* tick_meta declared above */
   size_t last_drain = 0;
   while (!eof.load() && !shutdown) {
@@ -477,9 +467,6 @@ int main(int argc, char** argv) {
       if (version != last_frame_version &&
           square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
         uint64_t copied_version = sqrl::square_frame_version(inst);
-        /* A paint can overlap the copy (it is published after dropping the
-         * paint lock); retry until the copied pixels correspond to one stable
-         * revision. */
         while (copied_version != version &&
                square_render_bgra(inst, frame_buf.data(), vw * 4, vh) == 1) {
           version = copied_version;

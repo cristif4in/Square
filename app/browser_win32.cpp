@@ -792,6 +792,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == VK_CONTROL) ctrl = false;
       if (wp == VK_SHIFT) shift = false;
       if (wp == VK_MENU) alt = false;
+      if (!ctrl && !shift && !alt && wp >= '1' && wp <= '4')
+        return 0;
       int mods = (shift ? 1 : 0) | (ctrl ? 2 : 0) | (alt ? 4 : 0);
       if (g_cui.addr_focused) {
         cui_ui_input_key(g_cui, (int)wp, false, mods);

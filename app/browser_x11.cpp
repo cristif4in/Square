@@ -425,6 +425,10 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
           }
         }
       } else if (ev.type == KeyRelease) {
+        if (!(ev.xkey.state & (ControlMask | ShiftMask | Mod1Mask))) {
+          char buf3[8]; KeySym sym3; XLookupString(&ev.xkey, buf3, sizeof(buf3), &sym3, nullptr);
+          if (sym3 >= XK_1 && sym3 <= XK_4) continue;
+        }
         if (ui.cui.addr_focused) {
           char buf2[32];
           KeySym sym2;

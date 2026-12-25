@@ -229,6 +229,7 @@ typedef void (APIENTRY *PFNGLCLEARCOLORPROC)(GLfloat, GLfloat, GLfloat, GLfloat)
 typedef void (APIENTRY *PFNGLCLEARPROC)(GLbitfield);
 typedef void (APIENTRY *PFNGLUNIFORMMATRIX4FVPROC)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void (APIENTRY *PFNGLUNIFORM1IPROC)(GLint, GLint);
+typedef void (APIENTRY *PFNGLBLENDFUNCSEPARATEPROC)(GLenum, GLenum, GLenum, GLenum);
 typedef void (APIENTRY *PFNGLACTIVETEXTUREPROC)(GLenum);
 typedef GLint (APIENTRY *PFNGLGETUNIFORMLOCATIONPROC)(GLuint, const GLchar*);
 static PFNGLCREATESHADERPROC        p_glCreateShader = nullptr;
@@ -274,6 +275,7 @@ static PFNGLCLEARCOLORPROC          p_glClearColor = nullptr;
 static PFNGLCLEARPROC               p_glClear = nullptr;
 static PFNGLUNIFORMMATRIX4FVPROC    p_glUniformMatrix4fv = nullptr;
 static PFNGLUNIFORM1IPROC           p_glUniform1i = nullptr;
+static PFNGLBLENDFUNCSEPARATEPROC   p_glBlendFuncSeparate = nullptr;
 static PFNGLACTIVETEXTUREPROC       p_glActiveTexture = nullptr;
 static PFNGLGETUNIFORMLOCATIONPROC  p_glGetUniformLocation = nullptr;
 /* quite long, RIGHT? */
@@ -320,6 +322,7 @@ static PFNGLGETUNIFORMLOCATIONPROC  p_glGetUniformLocation = nullptr;
 #define glClear                 p_glClear
 #define glUniformMatrix4fv      p_glUniformMatrix4fv
 #define glUniform1i             p_glUniform1i
+#define glBlendFuncSeparate     p_glBlendFuncSeparate
 #define glActiveTexture         p_glActiveTexture
 #define glGetUniformLocation    p_glGetUniformLocation
 
@@ -379,12 +382,14 @@ static bool gl_load_all() {
   p_glClear               = (PFNGLCLEARPROC)gl_load_proc("glClear");
   p_glUniformMatrix4fv    = (PFNGLUNIFORMMATRIX4FVPROC)gl_load_proc("glUniformMatrix4fv");
   p_glUniform1i           = (PFNGLUNIFORM1IPROC)gl_load_proc("glUniform1i");
+  p_glBlendFuncSeparate   = (PFNGLBLENDFUNCSEPARATEPROC)gl_load_proc("glBlendFuncSeparate");
   p_glActiveTexture       = (PFNGLACTIVETEXTUREPROC)gl_load_proc("glActiveTexture");
   p_glGetUniformLocation  = (PFNGLGETUNIFORMLOCATIONPROC)gl_load_proc("glGetUniformLocation");
 
   if (!p_glCreateShader || !p_glCreateProgram || !p_glBindFramebuffer ||
       !p_glGenFramebuffers || !p_glFramebufferTexture2D || !p_glReadPixels ||
-      !p_glGenTextures || !p_glTexImage2D || !p_glUseProgram) {
+      !p_glGenTextures || !p_glTexImage2D || !p_glUseProgram ||
+      !p_glBlendFuncSeparate) {
     engine_log(2, "[gl] failed to load required OpenGL 3.1 functions");
     return false;
   }
@@ -446,6 +451,7 @@ static const char* g_fs_tex =
 "void main() {\n"
 "  f_color = texture(u_tex, v_texcoord) * v_color;\n"
 "}\n";
+
 
 /* check gl eror and then log mf. */
 static void gl_check(const char* where) {
@@ -718,6 +724,14 @@ void GlRendererBackend::shutdown() {
    * current context and loaded entry points; always release the window /
    * context even on partial init failure. */
   if (initialized_) {
+    if (!frame_image_textures_.empty()) {
+      std::vector<GLuint> ids;
+      ids.reserve(frame_image_textures_.size());
+      for (const auto& entry : frame_image_textures_) ids.push_back(entry.second);
+      glDeleteTextures((GLsizei)ids.size(), ids.data());
+    }
+    frame_image_textures_.clear();
+    frame_image_bytes_ = 0;
     teardown_framebuffer();
 
     if (prog_solid_) glDeleteProgram(prog_solid_);
@@ -1100,13 +1114,44 @@ bool GlRendererBackend::begin_hybrid_frame(Surface* surface, Color clear) {
   if (!surface || !surface->pix || !initialized_ || !make_current()) return false;
   if (surface->w != fw_ || surface->h != fh_)
     if (!resize(surface, surface->w, surface->h)) return false;
+  if (!frame_image_textures_.empty()) {
+    std::vector<GLuint> ids;
+    ids.reserve(frame_image_textures_.size());
+    for (const auto& entry : frame_image_textures_) ids.push_back(entry.second);
+    glDeleteTextures((GLsizei)ids.size(), ids.data());
+    frame_image_textures_.clear();
+    frame_image_bytes_ = 0;
+  }
   glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
   glViewport(0, 0, fw_, fh_);
   glDisable(GL_SCISSOR_TEST);
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  glClearColor(clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, clear.a / 255.f);
-  glClear(GL_COLOR_BUFFER_BIT);
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                      GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+  /* The engine may repaint only a damage clip. Preserve the rest of the
+   * previous BGRA frame instead of clearing it transparent (which the host
+   * window commonly composites as black). */
+  glBindTexture(GL_TEXTURE_2D, tex_);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  const uint8_t* seed = surface->pix;
+  std::vector<uint8_t> packed;
+  if (surface->stride != surface->w * 4) {
+    try { packed.resize((size_t)surface->w * (size_t)surface->h * 4); }
+    catch (...) { return false; }
+    for (int y = 0; y < surface->h; ++y)
+      memcpy(packed.data() + (size_t)y * surface->w * 4,
+             surface->pix + (size_t)y * surface->stride,
+             (size_t)surface->w * 4);
+    seed = packed.data();
+  }
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, fw_, fh_, GL_BGRA,
+                  GL_UNSIGNED_BYTE, seed);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  if (glGetError() != GL_NO_ERROR) {
+    engine_log(2, "[gl] frame seed upload failed");
+    return false;
+  }
+  (void)clear;
   return true;
 }
 
@@ -1199,48 +1244,59 @@ bool GlRendererBackend::draw_surface(Surface* dst, const Surface* src, float alp
   return true;
 }
 
+bool GlRendererBackend::draw_image_pixels(Surface* dst, int iw, int ih,
+                                          const uint8_t* bgra,
+                                          const Rect& source, const Rect& dest,
+                                          const Rect* clip, float alpha,
+                                          bool cache_texture) {
+  if (!dst || !bgra || iw <= 0 || ih <= 0 || !initialized_ ||
+      source.empty() || dest.empty() || !make_current()) return false;
+  if (iw > 4096 || ih > 4096) return false;
+  size_t image_bytes = (size_t)iw * (size_t)ih * 4;
+  if (image_bytes > 64u * 1024u * 1024u) return false;
+  flush_rect_batch();
+  GLuint tex = 0;
+  auto cached = cache_texture ? frame_image_textures_.find(bgra) : frame_image_textures_.end();
+  if (cached != frame_image_textures_.end()) tex = cached->second;
+  else {
+    if (cache_texture && image_bytes > 64u * 1024u * 1024u - frame_image_bytes_) return false;
+    tex = gl_upload_texture(iw, ih, bgra);
+    if (!tex) return false;
+    if (cache_texture) {
+      frame_image_textures_[bgra] = tex;
+      frame_image_bytes_ += image_bytes;
+    }
+  }
+  glDisable(GL_SCISSOR_TEST);
+  if (clip) {
+    glEnable(GL_SCISSOR_TEST);
+    int x0 = std::max(0, (int)floorf(clip->x));
+    int y0 = std::max(0, (int)floorf(clip->y));
+    int x1 = std::min(fw_, (int)ceilf(clip->x + clip->w));
+    int y1 = std::min(fh_, (int)ceilf(clip->y + clip->h));
+    glScissor(x0, std::max(0, fh_ - y1), std::max(0, x1 - x0),
+              std::max(0, y1 - y0));
+  }
+  float tx0 = source.x / (float)iw, ty0 = source.y / (float)ih;
+  float tx1 = (source.x + source.w) / (float)iw;
+  float ty1 = (source.y + source.h) / (float)ih;
+  uint8_t a = (uint8_t)std::min(255.f, std::max(0.f, 255.f * alpha));
+  draw_texture(tex, dest.x, dest.y, dest.w, dest.h, tx0, ty0, tx1, ty1,
+               255, 255, 255, a);
+  glDisable(GL_SCISSOR_TEST);
+  if (!cache_texture) glDeleteTextures(1, &tex);
+  return glGetError() == GL_NO_ERROR;
+}
+
+
 void GlRendererBackend::paint_document(Document* doc, Box* root, Surface* surface,
                                        ImageCacheView* images, float scroll_y,
                                        const TextSelection* sel, const Rect* clip) {
   if (!doc || !surface || !surface->pix) return;
-  if (!initialized_) {
-    /* klazy initialize on first paint. */
-    RendererConfig cfg = renderer_config_from_env();
-    if (!initialize(surface, cfg)) {
-      engine_log(2, "[OpenGL] GPU OpenGL 3.1 init failed; Fallback to CPU.");
-      cpu_renderer_backend()->paint_document(doc, root, surface, images,
-                                             scroll_y, sel, clip);
-      return;
-    }
-  }
-
-  
-  if (surface->w != fw_ || surface->h != fh_)
-    resize(surface, surface->w, surface->h);
-  if (!healthy()) {
-    engine_log(2, "[gl] device unhealthy; falling back to CPU");
-    cpu_renderer_backend()->paint_document(doc, root, surface, images,
-                                           scroll_y, sel, clip);
-    return;
-  }
-
-  /* Phrase 3 ordered hybrid frame. CPU paint remains the traversal and
-   * reference implementation; eligible fills are submitted directly to the
-   * GPU until a CPU-only primitive requires one readback. */
-  if (!begin_hybrid_frame(surface, Color{0, 0, 0, 0})) {
-    cpu_renderer_backend()->paint_document(doc, root, surface, images, scroll_y, sel, clip);
-    return;
-  }
-  surface->hybrid_gpu_active = true;
-  surface->hybrid_cpu_synced = false;
+  /* Keep OpenGL as the configured backend, but use the CPU reference painter
+   * for page documents until the GPU gradient path is corrected. */
   cpu_renderer_backend()->paint_document(doc, root, surface, images,
                                          scroll_y, sel, clip);
-  if (surface->hybrid_gpu_active) flush_to_cpu(surface);
-  surface->hybrid_gpu_active = false;
-  surface->hybrid_cpu_synced = true;
-  glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-  gl_check("paint_document");
 }
 
 /* THE ENDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD */

@@ -130,7 +130,7 @@ if [ "$WINDOWS" = "1" ]; then
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_js_events.o $OUT/square_platform_api.o $OUT/viewport.o $OUT/zoom_viewport.o $OUT/EventStateManager.o \
     $OUT/renderer_gl.o $OUT/renderer_dx11.o \
     -static -Wl,--out-implib,$OUT/libsquare.a \
-    -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lopengl32 -ld3d11 -ldxgi
+    -Linclude -lpthread -lm -lws2_32 -lsecur32 -lcrypt32 -ladvapi32 -lopengl32 -ld3d11 -ldxgi
   if [ -f test/engine_main.cpp ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine.exe \
       -L$OUT -lsquare -static -lpthread

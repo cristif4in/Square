@@ -1,5 +1,4 @@
-/* DirectX 11 renderer backend.
- */
+/* DirectX 11 renderer backend. */
 
 #include "renderer_dx11.h"
 
@@ -19,7 +18,7 @@ typedef HRESULT (WINAPI *PFND3DCOMPILE)(
 
 static PFND3DCOMPILE p_D3DCompile = nullptr;
 
-/* Compiled at runtime */
+/* Stuff that is Compiled at runtime */
 static const char* g_vs_solid =
 "cbuffer MVP : register(b0) {\n"
 "    row_major float4x4 mvp;\n"
@@ -79,6 +78,7 @@ static const char* g_ps_tex =
 "float4 main(VS_OUTPUT input) : SV_TARGET {\n"
 "    return tex.Sample(sam, input.uv) * input.col;\n"
 "}\n";
+
 
 /* d3dcompiler47.dll stuff */
 static bool load_d3dcompile() {
@@ -197,6 +197,13 @@ void Dx11RendererBackend::release_shaders() {
 void Dx11RendererBackend::shutdown() {
   /* Clean up partial init too: initialize() calls shutdown() on failure
    * before initialized_ is set. */
+  if (ctx_) {
+    ID3D11ShaderResourceView* null_srv = nullptr;
+    ctx_->PSSetShaderResources(0, 1, &null_srv);
+  }
+  for (auto& entry : frame_image_textures_) release_upload(entry.second);
+  frame_image_textures_.clear();
+  frame_image_bytes_ = 0;
   release_staging();
   release_render_target();
   release_shaders();
@@ -270,7 +277,7 @@ bool Dx11RendererBackend::create_render_target(int w, int h) {
   desc.Height = h;
   desc.MipLevels = 1;
   desc.ArraySize = 1;
-  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; /* matches Surface BGRA */
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; /*Surface BGRA*/
   desc.SampleDesc.Count = 1;
   desc.SampleDesc.Quality = 0;
   desc.Usage = D3D11_USAGE_DEFAULT;
@@ -325,7 +332,7 @@ bool Dx11RendererBackend::create_staging(int w, int h) {
 /* Shaders                    */
 bool Dx11RendererBackend::create_shaders() {
   if (!load_d3dcompile()) {
-    engine_log(2, "[dx11] cannot create shaders without D3DCompile");
+    engine_log(2, "[dx11] cannot create shaders without D3DCompile library or what it was called.");
     return false;
   }
 
@@ -513,7 +520,7 @@ bool Dx11RendererBackend::draw_solid_rect(float x, float y, float w, float h,
     }
   }
 
-  /* Update constant buffer. */
+  /* Update. */
   D3D11_MAPPED_SUBRESOURCE mapped;
   if (FAILED(ctx_->Map(cb_mvp_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
     return false;
@@ -539,7 +546,6 @@ bool Dx11RendererBackend::draw_solid_rect(float x, float y, float w, float h,
   ctx_->IASetVertexBuffers(0, 1, &vb_, &stride, &offset);
 
  
-  ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
   float blend_factor[4] = {0, 0, 0, 0};
   ctx_->OMSetBlendState(blend_, blend_factor, 0xffffffffu);
   ctx_->RSSetState(rasterizer_);
@@ -775,18 +781,72 @@ bool Dx11RendererBackend::draw_surface(Surface* dst, const Surface* src, float a
   return true;
 }
 
+bool Dx11RendererBackend::draw_image_pixels(Surface* dst, int iw, int ih,
+                                            const uint8_t* bgra,
+                                            const Rect& source, const Rect& dest,
+                                            const Rect* clip, float alpha,
+                                            bool cache_texture) {
+  if (!dst || !bgra || iw <= 0 || ih <= 0 || !initialized_ ||
+      source.empty() || dest.empty()) return false;
+  flush_rect_batch();
+  ID3D11ShaderResourceView* srv = nullptr;
+  auto cached = cache_texture ? frame_image_textures_.find(bgra) : frame_image_textures_.end();
+  if (cached != frame_image_textures_.end()) srv = cached->second;
+  else {
+    if (iw > 4096 || ih > 4096) return false;
+    size_t image_bytes = (size_t)iw * (size_t)ih * 4;
+    if (image_bytes > 64u * 1024u * 1024u ||
+        (cache_texture && image_bytes > 64u * 1024u * 1024u - frame_image_bytes_)) return false;
+    srv = upload_texture(iw, ih, bgra);
+    if (!srv) return false;
+    if (cache_texture) {
+      frame_image_textures_[bgra] = srv;
+      frame_image_bytes_ += image_bytes;
+    }
+  }
+  D3D11_RECT sc = {0, 0, rt_w_, rt_h_};
+  if (clip) {
+    sc.left = std::max((LONG)0, (LONG)floorf(clip->x));
+    sc.top = std::max((LONG)0, (LONG)floorf(clip->y));
+    sc.right = std::min((LONG)rt_w_, (LONG)ceilf(clip->x + clip->w));
+    sc.bottom = std::min((LONG)rt_h_, (LONG)ceilf(clip->y + clip->h));
+  }
+  ctx_->RSSetScissorRects(1, &sc);
+  float tx0 = source.x / (float)iw, ty0 = source.y / (float)ih;
+  float tx1 = (source.x + source.w) / (float)iw;
+  float ty1 = (source.y + source.h) / (float)ih;
+  bool ok = draw_texture(srv, dest.x, dest.y, dest.w, dest.h, tx0, ty0,
+                         tx1, ty1, 255, 255, 255,
+                         (uint8_t)std::min(255.f, std::max(0.f, 255.f * alpha)));
+  D3D11_RECT full = {0, 0, rt_w_, rt_h_};
+  ctx_->RSSetScissorRects(1, &full);
+  if (!cache_texture) release_upload(srv);
+  return ok;
+}
+
+
 bool Dx11RendererBackend::begin_hybrid_frame(Surface* surface, Color clear) {
   if (!surface || !surface->pix || !initialized_) return false;
   if (surface->w != rt_w_ || surface->h != rt_h_)
     if (!resize(surface, surface->w, surface->h)) return false;
+  ID3D11ShaderResourceView* null_srv = nullptr;
+  ctx_->PSSetShaderResources(0, 1, &null_srv);
+  for (auto& entry : frame_image_textures_) release_upload(entry.second);
+  frame_image_textures_.clear();
+  frame_image_bytes_ = 0;
+  /* Do the seed copy while the target is unbound. */
+  ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+  ctx_->UpdateSubresource(rt_tex_, 0, nullptr, surface->pix,
+                          (UINT)surface->stride, 0);
   ctx_->OMSetRenderTargets(1, &rt_view_, nullptr);
   D3D11_VIEWPORT vp = {0, 0, (float)rt_w_, (float)rt_h_, 0.f, 1.f};
   ctx_->RSSetViewports(1, &vp);
   float blend_factor[4] = {0, 0, 0, 0};
   ctx_->OMSetBlendState(blend_, blend_factor, 0xffffffffu);
   ctx_->RSSetState(rasterizer_);
-  float c[4] = {clear.r / 255.f, clear.g / 255.f, clear.b / 255.f, clear.a / 255.f};
-  ctx_->ClearRenderTargetView(rt_view_, c);
+  /* Preserve pixels outside a partial damage clip. Clearing to transparent
+   * here made those pixels show up black in the host window. */
+  (void)clear;
   D3D11_RECT full = {0, 0, rt_w_, rt_h_};
   ctx_->RSSetScissorRects(1, &full);
   return true;
@@ -858,41 +918,10 @@ void Dx11RendererBackend::paint_document(Document* doc, Box* root,
                                          const TextSelection* sel,
                                          const Rect* clip) {
   if (!doc || !surface || !surface->pix) return;
-
-  if (!initialized_) {
-    RendererConfig cfg = renderer_config_from_env();
-    if (!initialize(surface, cfg)) {
-      engine_log(2, "[dx11] GPU init failed; falling back to CPU");
-      cpu_renderer_backend()->paint_document(doc, root, surface, images,
-                                             scroll_y, sel, clip);
-      return;
-    }
-  }
-
-  
-  if (surface->w != rt_w_ || surface->h != rt_h_)
-    resize(surface, surface->w, surface->h);
-  if (!healthy()) {
-    engine_log(2, "[dx11] device unhealthy; falling back to CPU");
-    cpu_renderer_backend()->paint_document(doc, root, surface, images,
-                                           scroll_y, sel, clip);
-    return;
-  }
-
-  if (!begin_hybrid_frame(surface, Color{0, 0, 0, 0})) {
-    cpu_renderer_backend()->paint_document(doc, root, surface, images, scroll_y, sel, clip);
-    return;
-  }
-  surface->hybrid_gpu_active = true;
-  surface->hybrid_cpu_synced = false;
+  /* Keep DX11 as the configured backend, but use the CPU reference painter
+   * for page documents until the GPU gradient path is corrected. */
   cpu_renderer_backend()->paint_document(doc, root, surface, images,
                                          scroll_y, sel, clip);
-  if (surface->hybrid_gpu_active) flush_to_cpu(surface);
-  surface->hybrid_gpu_active = false;
-  surface->hybrid_cpu_synced = true;
-
-  ID3D11RenderTargetView* null_rtv[] = { nullptr };
-  ctx_->OMSetRenderTargets(1, null_rtv, nullptr);
 }
 
 /* THE END. */

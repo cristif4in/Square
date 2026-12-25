@@ -34,6 +34,8 @@ class Dx11RendererBackend : public RendererBackend {
                       const RoundedClip* rc, float alpha) override;
   void flush_to_cpu(Surface* surface) override;
   bool draw_surface(Surface*, const Surface*, float, const Rect*, const RoundedClip*) override;
+  bool draw_image_pixels(Surface*, int, int, const uint8_t*, const Rect&,
+                         const Rect&, const Rect*, float, bool) override;
 
   void paint_document(Document* doc, Box* root, Surface* surface,
                       ImageCacheView* images, float scroll_y,
@@ -66,6 +68,8 @@ class Dx11RendererBackend : public RendererBackend {
 
   /* Sampler state */
   ID3D11SamplerState* sampler_ = nullptr;
+  std::unordered_map<const uint8_t*, ID3D11ShaderResourceView*> frame_image_textures_;
+  size_t frame_image_bytes_ = 0;
   ID3D11BlendState* blend_ = nullptr;
   ID3D11RasterizerState* rasterizer_ = nullptr;
 

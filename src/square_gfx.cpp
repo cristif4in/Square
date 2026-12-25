@@ -53,6 +53,8 @@ void Surface::alloc(int ww, int hh) {
   own = true;
   hybrid_gpu_active = false;
   hybrid_cpu_synced = false;
+  has_document_frame = false;
+  document_frame_doc = nullptr;
 }
 void Surface::free_pix() {
   if (own && pix) free(pix);
@@ -61,6 +63,8 @@ void Surface::free_pix() {
   own = false;
   hybrid_gpu_active = false;
   hybrid_cpu_synced = false;
+  has_document_frame = false;
+  document_frame_doc = nullptr;
 }
 
 uint32_t blend_src_over(uint32_t d, uint32_t s) {
@@ -277,7 +281,6 @@ void build_lut(const std::vector<GradStop>& stops, GradLUT* lut) {
 
 void gfx_fill_gradient(Surface& s, const Rect& r, const GradSpec& g,
                        const Rect* clip, const RoundedClip* rc) {
-  sync_surface_cpu(s);
   if (r.empty() || g.stops.empty()) return;
   int x0, y0, x1, y1;
   bounds_intersect(r, clip, &x0, &y0, &x1, &y1, s);
@@ -305,6 +308,38 @@ void gfx_fill_gradient(Surface& s, const Rect& r, const GradSpec& g,
     }
   }
   float span_inv = pmax - pmin > 1e-6f ? 1.f / (pmax - pmin) : 0;
+  if (g.kind == 2 && !(rc && rc->active) && s.hybrid_gpu_active &&
+      !s.hybrid_cpu_synced && s.renderer) {
+    int gw = x1 - x0, gh = y1 - y0;
+    size_t pixel_count = (size_t)gw * (size_t)gh;
+    if (gw > 0 && gh > 0 && gw <= 4096 && gh <= 4096 &&
+        pixel_count <= (64u * 1024u * 1024u) / sizeof(uint32_t)) {
+      std::vector<uint32_t> pixels;
+      try { pixels.resize(pixel_count); }
+      catch (...) { pixels.clear(); }
+      if (!pixels.empty()) {
+        for (int y = y0; y < y1; ++y) {
+          float py = y + 0.5f;
+          for (int x = x0; x < x1; ++x) {
+            float px = x + 0.5f;
+            float cov = clip_cov(px, py, clip, nullptr);
+            if (cov <= 0) continue;
+            float t = (px * ux + py * uy - pmin) * span_inv;
+            int idx = (int)(clamp01(t) * 1023.f + 0.5f);
+            uint32_t src = scale_alpha(lut.e[idx], cov);
+            pixels[(size_t)(y - y0) * (size_t)gw + (size_t)(x - x0)] =
+                blend_src_over(0, src);
+          }
+        }
+        Rect src_rect{0, 0, (float)gw, (float)gh};
+        Rect dst_rect{(float)x0, (float)y0, (float)gw, (float)gh};
+        if (s.renderer->draw_image_pixels(&s, gw, gh,
+                (const uint8_t*)pixels.data(), src_rect, dst_rect, clip,
+                1.f, false)) return;
+      }
+    }
+  }
+  sync_surface_cpu(s);
   for (int y = y0; y < y1; y++) {
     uint32_t* row = s.row32(y);
     float py = y + 0.5f;

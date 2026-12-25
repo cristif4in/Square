@@ -19,18 +19,15 @@ namespace sqrl {
 
 struct FontEntry {
   stbtt_fontinfo info;
-  hb_font_t* hb_font = nullptr; /* HarfBuzz shaping handle over the same bytes */
+  hb_font_t* hb_font = nullptr;
   float size;
   float scale;
   float ascent, descent;   /* px, descent positive */
   int weight;
   bool italic;
-  std::vector<uint8_t> data; /* owned font bytes (system fonts) */
+  std::vector<uint8_t> data; /* system fonts. */
 };
 
-/* HarfBuzz keeps the blob alive; the blob references bytes owned by the
- * FontEntry (or embedded static data), so no copy is made. Positions come
- * back in font units and are scaled by FontEntry::scale. */
 static hb_font_t* make_hb_font(const unsigned char* data, size_t len) {
   if (!data || len == 0) return nullptr;
   unsigned blen = len > 0xFFFFFFFFu ? 0xFFFFFFFFu : (unsigned)len;
@@ -134,7 +131,7 @@ static ScriptCat script_category(int cp) {
     return SC_ARABIC;
   if (cp >= 0x0590 && cp <= 0x05FF) return SC_HEBREW;
   if ((cp >= 0x2E80 && cp <= 0x2EFF) || (cp >= 0x3000 && cp <= 0x303F) ||
-      (cp >= 0x31C0 && cp <= 0x31EF) || (cp >= 0x3200 && cp <= 0x32FF) ||
+      (cp >= 0x31C0 && cp <= 0x31EF) || (cp >= 0x3200 && cp <= 0x32FF) || // LoL.
       (cp >= 0x3400 && cp <= 0x4DBF) || (cp >= 0x4E00 && cp <= 0x9FFF) ||
       (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF00 && cp <= 0xFFEF) || cp >= 0x20000)
     return SC_CJK;
@@ -154,14 +151,14 @@ static ScriptCat script_category(int cp) {
 }
 
 struct FallbackFont {
-  std::string path;                   /* best candidate for the probe */
-  std::vector<std::string> alt_paths; /* more covering fonts, best first */
+  std::string path;                  
+  std::vector<std::string> alt_paths;
 };
 static FallbackFont g_fallbacks[16];
 static bool g_fallbacks_scanned = false;
 static std::mutex g_fallback_mtx;
 
-/* probe a candidate file for a probe codepoint; returns true when covered */
+
 static bool font_file_covers(const std::string& path, int cp) {
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) return false;
@@ -178,7 +175,7 @@ static bool font_file_covers(const std::string& path, int cp) {
   return stbtt_FindGlyphIndex(&info, cp) != 0;
 }
 
-/* one-time scan: pick the first system font covering each script's probe */
+
 static void scan_fallback_fonts() {
   std::lock_guard<std::mutex> lk(g_fallback_mtx);
   if (g_fallbacks_scanned) return;
@@ -266,7 +263,6 @@ static void scan_fallback_fonts() {
                g_fallbacks[pr.cat].path.empty() ? "(none)" : g_fallbacks[pr.cat].path.c_str());
 }
 
-/* open a fallback font file at the run's size (cached per path+size+weight) */
 static std::unordered_map<std::string, FontEntry*> g_fallback_path_cache;
 static FontEntry* fallback_entry_path(const std::string& path, float size_px, int weight) {
   if (path.empty()) return nullptr;
@@ -306,9 +302,7 @@ static FontEntry* fallback_entry_path(const std::string& path, float size_px, in
   return fe;
 }
 
-/* resolve a codepoint missing from the primary font to a fallback entry.
- * Walks the category's candidate fonts in ranked order: the first covers
- * the probe, but a later one may carry a glyph the first font lacks. */
+/* Fallback font thing here below me.. */
 static FontEntry* fallback_glyph(FontEntry* primary, int cp, uint32_t* gi_out) {
   ScriptCat cat = script_category(cp);
   if (cat == SC_NONE) cat = SC_CYRILLIC; /* generic: try the widely-covering slot */
@@ -353,8 +347,6 @@ static void utf8_append(std::string& s, int cp) {
   }
 }
 
-/* Direction buckets used for run splitting. HarfBuzz shapes each run; these
- * helpers only decide run order, mirroring the visual reorder above. */
 static bool ltr_codepoint(int c) {
   return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
          (c >= 0xC0 && c <= 0x24F) || (c >= 0x370 && c <= 0x3FF) || (c >= 0x400 && c <= 0x4FF);
@@ -405,8 +397,7 @@ std::string bidi_visual_reorder(const std::string& text) {
     if (!sg.ltr) { base_rtl = true; break; }
     if (!sg.s.empty()) break; /* first segment was LTR */
   }
-  /* visual: RTL base reverses segment order; LTR base keeps it. Either way,
-   * non-LTR segments reverse internally so letters join in reading order. */
+  /* non-LTR segments reverse internally so letters join in reading order. */
   std::string out;
   if (!base_rtl) {
     for (size_t k = 0; k < segs.size(); k++) {
@@ -573,8 +564,6 @@ have_src:
     return nullptr;
   }
   fe->size = size_px;
-  /* CSS font-size is the EM size, ScaleForMappingEmToPixels maps em to px.
-   * (ScaleForPixelHeight scales by ascent+descent, rendering Inter ~25% small.) */
   fe->scale = stbtt_ScaleForMappingEmToPixels(info, size_px);
   fe->hb_font = make_hb_font(fdata, !src->owned.empty() ? fe->data.size() : src->len);
   int ascent, descent, gap;

@@ -1,4 +1,3 @@
-/* Remaining JS bindings, the public C API (square_create / load / save /, input & hit testing) and the page thread. Split from square_platform.cpp */
 #include "square_platform_internal.h"
 #include "square_content_internal.h" /* lc/trim */
 
@@ -1847,6 +1846,8 @@ SQRL_API void square_send_mouse_down(square_instance* p, float x, float y, int b
     }
   }
 }
+
+// Hey i don't even know what's going on here.. but it is working.
 
 SQRL_API int square_send_click(square_instance* p, float x, float y, int button) {
   Instance* inst = as_inst(p);

@@ -34,6 +34,8 @@ class GlRendererBackend : public RendererBackend {
                       const RoundedClip* rc, float alpha) override;
   void flush_to_cpu(Surface* surface) override;
   bool draw_surface(Surface*, const Surface*, float, const Rect*, const RoundedClip*) override;
+  bool draw_image_pixels(Surface*, int, int, const uint8_t*, const Rect&,
+                         const Rect&, const Rect*, float, bool) override;
 
   void paint_document(Document* doc, Box* root, Surface* surface,
                       ImageCacheView* images, float scroll_y,
@@ -58,6 +60,8 @@ class GlRendererBackend : public RendererBackend {
 
   GLuint prog_solid_ = 0;
   GLuint prog_tex_ = 0;
+  std::unordered_map<const uint8_t*, GLuint> frame_image_textures_;
+  size_t frame_image_bytes_ = 0;
 
   GLint uni_mvp_solid_ = -1;
   GLint uni_mvp_tex_ = -1;

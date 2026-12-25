@@ -44,7 +44,7 @@ bool parse_scale(const std::string& text, float* out) {
   return true;
 }
 
-bool parse_user_scalable(const std::string& text, bool* out) {
+bool parse_userCanFuckingScale(const std::string& text, bool* out) {
   std::string v = lower_ascii(trim_ascii(text));
   if (v == "yes") { *out = true; return true; }
   if (v == "no") { *out = false; return true; }
@@ -89,7 +89,7 @@ float ViewportDescription::clamp_zoom(float zoom) const {
 }
 
 float ViewportDescription::max_pinch_zoom() const {
-  if (!user_scalable) return 1.0f;
+  if (!userCanFuckingScale) return 1.0f;
   float base = std::max(initial_scale, kMinViewportScale);
   float limit = maximum_scale / base;
   if (!std::isfinite(limit)) limit = kDefaultMaxViewportScale;
@@ -100,7 +100,7 @@ bool ViewportDescription::operator==(const ViewportDescription& o) const {
   return width.kind == o.width.kind && width.value == o.width.value &&
          height.kind == o.height.kind && height.value == o.height.value &&
          initial_scale == o.initial_scale && minimum_scale == o.minimum_scale &&
-         maximum_scale == o.maximum_scale && user_scalable == o.user_scalable &&
+         maximum_scale == o.maximum_scale && userCanFuckingScale == o.userCanFuckingScale &&
          has_meta == o.has_meta;
 }
 
@@ -134,7 +134,7 @@ ViewportDescription ViewportDescription::parse(const std::string& content) {
         if (parse_scale(value, &v)) { maximum = v; have_maximum = true; }
       } else if (key == "user-scalable") {
         bool v = true;
-        if (parse_user_scalable(value, &v)) d.user_scalable = v;
+        if (parse_userCanFuckingScale(value, &v)) d.userCanFuckingScale = v;
       } else if (key == "width") {
         d.width = parse_length(value);
       } else if (key == "height") {

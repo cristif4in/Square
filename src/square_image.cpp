@@ -13,7 +13,7 @@
 #define STBI_ONLY_TGA
 #define STB_IMAGE_STATIC
 #include "../thirdparty/stb_image.h"
-/* full WebP support (VP8 lossy + VP8L lossless + alpha), vendored libwebp decoder */
+/* VP8 lossy + VP8L lossless + alpha, using the vendored libwebp decoder. */
 #include "webp/decode.h"
 
 namespace sqrl {
@@ -30,8 +30,7 @@ static const long long kMaxImgPixels = 40LL * 1024 * 1024;
 static const size_t kMaxImgBytes = 64u * 1024 * 1024;
 static const int kMaxSvgDepth = 128;
 
-/* lightweight nesting guard for untrusted SVG markup: a deeply nested tag
- * tree can overflow the parser/renderer stack, so reject it up front */
+/* NOTE: A deeply nested tag tree can overflow the parser/renderer stack, so reject it up front. */
 static bool svg_nesting_ok(const std::string& text, int max_depth) {
   int depth = 0;
   size_t i = 0, n = text.size();
@@ -316,11 +315,6 @@ static inline uint32_t sample_bilinear(const StoredImage& im, float fx, float fy
 
 void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_crop,
                     uint8_t fit, const Rect* clip, const RoundedClip* rc, float alpha) {
-  if (s.hybrid_gpu_active && !s.hybrid_cpu_synced) {
-    if (s.renderer) s.renderer->flush_to_cpu(&s);
-    s.hybrid_gpu_active = false;
-    s.hybrid_cpu_synced = true;
-  }
   if (dst.empty() || !(dst.w > 0) || !(dst.h > 0) || !std::isfinite(dst.w) ||
       !std::isfinite(dst.h) || !std::isfinite(dst.x) || !std::isfinite(dst.y))
     return;
@@ -362,19 +356,33 @@ void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_cro
     draw.h = sh;
     draw.x = dst.x + (dst.w - draw.w) * 0.5f;
     draw.y = dst.y + (dst.h - draw.h) * 0.5f;
-    if (clip) {
-      float x0 = std::max(dst.x, clip->x);
-      float y0 = std::max(dst.y, clip->y);
-      float x1 = std::min(dst.x + dst.w, clip->x + clip->w);
-      float y1 = std::min(dst.y + dst.h, clip->y + clip->h);
-      object_clip = {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
-    }
+    float clip_x = clip ? clip->x : dst.x;
+    float clip_y = clip ? clip->y : dst.y;
+    float clip_x1 = clip ? clip->x + clip->w : dst.x + dst.w;
+    float clip_y1 = clip ? clip->y + clip->h : dst.y + dst.h;
+    float x0 = std::max(dst.x, clip_x);
+    float y0 = std::max(dst.y, clip_y);
+    float x1 = std::min(dst.x + dst.w, clip_x1);
+    float y1 = std::min(dst.y + dst.h, clip_y1);
+    object_clip = {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
     effective_clip = &object_clip;
   }
   if (!(sw > 0) || !(sh > 0) || !(draw.w > 0) || !(draw.h > 0) || !std::isfinite(sw) ||
       !std::isfinite(sh) || !std::isfinite(draw.w) || !std::isfinite(draw.h) ||
       !std::isfinite(draw.x) || !std::isfinite(draw.y))
     return;
+  if (s.hybrid_gpu_active && !s.hybrid_cpu_synced) {
+    bool source_valid = sx0 >= 0 && sy0 >= 0 && sx0 + sw <= (float)im->w &&
+                        sy0 + sh <= (float)im->h;
+    if ((!rc || !rc->active) && source_valid && s.renderer &&
+        s.renderer->draw_image_pixels(&s, im->w, im->h,
+                                      (const uint8_t*)im->px.data(),
+                                      {sx0, sy0, sw, sh}, draw, effective_clip,
+                                      alpha)) return;
+    if (s.renderer) s.renderer->flush_to_cpu(&s);
+    s.hybrid_gpu_active = false;
+    s.hybrid_cpu_synced = true;
+  }
   int x0, y0, x1, y1;
   bounds_intersect(draw, effective_clip, &x0, &y0, &x1, &y1, s);
   for (int y = y0; y < y1; y++) {

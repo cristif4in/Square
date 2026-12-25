@@ -1,4 +1,3 @@
-
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
 #  ifndef NOMINMAX
@@ -7,7 +6,9 @@
 #  include <windows.h>
 #endif
 
-#define SQUARE_REMOTE_BROWSER 1 /* remote-instance backend, see square.h */
+// The Square Browser App.
+
+#define SQUARE_REMOTE_BROWSER 1 /*see square.h */
 #include <square.h>
 
 #include <cstdio>
@@ -289,7 +290,7 @@ static void state_cb(void* win, int state, float progress, const char* info) {
 
 static bool is_url(const std::string& s) {
   /* "://" only counts at the start, as "<scheme>://": a query such as
-   * "example.com/?u=https://x" must not be mistaken for a schemed URL. */
+   * "example.com/?u=https://x" must not be mistaken for a stupid schemed URL. */
   bool hier = false;
   if (!s.empty() && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) {
     for (size_t i = 1; i < s.size(); i++) {
@@ -321,7 +322,7 @@ static void set_renderer_mode(const char* mode) {
 #endif
 }
 
-/* headless */
+/* horse man headless */
 int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
                         const std::string& out, int full_page) {
   square_set_viewport(inst, vw, vh);
@@ -340,7 +341,7 @@ int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
     printf("Saved: %s (%dx%d)\n", out.c_str(), vw, full_page ? ph : vh);
     return 0;
   }
-  fprintf(stderr, "png save failed\n");
+  fprintf(stderr, "png save failed bih\n");
   return 3;
 }
 
@@ -364,7 +365,7 @@ int main(int argc, char** argv) {
     else if (a == "--full-page") full_page = 1;
     else if (a == "--debug") g_debug = true;
     else if (a == "--software" || a == "--cpu") {
-      /* Force the CPU software renderer, bypassing GPU backends entirely. */
+      /* Force the CPU software renderer for headless */
       set_renderer_mode("cpu");
     } else if (a == "--dx11" || a == "--d3d11") {
       set_renderer_mode("dx11");
@@ -377,14 +378,13 @@ int main(int argc, char** argv) {
     } else if (is_http_url(a)) {
       url = a;
     } else if (!a.empty() && a[0] != '-') {
-      /* Keep local-file support, but never reinterpret an unknown flag as a
-       * hostname. Unknown options are ignored so flag order is harmless. */
+      /* Unknown options are ignored so flag order is harmless. */
       FILE* f = fopen(a.c_str(), "rb");
       if (f) { fclose(f); url = a; }
     }
   }
   if (g_debug) {
-    /* propagate to the remote shim (same process) and tab children (env is
+    /* Propagate to the remote shim (Same process) and tab children (env is
      * inherited across spawn) */
 #ifdef _WIN32
     _putenv("SQUARE_DEBUG=1");
@@ -409,7 +409,6 @@ int main(int argc, char** argv) {
       }
 #endif
     } else {
-      /* localhost / 127.x dev servers speak plain http */
       if (url.rfind("localhost", 0) == 0 || url.rfind("127.", 0) == 0 || url.rfind("::1", 0) == 0)
         url = "http://" + url;
       else
@@ -419,7 +418,7 @@ int main(int argc, char** argv) {
 
   square_instance* inst = square_create();
   square_set_log_callback(inst, log_cb, nullptr);
-  printf("Square Browser 1.0 — engine threads: %d\n", square_get_thread_count(inst));
+  printf("Engine in-threads: %d\n", square_get_thread_count(inst));
 
 #ifdef _WIN32
   if (!headless) {
@@ -442,5 +441,5 @@ int main(int argc, char** argv) {
   return rc;
 }
 
-/* keep log_cb referenced on gui paths */
+/* dont steal keep log_cb pls */
 square_log_fn_t square_browser_log_cb() { return log_cb; }

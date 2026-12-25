@@ -653,6 +653,8 @@ struct Surface {
   class RendererBackend* renderer = nullptr; /* paint backend; CPU by default */
   bool hybrid_gpu_active = false;
   bool hybrid_cpu_synced = false;
+  bool has_document_frame = false;
+  const Document* document_frame_doc = nullptr;
   Surface() {}
   Surface(int ww, int hh) { alloc(ww, hh); }
   ~Surface() { free_pix(); }
@@ -802,7 +804,7 @@ class RendererBackend {
   virtual RendererCapabilities capabilities() const {
     RendererCapabilities c; c.backend_name = name(); return c;
   }
-  /* Phrase 3 ordered primitive path. A frame starts with a cleared GPU target;
+  /* Phase 3 ordered primitive path. A frame starts from the prior CPU pixels;
    * CPU-only primitives call flush_to_cpu and permanently take over that
    * Surface for the rest of the frame. */
   virtual bool begin_hybrid_frame(Surface*, Color) { return false; }
@@ -811,6 +813,8 @@ class RendererBackend {
   virtual bool draw_ring_rect(Surface*, const Rect&, const float[4], const float[4],
                               Color, const Rect*, const RoundedClip*, float) { return false; }
   virtual bool draw_surface(Surface*, const Surface*, float, const Rect*, const RoundedClip*) { return false; }
+  virtual bool draw_image_pixels(Surface*, int, int, const uint8_t*, const Rect&,
+                                 const Rect&, const Rect*, float, bool = true) { return false; }
   virtual void flush_to_cpu(Surface*) {}
 };
 RendererBackend* cpu_renderer_backend();

@@ -31,7 +31,7 @@ struct ViewportDescription {
   float initial_scale = 1.0f;
   float minimum_scale = kDefaultMinViewportScale;
   float maximum_scale = kDefaultMaxViewportScale;
-  bool user_scalable = true;
+  bool userCanFuckingScale = true;
   bool has_meta = false;
 
   static ViewportDescription defaults();
@@ -73,7 +73,7 @@ class Viewport {
   int layout_width_px() const;
   int layout_height_px() const;
 
-  bool user_scalable() const { return desc_.user_scalable; }
+  bool user_scalable() const { return desc_.userCanFuckingScale; }
   float min_pinch_zoom() const { return 1.0f; }
   float max_pinch_zoom() const { return desc_.max_pinch_zoom(); }
 

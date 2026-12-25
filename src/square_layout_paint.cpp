@@ -972,6 +972,18 @@ static void paint_document_cpu(Document* doc, Box* root, Surface* s, ImageCacheV
   Color canvas{255, 255, 255, 255};
   if (doc->html && doc->html->cs && doc->html->cs->bg_color.a > 0) canvas = doc->html->cs->bg_color;
   if (doc->body && doc->body->cs && doc->body->cs->bg_color.a > 0) canvas = doc->body->cs->bg_color;
+  if (s->document_frame_doc != doc) {
+    s->document_frame_doc = doc;
+    s->has_document_frame = false;
+  }
+  /* A newly allocated frame has no pixels to preserve outside a partial
+   * damage clip. Initialize its canvas once, using the document's canvas
+   * color (white by default), then keep later partial paints intact. */
+  if (!s->has_document_frame) {
+    gfx_fill_rect(*s, {0, 0, (float)s->w, (float)s->h}, canvas,
+                  nullptr, nullptr, nullptr);
+    s->has_document_frame = true;
+  }
   gfx_fill_rect(*s, ctx.clip, canvas, nullptr, nullptr, nullptr);
   /* sticky: collect boxes pinned by top/bottom against the viewport. The
    * offsets are computed from the un-shifted page geometry; the containing
