@@ -138,6 +138,9 @@ struct square_instance {
   void* state_ud = nullptr;
   int state = SQ_STATE_IDLE;
   std::string title, url;
+  bool benchmark_load_active = false;
+  std::string benchmark_load_url;
+  std::chrono::steady_clock::time_point benchmark_load_started{};
   int page_w = 0, page_h = 0, scroll = 0, threads = 1;
   std::vector<uint8_t> frame;
   int frame_w = 0, frame_h = 0;
@@ -661,14 +664,24 @@ static void reader_loop(square_instance* inst) {
         int32_t state = 0;
         float progress = 0;
         std::string info;
+        std::string benchmark_line;
         square_state_fn cb = nullptr;
         void* ud = nullptr;
         if (r.i32(state) && r.f32(progress) && r.str(info)) {
           std::lock_guard<std::mutex> lk(inst->mtx);
           inst->state = state;
+          if (state == SQ_STATE_READY && inst->benchmark_load_active &&
+              sq_debug_enabled()) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - inst->benchmark_load_started).count();
+            benchmark_line = inst->benchmark_load_url + " loaded in " +
+                std::to_string(elapsed) + " ms (benchmarkTool)";
+            inst->benchmark_load_active = false;
+          }
           cb = inst->state_fn;
           ud = inst->state_ud;
         }
+        if (!benchmark_line.empty()) host_log(inst, benchmark_line);
         if (cb && !inst->destroying.load()) cb(ud, state, progress, info.c_str());
         break;
       }
@@ -1251,6 +1264,12 @@ void square_load_url(square_instance* p, const char* url) {
   square_instance* inst = as_inst(p);
   if (!inst || !url) return;
   if (!ensure_alive(inst)) return; /* respawn on (re)load: crash recovery */
+  if (sq_debug_enabled()) {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    inst->benchmark_load_url = url;
+    inst->benchmark_load_started = std::chrono::steady_clock::now();
+    inst->benchmark_load_active = true;
+  }
   {
     std::string pl;
     put_str(pl, url); /* tab parses CMD_LOAD_URL as a length-prefixed string */

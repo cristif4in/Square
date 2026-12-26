@@ -11,7 +11,7 @@
 namespace sqrl {
 
 /* things that idk. */
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
 typedef HGLRC (WINAPI *PFNWGLCREATECONTEXT)(HDC);
 typedef BOOL  (WINAPI *PFNWGLMAKECURRENT)(HDC, HGLRC);
 typedef BOOL  (WINAPI *PFNWGLDELETECONTEXT)(HGLRC);
@@ -126,7 +126,9 @@ typedef long long GLsizeiptr;
 #define GL_RGBA                   0x1908
 #define GL_RGB                    0x1907
 #define GL_LUMINANCE              0x1909
+#ifndef GL_ALPHA
 #define GL_ALPHA                  0x1902
+#endif
 #define GL_UNSIGNED_SHORT_5_6_5   0x8363
 #define GL_UNSIGNED_SHORT_4_4_4_4 0x8033
 #define GL_UNSIGNED_SHORT_5_5_5_1 0x8034
@@ -173,10 +175,18 @@ typedef long long GLsizeiptr;
 #define GL_RED                    0x1903
 #define GL_GREEN                  0x1904
 #define GL_BLUE                   0x1905
+#ifndef GL_RED_BITS
 #define GL_RED_BITS               0x0D51
+#endif
+#ifndef GL_GREEN_BITS
 #define GL_GREEN_BITS             0x0D52
+#endif
+#ifndef GL_BLUE_BITS
 #define GL_BLUE_BITS              0x0D53
+#endif
+#ifndef GL_ALPHA_BITS
 #define GL_ALPHA_BITS             0x0D53
+#endif
 #define GL_DEPTH_BITS             0x0D56
 #define GL_STENCIL_BITS           0x0D57
 #define GL_DOUBLEBUFFER           0x0C32
@@ -455,7 +465,7 @@ static const char* g_fs_tex =
 
 /* check gl eror and then log mf. */
 static void gl_check(const char* where) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
   (void)where;
 #else
   GLenum err = glGetError();
@@ -544,7 +554,7 @@ static void gl_mat4_mul(float* out, const float* a, const float* b) {
 }
 
 /* creation context or whatever */
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
 /* Create a hidden message-only window, choose a pixel format, and create
  * a WGL OpenGL context. */
 bool GlRendererBackend::make_current() {
@@ -744,7 +754,7 @@ void GlRendererBackend::shutdown() {
   vbo_ = 0;
   vao_ = 0;
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
   if (hglrc_) {
     if (p_wglMakeCurrent) p_wglMakeCurrent(nullptr, nullptr);
     if (p_wglDeleteContext) p_wglDeleteContext(hglrc_);

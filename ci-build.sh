@@ -121,6 +121,9 @@ for f in square_content square_css square_style square_layout_common square_layo
   pids="$pids $!"
 done
 for p in $pids; do wait $p || exit $?; done
+if [ "$WINDOWS" = "1" ]; then
+  $CXX -c $CXXFLAGS src/renderer_dx11.cpp -o $OUT/renderer_dx11.o
+fi
 
 echo "[9/9] Link"
 if [ "$WINDOWS" = "1" ]; then
@@ -139,6 +142,7 @@ if [ "$WINDOWS" = "1" ]; then
     -L$OUT -lsquare -static -lpthread
   $CXX -std=c++17 -O2 -Iinclude -Ithirdparty/CUI/include app/browser_main.cpp app/browser_win32.cpp app/cui_browser_ui.cpp app/remote_instance.cpp \
     -o $OUT/square.exe -static -lgdi32 -luser32 -lshell32 -ladvapi32 -lpthread $CUI_OBJS
+  $CXX -std=c++17 -O2 tools/benchmarkTool.cpp -o $OUT/benchmarkTool.exe
   echo "Done: $OUT/square.dll $OUT/square_tab_process.exe $OUT/square.exe"
 else
   $CXX -shared -o $OUT/libsquare.so \

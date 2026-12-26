@@ -257,6 +257,31 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh);
 #endif
 #ifdef _WIN32
 int run_win32(square_instance* inst, const std::string& url, int vw, int vh);
+
+static int run_benchmark_tool() {
+  std::string dir = exe_dir();
+  std::string tool = dir + "\\benchmarkTool.exe";
+  std::string cmd = "\"" + tool + "\" --benchmark";
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessA(tool.c_str(), &cmd[0], nullptr, nullptr, TRUE, 0,
+                      nullptr, dir.c_str(), &si, &pi)) {
+    fprintf(stderr, "Could not launch benchmarkTool.exe (error %lu)\n",
+            (unsigned long)GetLastError());
+    return 2;
+  }
+  CloseHandle(pi.hThread);
+  WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD code = 1;
+  GetExitCodeProcess(pi.hProcess, &code);
+  CloseHandle(pi.hProcess);
+  return (int)code;
+}
 #endif
 
 static bool g_debug = false; /* --debug: include DEBUG-level engine logs + verbose tracing */
@@ -347,6 +372,10 @@ int run_headless(square_instance* inst, const std::string& url, int vw, int vh,
 
 /* main */
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  for (int i = 1; i < argc; ++i)
+    if (strcmp(argv[i], "--benchmark") == 0) return run_benchmark_tool();
+#endif
   log_init();
   std::string url = "https://example.com/";
   int vw = 1280, vh = 800;

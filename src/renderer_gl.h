@@ -2,7 +2,7 @@
 
 #include "square_renderer.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
   #include <windows.h>
   #include <GL/gl.h>
 #else
@@ -42,7 +42,7 @@ class GlRendererBackend : public RendererBackend {
                       const TextSelection* selection, const Rect* clip) override;
 
  private:
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__MINGW32__)
   HWND   hwnd_ = nullptr;
   HDC    hdc_ = nullptr;
   HGLRC  hglrc_ = nullptr;
