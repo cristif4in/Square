@@ -99,7 +99,7 @@ struct PayloadReader {
   explicit PayloadReader(const std::string& s)
       : p((const uint8_t*)s.data()), n(s.size()) {}
   bool u32(uint32_t& v) {
-    if (off + 4 > n) return false;
+    if (off > n || n - off < 4) return false;
     v = (uint32_t)p[off] | ((uint32_t)p[off + 1] << 8) | ((uint32_t)p[off + 2] << 16) |
         ((uint32_t)p[off + 3] << 24);
     off += 4;
@@ -107,7 +107,7 @@ struct PayloadReader {
   }
   bool i32(int32_t& v) { uint32_t u; if (!u32(u)) return false; memcpy(&v, &u, 4); return true; }
   bool u64(uint64_t& v) {
-    if (off + 8 > n) return false;
+    if (off > n || n - off < 8) return false;
     v = 0;
     for (int i = 0; i < 8; i++) v |= (uint64_t)p[off + i] << (i * 8);
     off += 8;
@@ -118,13 +118,13 @@ struct PayloadReader {
   bool f64(double& v) { uint64_t u; if (!u64(u)) return false; memcpy(&v, &u, 8); return true; }
   bool str(std::string& out) {
     uint32_t len;
-    if (!u32(len) || off + len > n) return false;
+    if (!u32(len) || off > n || (size_t)len > n - off) return false;
     out.assign((const char*)p + off, len);
     off += len;
     return true;
   }
   bool bytes(size_t count, const uint8_t*& out) {
-    if (off + count > n) return false;
+    if (off > n || count > n - off) return false;
     out = p + off;
     off += count;
     return true;

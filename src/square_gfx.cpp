@@ -45,11 +45,18 @@ static inline bool try_gpu_ring(Surface& s, const Rect& r, const float radius[4]
 
 void Surface::alloc(int ww, int hh) {
   free_pix();
+  if (ww <= 0 || hh <= 0 || ww > 16384 || hh > 16384 ||
+      (uint64_t)ww * (uint64_t)hh > 64ull * 1024 * 1024) return;
+  const int row_bytes = ww * 4;
+  const int new_stride = (row_bytes + 31) & ~31;
+  const size_t bytes = (size_t)new_stride * (size_t)hh;
+  uint8_t* new_pix = (uint8_t*)calloc(1, bytes);
+  if (!new_pix) return;
   renderer = configured_renderer_backend();
   w = ww;
   h = hh;
-  stride = (w * 4 + 31) & ~31;
-  pix = (uint8_t*)calloc(1, (size_t)stride * (h > 0 ? h : 1));
+  stride = new_stride;
+  pix = new_pix;
   own = true;
   hybrid_gpu_active = false;
   hybrid_cpu_synced = false;
@@ -451,7 +458,12 @@ std::string trim_copy(const std::string& s) {
 void gfx_draw_shadow(Surface& s, const Rect& r, const float radius[4], const Shadow& sh,
                      const Rect* clip) {
   sync_surface_cpu(s);
-  if (r.empty()) return;
+  if (r.empty() || !std::isfinite(r.x) || !std::isfinite(r.y) ||
+      !std::isfinite(r.w) || !std::isfinite(r.h) || !std::isfinite(sh.blur) ||
+      !std::isfinite(sh.dx) || !std::isfinite(sh.dy) || !std::isfinite(sh.spread) ||
+      fabsf(r.x) > 1.0e7f || fabsf(r.y) > 1.0e7f || r.w > 1.0e7f || r.h > 1.0e7f ||
+      fabsf(sh.blur) > 4096.f || fabsf(sh.dx) > 4096.f || fabsf(sh.dy) > 4096.f ||
+      fabsf(sh.spread) > 4096.f) return;
   if (sh.inset) { engine_log(2, "inset shadows not supported"); return; }
   float rad[4] = {0, 0, 0, 0};
   if (radius) clamp_radii(radius, r.w, r.h, rad);
@@ -460,7 +472,9 @@ void gfx_draw_shadow(Surface& s, const Rect& r, const float radius[4], const Sha
   Rect er = {r.x - spread - pad, r.y - spread - pad, r.w + 2 * spread + 2 * pad, r.h + 2 * spread + 2 * pad};
   int bw = (int)ceilf(er.w), bh = (int)ceilf(er.h);
   if (bw <= 0 || bh <= 0 || bw > 4096 || bh > 4096) return;
-  std::vector<float> cov((size_t)bw * bh, 0.f);
+  std::vector<float> cov;
+  try { cov.assign((size_t)bw * (size_t)bh, 0.f); }
+  catch (...) { return; }
   float rr[4];
   clamp_radii(radius ? radius : rad, r.w + 2 * spread, r.h + 2 * spread, rr);
   float k = 1;
@@ -594,6 +608,14 @@ static void path_coverage(const PathData& p, int bw, int bh, const Rect& bounds,
 void gfx_draw_path(Surface& s, const PathData& p, const Rect* clip) {
   sync_surface_cpu(s);
   if (p.pts.empty() || p.cmds.empty()) return;
+  size_t point_count = 0;
+  for (uint8_t cmd : p.cmds) {
+    if (cmd == 0 || cmd == 1) {
+      if (point_count > p.pts.size() || p.pts.size() - point_count < 2) return;
+      point_count += 2;
+    } else if (cmd != 2) return;
+  }
+  for (float v : p.pts) if (!std::isfinite(v) || fabsf(v) > 1.0e7f) return;
   Rect bounds;
   float minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
   for (size_t i = 0; i + 1 < p.pts.size(); i += 2) {
@@ -609,8 +631,10 @@ void gfx_draw_path(Surface& s, const PathData& p, const Rect* clip) {
     bounds = {cx0, cy0, cx1 - cx0, cy1 - cy0};
   }
   int bw = (int)ceilf(bounds.w), bh = (int)ceilf(bounds.h);
-  if (bw <= 0 || bh <= 0 || bw * bh > 64 * 1024 * 1024) return;
-  std::vector<float> cov((size_t)bw * bh, 0.f);
+  if (bw <= 0 || bh <= 0 || (uint64_t)bw * (uint64_t)bh > 64ull * 1024 * 1024) return;
+  std::vector<float> cov;
+  try { cov.assign((size_t)bw * (size_t)bh, 0.f); }
+  catch (...) { return; }
   path_coverage(p, bw, bh, bounds, cov);
   if (p.fill.a > 0) {
     uint32_t col = color_u32(p.fill);
@@ -707,8 +731,11 @@ void gfx_blit(Surface& dst, const Surface& src, float alpha, const Rect* clip,
 }
 
 bool gfx_write_png(const char* path, const uint8_t* bgra, int w, int h, int stride) {
-  if (!path || !bgra || w <= 0 || h <= 0) return false;
-  std::vector<uint8_t> rgba((size_t)w * h * 4);
+  if (!path || !bgra || w <= 0 || h <= 0 || w > 16384 || h > 16384 ||
+      stride < w * 4 || (uint64_t)w * (uint64_t)h > 64ull * 1024 * 1024) return false;
+  std::vector<uint8_t> rgba;
+  try { rgba.resize((size_t)w * (size_t)h * 4); }
+  catch (...) { return false; }
   for (int y = 0; y < h; y++) {
     const uint32_t* src = (const uint32_t*)(bgra + (size_t)y * stride);
     uint8_t* dst = rgba.data() + (size_t)y * w * 4;
@@ -725,6 +752,10 @@ bool gfx_write_png(const char* path, const uint8_t* bgra, int w, int h, int stri
 void gfx_blit_matrix(Surface& dst, const Surface& src, const float mat[6],
                      float pivot_x, float pivot_y, float alpha, const Rect* clip) {
   sync_surface_cpu(dst);
+  if (!src.pix || !dst.pix || src.w <= 0 || src.h <= 0 || dst.w <= 0 || dst.h <= 0 ||
+      !mat || !std::isfinite(pivot_x) ||
+      !std::isfinite(pivot_y) || !std::isfinite(alpha)) return;
+  for (int i = 0; i < 6; ++i) if (!std::isfinite(mat[i])) return;
   /* src coords -> dst coords: d = M * (s - pivot) + pivot */
   float det = mat[0] * mat[3] - mat[1] * mat[2];
   if (fabsf(det) < 1e-9f) return;
@@ -738,11 +769,18 @@ void gfx_blit_matrix(Surface& dst, const Surface& src, const float mat[6],
     minx = std::min(minx, tx); miny = std::min(miny, ty);
     maxx = std::max(maxx, tx); maxy = std::max(maxy, ty);
   }
+  if (!std::isfinite(minx) || !std::isfinite(miny) || !std::isfinite(maxx) ||
+      !std::isfinite(maxy) || minx < -1.0e7f || miny < -1.0e7f ||
+      maxx > 1.0e7f || maxy > 1.0e7f) return;
   int x0 = std::max(0, (int)floorf(minx));
   int y0 = std::max(0, (int)floorf(miny));
   int x1 = std::min(dst.w, (int)ceilf(maxx));
   int y1 = std::min(dst.h, (int)ceilf(maxy));
   if (clip) {
+    if (!std::isfinite(clip->x) || !std::isfinite(clip->y) ||
+        !std::isfinite(clip->w) || !std::isfinite(clip->h) ||
+        fabsf(clip->x) > 1.0e7f || fabsf(clip->y) > 1.0e7f ||
+        fabsf(clip->w) > 1.0e7f || fabsf(clip->h) > 1.0e7f) return;
     x0 = std::max(x0, (int)clip->x);
     y0 = std::max(y0, (int)clip->y);
     x1 = std::min(x1, (int)(clip->x + clip->w));
@@ -774,13 +812,16 @@ void gfx_blit_matrix(Surface& dst, const Surface& src, const float mat[6],
 
 void gfx_blur_region(Surface& s, const Rect& r, float radius_px) {
   sync_surface_cpu(s);
-  int x0 = std::max(0, (int)floorf(r.x));
-  int y0 = std::max(0, (int)floorf(r.y));
-  int x1 = std::min(s.w, (int)ceilf(r.x + r.w));
-  int y1 = std::min(s.h, (int)ceilf(r.y + r.h));
+  if (!s.pix || !std::isfinite(r.x) || !std::isfinite(r.y) ||
+      !std::isfinite(r.w) || !std::isfinite(r.h) || !std::isfinite(radius_px) ||
+      !std::isfinite(r.x + r.w) || !std::isfinite(r.y + r.h)) return;
+  int x0 = (int)floorf(std::max(0.f, std::min((float)s.w, r.x)));
+  int y0 = (int)floorf(std::max(0.f, std::min((float)s.h, r.y)));
+  int x1 = (int)ceilf(std::max(0.f, std::min((float)s.w, r.x + r.w)));
+  int y1 = (int)ceilf(std::max(0.f, std::min((float)s.h, r.y + r.h)));
   int bw = x1 - x0, bh = y1 - y0;
-  if (bw <= 2 || bh <= 2 || bw * bh > 16 * 1024 * 1024) return;
-  int br = std::max(1, (int)(radius_px / 2));
+  if (bw <= 2 || bh <= 2 || (uint64_t)bw * (uint64_t)bh > 16ull * 1024 * 1024) return;
+  int br = std::max(1, (int)std::min(radius_px / 2, (float)std::max(bw, bh)));
   /* extract region */
   std::vector<uint32_t> buf((size_t)bw * bh);
   for (int y = 0; y < bh; y++) memcpy(&buf[(size_t)y * bw], s.row32(y0 + y) + x0, bw * 4);

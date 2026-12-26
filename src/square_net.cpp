@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cctype>
+#include <cerrno>
 #include <deque>
 #include <functional>
 #include <queue>
@@ -678,6 +679,7 @@ struct StreamOps {
 };
 
 static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic<bool>* cancel) {
+  static const size_t kMaxHttpBodyBytes = 256u * 1024u * 1024u;
   std::string buf;
   size_t hdr_end;
   for (;;) {
@@ -729,7 +731,15 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       std::string size_str = body.substr(0, eol);
       size_t semi = size_str.find(';');
       if (semi != std::string::npos) size_str = size_str.substr(0, semi);
-      unsigned long long chunk = strtoull(size_str.c_str(), nullptr, 16);
+      if (size_str.empty()) { res->err = "invalid chunk size"; return false; }
+      errno = 0;
+      char* size_end = nullptr;
+      unsigned long long chunk = strtoull(size_str.c_str(), &size_end, 16);
+      if (errno == ERANGE || size_end == size_str.c_str() || *size_end != '\0' ||
+          chunk > kMaxHttpBodyBytes - res->body.size() || chunk > SIZE_MAX - 2) {
+        res->err = "invalid or oversized chunk";
+        return false;
+      }
       body.erase(0, eol + 2);
       if (chunk == 0) {
         /* trailers until empty line */
@@ -744,19 +754,27 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
         body.clear();
         break;
       }
-      while (body.size() < chunk + 2) {
+      const size_t chunk_size = (size_t)chunk;
+      const size_t chunk_frame_size = chunk_size + 2;
+      while (body.size() < chunk_frame_size) {
         char tmp[32768];
         int r = io.read(tmp, sizeof(tmp));
         if (r <= 0) break;
         body.append(tmp, (size_t)r);
       }
-      if (body.size() < chunk + 2) break;
-      res->body.insert(res->body.end(), body.begin(), body.begin() + chunk);
-      body.erase(0, chunk + 2);
-      if (res->body.size() > 256ull * 1024 * 1024) { res->err = "body too large"; return false; }
+      if (body.size() < chunk_frame_size) break;
+      res->body.insert(res->body.end(), body.begin(), body.begin() + (ptrdiff_t)chunk_size);
+      body.erase(0, chunk_frame_size);
     }
   } else if (!cl.empty()) {
-    unsigned long long need = strtoull(cl.c_str(), nullptr, 10);
+    errno = 0;
+    char* length_end = nullptr;
+    unsigned long long need = strtoull(cl.c_str(), &length_end, 10);
+    if (errno == ERANGE || length_end == cl.c_str() || *length_end != '\0' ||
+        need > kMaxHttpBodyBytes) {
+      res->err = "invalid or oversized Content-Length";
+      return false;
+    }
     while (body.size() < need) {
       if (cancel && cancel->load()) { res->err = "cancelled"; return false; }
       char tmp[32768];
@@ -1255,6 +1273,7 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
         break;
       }
       case H2_PING: {
+        if (flen != 8) { *err = "h2: invalid PING frame length"; return false; }
         if (!(fflags & FACK)) {
           uint8_t pkt[17] = {0, 0, 8, H2_PING, FACK, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
           for (int i = 0; i < 8 && (size_t)i < flen; i++) pkt[9 + i] = payload[i];
@@ -1307,7 +1326,9 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
         if (fflags & F_PADDED) off += 1;
         if (fflags & F_PRIORITY) off += 5;
         if (off > flen) { *err = "h2: bad headers frame"; return false; }
-        pending_block.assign((const char*)payload.data() + off, flen - off);
+        if ((size_t)flen - off > 256u * 1024u) { *err = "h2: header block too large"; return false; }
+        if (flen > off) pending_block.assign((const char*)payload.data() + off, flen - off);
+        else pending_block.clear();
         in_headers = true;
         if (fflags & F_END_HEADERS) {
           if (!hpack_decode_block((const uint8_t*)pending_block.data(), pending_block.size(), dyn,
@@ -1321,7 +1342,10 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
         break;
       }
       case H2_CONTINUATION: {
-        pending_block.append((const char*)payload.data(), payload.size());
+        if (payload.size() > 256u * 1024u - pending_block.size()) {
+          *err = "h2: header block too large"; return false;
+        }
+        if (!payload.empty()) pending_block.append((const char*)payload.data(), payload.size());
         if (fflags & F_END_HEADERS) {
           if (!hpack_decode_block((const uint8_t*)pending_block.data(), pending_block.size(), dyn,
                                   &resp_headers))
@@ -1336,8 +1360,10 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
       case H2_DATA: {
         size_t off = 0;
         if (fflags & F_PADDED) off += 1;
-        if (off <= flen) body.insert(body.end(), payload.data() + off, payload.data() + flen);
-        if (body.size() > 256ull * 1024 * 1024) { *err = "h2: body too large"; return false; }
+        if (off > flen) { *err = "h2: invalid padded DATA frame"; return false; }
+        size_t data_len = (size_t)flen - off;
+        if (data_len > 256ull * 1024 * 1024 - body.size()) { *err = "h2: body too large"; return false; }
+        if (data_len) body.insert(body.end(), payload.data() + off, payload.data() + flen);
         /* replenish flow-control windows (stream + connection) */
         if (flen > 0) {
           uint32_t inc = (uint32_t)flen;

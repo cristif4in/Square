@@ -270,15 +270,22 @@ static bool ui_copy_to_clipboard(HWND hwnd, const std::string& utf8) {
   if (!OpenClipboard(hwnd)) return false;
   EmptyClipboard();
   int wn = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+  if (wn <= 0) { CloseClipboard(); return false; }
   HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, (size_t)wn * sizeof(wchar_t));
   if (h) {
     wchar_t* p = (wchar_t*)GlobalLock(h);
-    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, p, wn);
-    GlobalUnlock(h);
-    SetClipboardData(CF_UNICODETEXT, h);
+    if (p && MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, p, wn) == wn) {
+      GlobalUnlock(h);
+      if (!SetClipboardData(CF_UNICODETEXT, h)) GlobalFree(h);
+      else h = nullptr;
+    } else {
+      if (p) GlobalUnlock(h);
+      GlobalFree(h);
+      h = nullptr;
+    }
   }
   CloseClipboard();
-  return h != nullptr;
+  return h == nullptr && wn > 0;
 }
 static std::string ui_paste_from_clipboard(HWND hwnd) {
   std::string out;
@@ -289,8 +296,10 @@ static std::string ui_paste_from_clipboard(HWND hwnd) {
     if (p) {
       int n = WideCharToMultiByte(CP_UTF8, 0, p, -1, nullptr, 0, nullptr, nullptr);
       if (n > 0) {
-        out.resize(n - 1);
-        WideCharToMultiByte(CP_UTF8, 0, p, -1, &out[0], n, nullptr, nullptr);
+        out.resize(n);
+        int written = WideCharToMultiByte(CP_UTF8, 0, p, -1, &out[0], n, nullptr, nullptr);
+        if (written > 0) out.resize((size_t)written - 1);
+        else out.clear();
         while (!out.empty() && (out.back() == '\r' || out.back() == '\n')) out.pop_back();
       }
       GlobalUnlock(h);

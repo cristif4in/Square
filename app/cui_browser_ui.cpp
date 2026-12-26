@@ -4,6 +4,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cstdio>
+#include <new>
 
 #define SQUARE_REMOTE_BROWSER 1 /* remote-instance backend, see square.h */
 #include <square.h>
@@ -104,18 +105,15 @@ void cui_ui_shutdown(CUIBrowserUI& cui) {
 }
 
 void cui_ui_resize(CUIBrowserUI& cui, int w, int h) {
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 ||
+        (uint64_t)w * (uint64_t)h > 64ull * 1024 * 1024) return;
     if (w == cui.buffer_w && h == cui.buffer_h) return;
 
     int old_w = cui.buffer_w;
     int old_h = cui.buffer_h;
     int old_stride = old_w * 4;
-
-    cui.buffer_w = w;
-    cui.buffer_h = h;
-    cui.stride = w * 4;
-
-    uint8_t* newbuf = new uint8_t[(size_t)w * h * 4]();
+    uint8_t* newbuf = new (std::nothrow) uint8_t[(size_t)w * (size_t)h * 4]();
+    if (!newbuf) return;
     if (cui.buffer && old_w > 0 && old_h > 0) {
         int cpw = std::min(old_w, w);
         int cph = std::min(old_h, h);
@@ -127,6 +125,9 @@ void cui_ui_resize(CUIBrowserUI& cui, int w, int h) {
         delete[] cui.buffer;
     }
     cui.buffer = newbuf;
+    cui.buffer_w = w;
+    cui.buffer_h = h;
+    cui.stride = w * 4;
 
     if (cui.ui) {
         cui_set_viewport(cui.ui, (float)w, (float)h, cui.ui_scale);

@@ -128,7 +128,9 @@ inline bool hpack_read_int(const uint8_t* d, size_t n, size_t& pos, uint8_t pref
   for (;;) {
     if (pos >= n) return false;
     uint8_t b = d[pos++];
-    v += (uint32_t)(b & 127) << m;
+    uint32_t part = (uint32_t)(b & 127);
+    if (m >= 32 || part > (UINT32_MAX - v) >> m) return false;
+    v += part << m;
     if (!(b & 128)) break;
     m += 7;
     if (m > 28) return false;
@@ -161,11 +163,8 @@ struct HuffNode {
   HuffNode* kid[2] = {nullptr, nullptr};
 };
 inline HuffNode* huff_tree() {
-  static HuffNode* root = nullptr;
-  static bool built = false;
-  if (!built) {
-    built = true;
-    root = new HuffNode();
+  static HuffNode* root = []() {
+    HuffNode* root = new HuffNode();
     for (int s = 0; s < 257; s++) {
       HuffNode* cur = root;
       for (int bit = kHuff[s].bits - 1; bit >= 0; bit--) {
@@ -175,7 +174,8 @@ inline HuffNode* huff_tree() {
       }
       cur->sym = s;
     }
-  }
+    return root;
+  }();
   return root;
 }
 
@@ -230,8 +230,10 @@ inline void huffman_encode(const std::string& s, std::vector<uint8_t>* out) {
 /* decode a header block into name/value pairs */
 inline bool hpack_decode_block(const uint8_t* d, size_t n, HpackDynTable& dyn,
                                std::vector<std::pair<std::string, std::string>>* out) {
+  if ((!d && n) || !out || n > 256u * 1024u) return false;
   size_t pos = 0;
   while (pos < n) {
+    if (out->size() >= 4096) return false;
     uint8_t b = d[pos];
     if (b & 128) { /* 1xxxxxxx: indexed header field */
       uint32_t idx;
@@ -250,7 +252,7 @@ inline bool hpack_decode_block(const uint8_t* d, size_t n, HpackDynTable& dyn,
         bool huff = (d[pos] & 128) != 0;
         uint32_t len;
         if (!hpack_read_int(d, n, pos, 7, &len)) return false;
-        if (pos + len > n) return false;
+        if (pos > n || (size_t)len > n - pos) return false;
         if (huff) {
           if (!huffman_decode(d + pos, len, &nm)) return false;
         } else {
@@ -262,13 +264,14 @@ inline bool hpack_decode_block(const uint8_t* d, size_t n, HpackDynTable& dyn,
       bool huff2 = (d[pos] & 128) != 0;
       uint32_t vlen;
       if (!hpack_read_int(d, n, pos, 7, &vlen)) return false;
-      if (pos + vlen > n) return false;
+      if (pos > n || (size_t)vlen > n - pos) return false;
       if (huff2) {
         if (!huffman_decode(d + pos, vlen, &vl)) return false;
       } else {
         vl.assign((const char*)d + pos, vlen);
       }
       pos += vlen;
+      if (nm.size() > 65536 || vl.size() > 65536) return false;
       dyn.add(nm, vl);
       out->push_back({nm, vl});
     } else if ((b & 224) == 32) { /* 001xxxxx: dynamic table size update */
@@ -288,7 +291,7 @@ inline bool hpack_decode_block(const uint8_t* d, size_t n, HpackDynTable& dyn,
         bool huff = (d[pos] & 128) != 0;
         uint32_t len;
         if (!hpack_read_int(d, n, pos, 7, &len)) return false;
-        if (pos + len > n) return false;
+        if (pos > n || (size_t)len > n - pos) return false;
         if (huff) {
           if (!huffman_decode(d + pos, len, &nm)) return false;
         } else {
@@ -300,13 +303,14 @@ inline bool hpack_decode_block(const uint8_t* d, size_t n, HpackDynTable& dyn,
       bool huff = (d[pos] & 128) != 0;
       uint32_t vlen;
       if (!hpack_read_int(d, n, pos, 7, &vlen)) return false;
-      if (pos + vlen > n) return false;
+      if (pos > n || (size_t)vlen > n - pos) return false;
       if (huff) {
         if (!huffman_decode(d + pos, vlen, &vl)) return false;
       } else {
         vl.assign((const char*)d + pos, vlen);
       }
       pos += vlen;
+      if (nm.size() > 65536 || vl.size() > 65536) return false;
       out->push_back({nm, vl});
     }
   }

@@ -663,7 +663,10 @@ struct Surface {
   Surface& operator=(const Surface&) = delete;
   void alloc(int ww, int hh);
   void free_pix();
-  uint32_t* row32(int y) const { return (uint32_t*)(pix + (size_t)y * stride); }
+  uint32_t* row32(int y) const {
+    if (!pix || y < 0 || y >= h || w <= 0 || stride < w * 4) return nullptr;
+    return (uint32_t*)(pix + (size_t)y * (size_t)stride);
+  }
 };
 
 /* Font family names are untrusted CSS input. Keep a hard ceiling so a

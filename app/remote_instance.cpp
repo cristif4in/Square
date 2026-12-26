@@ -398,15 +398,19 @@ static bool read_crash_event_for_pid(DWORD pid, std::string* exception_code,
     const EVENTLOGRECORD* rec = (const EVENTLOGRECORD*)(buf.data() + pos);
     if (rec->Length < sizeof(EVENTLOGRECORD) || pos + rec->Length > read) break;
     if ((rec->EventID & 0xFFFF) == 1000 && rec->NumStrings >= 9) {
-      const char* src = (const char*)rec + sizeof(EVENTLOGRECORD);
-      if (strcmp(src, "Application Error") == 0) {
+      const char* record_start = (const char*)rec;
+      const char* endp = record_start + rec->Length;
+      const char* src = record_start + sizeof(EVENTLOGRECORD);
+      const void* src_end = memchr(src, '\0', (size_t)(endp - src));
+      if (src_end && strcmp(src, "Application Error") == 0 &&
+          rec->StringOffset >= sizeof(EVENTLOGRECORD) && rec->StringOffset < rec->Length) {
         std::vector<std::string> strs;
         strs.reserve(rec->NumStrings);
-        const char* sp = (const char*)rec + rec->StringOffset;
-        const char* endp = (const char*)rec + rec->Length;
+        const char* sp = record_start + rec->StringOffset;
         for (WORD i = 0; i < rec->NumStrings && sp < endp; ++i) {
-          size_t len = 0;
-          while (sp + len < endp && sp[len]) ++len;
+          const void* end = memchr(sp, '\0', (size_t)(endp - sp));
+          if (!end) break;
+          size_t len = (size_t)((const char*)end - sp);
           strs.emplace_back(sp, len);
           sp += len + 1;
         }
@@ -626,7 +630,8 @@ static void reader_loop(square_instance* inst) {
         int32_t w = 0, h = 0, stride = 0;
         const uint8_t* bytes = nullptr;
         if (r.i32(w) && r.i32(h) && r.i32(stride) && w > 0 && w <= 16384 && h > 0 && h <= 16384 &&
-            stride >= w * 4 && r.bytes((size_t)stride * (size_t)h, bytes)) {
+            stride >= w * 4 && (uint64_t)(uint32_t)stride * (uint64_t)(uint32_t)h <= 256ull * 1024 * 1024 &&
+            r.bytes((size_t)stride * (size_t)h, bytes)) {
           std::lock_guard<std::mutex> lk(inst->mtx);
           inst->frame.assign(bytes, bytes + (size_t)stride * (size_t)h);
           inst->frame_w = w;

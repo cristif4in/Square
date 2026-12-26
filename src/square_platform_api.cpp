@@ -2248,7 +2248,7 @@ SQRL_API int square_get_scroll(square_instance* p) {
 
 int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride, int dst_h_px) {
   Instance* inst = as_inst(p);
-  if (!inst || !dst) return 0;
+  if (!inst || !dst || dst_stride <= 0 || dst_h_px <= 0) return 0;
   std::lock_guard<std::mutex> plk(inst->paint_mtx);
   if (!inst->latest.pix || inst->latest.w <= 0) return 0;
   int copy_w = std::min(dst_stride / 4, inst->latest.w);
@@ -2271,6 +2271,7 @@ int square_save_png(square_instance* p, const char* path, int full_page) {
   if (h > 30000) h = 30000;
   Surface s;
   s.alloc(w, h);
+  if (!s.pix) return 0;
   /* ensure layout fresh */
   style_tree(inst->doc, inst->vw, inst->vh);
   if (inst->root_box) free_box_tree(inst->root_box);

@@ -158,16 +158,27 @@ static FallbackFont g_fallbacks[16];
 static bool g_fallbacks_scanned = false;
 static std::mutex g_fallback_mtx;
 
-
-static bool font_file_covers(const std::string& path, int cp) {
+static bool read_font_file(const std::string& path, std::vector<uint8_t>* data) {
+  if (!data) return false;
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) return false;
-  fseek(f, 0, SEEK_END);
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return false; }
   long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  std::vector<uint8_t> buf((size_t)n);
-  if (fread(buf.data(), 1, (size_t)n, f) != (size_t)n) { fclose(f); return false; }
+  if (n < 12 || n > 128L * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
+    fclose(f);
+    return false;
+  }
+  try { data->resize((size_t)n); }
+  catch (...) { fclose(f); return false; }
+  bool ok = fread(data->data(), 1, data->size(), f) == data->size();
   fclose(f);
+  if (!ok) data->clear();
+  return ok;
+}
+
+static bool font_file_covers(const std::string& path, int cp) {
+  std::vector<uint8_t> buf;
+  if (!read_font_file(path, &buf)) return false;
   int off = stbtt_GetFontOffsetForIndex(buf.data(), 0);
   if (off < 0) return false;
   stbtt_fontinfo info;
@@ -273,14 +284,8 @@ static FontEntry* fallback_entry_path(const std::string& path, float size_px, in
     auto it = g_fallback_path_cache.find(key);
     if (it != g_fallback_path_cache.end()) return it->second;
   }
-  FILE* f = fopen(path.c_str(), "rb");
-  if (!f) return nullptr;
-  fseek(f, 0, SEEK_END);
-  long n = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  std::vector<uint8_t> buf((size_t)n);
-  if (fread(buf.data(), 1, (size_t)n, f) != (size_t)n) { fclose(f); return nullptr; }
-  fclose(f);
+  std::vector<uint8_t> buf;
+  if (!read_font_file(path, &buf)) return nullptr;
   int off = stbtt_GetFontOffsetForIndex(buf.data(), 0);
   if (off < 0) return nullptr;
   FontEntry* fe = new FontEntry();
@@ -448,22 +453,15 @@ static FontSource* find_system_font(const std::string& family) {
     std::string base = path.substr(path.find_last_of("/\\") + 1);
     std::string lbase = lower_copy(base);
     if (lbase.find(want) != std::string::npos || lbase.find(stem) != std::string::npos) {
-      FILE* f = fopen(path.c_str(), "rb");
-      if (!f) continue;
-      fseek(f, 0, SEEK_END);
-      long n = ftell(f);
-      fseek(f, 0, SEEK_SET);
-      std::vector<uint8_t> buf(n);
-      if (fread(buf.data(), 1, n, f) == (size_t)n) {
-        fclose(f);
+      std::vector<uint8_t> buf;
+      if (read_font_file(path, &buf)) {
         static FontSource sys;
         sys.data = buf.data();
-        sys.len = n;
+        sys.len = (long)buf.size();
         sys.owned = std::move(buf);
         sys.weight = 400;
         return &sys;   /* single-slot: last match; fine for fallback use */
       }
-      fclose(f);
     }
   }
   (void)partial;
