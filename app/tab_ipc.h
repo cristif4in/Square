@@ -14,6 +14,11 @@
 
 namespace tabipc {
 
+/* A frame payload includes three i32 fields before its pixel bytes. Keep the
+ * viewport allocation within the payload cap enforced by both readers. */
+static constexpr uint32_t kMaxIpcPayloadBytes = 256u * 1024u * 1024u;
+static constexpr size_t kFramePayloadHeaderBytes = 12;
+
 enum Cmd : uint32_t {
   CMD_VIEWPORT = 1,   /* i32 w, i32 h */
   CMD_LOAD_URL = 2,   /* str url */

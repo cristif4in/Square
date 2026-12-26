@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
                       ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
       uint32_t len = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
                      ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
-      if (len > 256u * 1024 * 1024) break;
+      if (len > kMaxIpcPayloadBytes) break;
       std::string payload(len, '\0');
       if (len && !read_exact_in(&payload[0], len)) break;
       {
@@ -389,7 +389,9 @@ int main(int argc, char** argv) {
       switch (it.type) {
         case CMD_VIEWPORT: {
           int32_t w = 0, h = 0;
-          if (r.i32(w) && r.i32(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384) {
+          if (r.i32(w) && r.i32(h) && w > 0 && w <= 16384 && h > 0 && h <= 16384 &&
+              (uint64_t)(uint32_t)w * (uint64_t)(uint32_t)h * 4u <=
+                  kMaxIpcPayloadBytes - kFramePayloadHeaderBytes) {
             vw = w; vh = h;
             square_set_viewport(inst, vw, vh);
             frame_buf.assign((size_t)vw * vh * 4, 0);

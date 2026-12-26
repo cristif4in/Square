@@ -611,7 +611,7 @@ static void reader_loop(square_instance* inst) {
                     ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
     uint32_t len = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
                    ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
-    if (len > 256u * 1024 * 1024) break;
+    if (len > kMaxIpcPayloadBytes) break;
     std::string payload(len, '\0');
     if (len && !read_exact_fd(inst->rfd, &payload[0], len)) break;
     PayloadReader r(payload);
@@ -630,7 +630,8 @@ static void reader_loop(square_instance* inst) {
         int32_t w = 0, h = 0, stride = 0;
         const uint8_t* bytes = nullptr;
         if (r.i32(w) && r.i32(h) && r.i32(stride) && w > 0 && w <= 16384 && h > 0 && h <= 16384 &&
-            stride >= w * 4 && (uint64_t)(uint32_t)stride * (uint64_t)(uint32_t)h <= 256ull * 1024 * 1024 &&
+            stride >= w * 4 && (uint64_t)(uint32_t)stride * (uint64_t)(uint32_t)h <=
+                kMaxIpcPayloadBytes - kFramePayloadHeaderBytes &&
             r.bytes((size_t)stride * (size_t)h, bytes)) {
           std::lock_guard<std::mutex> lk(inst->mtx);
           inst->frame.assign(bytes, bytes + (size_t)stride * (size_t)h);

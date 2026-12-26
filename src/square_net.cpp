@@ -723,11 +723,17 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
         if (body.size() > 256ull * 1024 * 1024) { res->err = "chunked body too large"; return false; }
         char tmp[32768];
         int r = io.read(tmp, sizeof(tmp));
-        if (r <= 0) break;
+        if (r <= 0) {
+          res->err = "connection closed in chunked body";
+          return false;
+        }
         body.append(tmp, (size_t)r);
         eol = body.find("\r\n");
       }
-      if (eol == std::string::npos) break;
+      if (eol == std::string::npos) {
+        res->err = "incomplete chunk size";
+        return false;
+      }
       std::string size_str = body.substr(0, eol);
       size_t semi = size_str.find(';');
       if (semi != std::string::npos) size_str = size_str.substr(0, semi);
@@ -742,16 +748,30 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       }
       body.erase(0, eol + 2);
       if (chunk == 0) {
-        /* trailers until empty line */
-        size_t t = body.find("\r\n");
-        while (t == std::string::npos && body.size() < 65536) {
-          char tmp[4096];
-          int r = io.read(tmp, sizeof(tmp));
-          if (r <= 0) break;
-          body.append(tmp, (size_t)r);
-          t = body.find("\r\n");
+        /* Consume every trailer line through the terminating empty line so
+         * a reusable connection remains aligned for its next response. */
+        bool trailers_done = false;
+        for (;;) {
+          size_t t = body.find("\r\n");
+          while (t == std::string::npos && body.size() <= 65536) {
+            char tmp[4096];
+            int r = io.read(tmp, sizeof(tmp));
+            if (r <= 0) break;
+            body.append(tmp, (size_t)r);
+            t = body.find("\r\n");
+          }
+          if (t == std::string::npos || t > 65536) break;
+          if (t == 0) {
+            body.erase(0, 2);
+            trailers_done = true;
+            break;
+          }
+          body.erase(0, t + 2);
         }
-        body.clear();
+        if (!trailers_done) {
+          res->err = "incomplete or oversized chunk trailers";
+          return false;
+        }
         break;
       }
       const size_t chunk_size = (size_t)chunk;
@@ -759,10 +779,16 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       while (body.size() < chunk_frame_size) {
         char tmp[32768];
         int r = io.read(tmp, sizeof(tmp));
-        if (r <= 0) break;
+        if (r <= 0) {
+          res->err = "connection closed in chunk data";
+          return false;
+        }
         body.append(tmp, (size_t)r);
       }
-      if (body.size() < chunk_frame_size) break;
+      if (body.size() < chunk_frame_size || body[chunk_size] != '\r' || body[chunk_size + 1] != '\n') {
+        res->err = "incomplete or malformed chunk data";
+        return false;
+      }
       res->body.insert(res->body.end(), body.begin(), body.begin() + (ptrdiff_t)chunk_size);
       body.erase(0, chunk_frame_size);
     }
@@ -781,6 +807,10 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       int r = io.read(tmp, sizeof(tmp));
       if (r <= 0) break;
       body.append(tmp, (size_t)r);
+    }
+    if (body.size() < need) {
+      res->err = "connection closed before Content-Length body completed";
+      return false;
     }
     if (body.size() > need) body.resize((size_t)need);
     res->body.assign(body.begin(), body.end());
@@ -1572,8 +1602,6 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
     req += "\r\n";
 
     TcpSocket sock;
-    sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
-    if (!sock.valid()) return out;
 
 #ifndef _WIN32
     if (is_tls) {
@@ -1614,11 +1642,9 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
       /* Fresh connection, retried once: a handshake or send/read failure on a
        * brand-new connection is usually transient. */
       for (int attempt = 0; attempt < 2; attempt++) {
-        if (attempt > 0) {
-          sock.close_fd();
-          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
-          if (!sock.valid()) return out;
-        }
+        sock.close_fd();
+        sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
+        if (!sock.valid()) return out;
         TlsSession* tls = nullptr;
         bool h2_ok_flag = false;
         if (!https_session(sock, host, timeout_ms, &tls, &out.err, &h2_ok_flag)) {
@@ -1739,11 +1765,9 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
       bool okrd = false;
       /* Fresh connection, retried once when the transport fails. */
       for (int attempt = 0; attempt < 2; attempt++) {
-        if (attempt > 0) {
-          sock.close_fd();
-          sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
-          if (!sock.valid()) return out;
-        }
+        sock.close_fd();
+        sock.fd = tcp_connect_timeout(host, port, timeout_ms, &out.err, block_private_addrs);
+        if (!sock.valid()) return out;
         SchannelStream* tls = new SchannelStream();
         tls->sock = sock.fd;
         if (!tls->init(host, &out.err)) {

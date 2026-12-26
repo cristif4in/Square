@@ -150,7 +150,7 @@ else
     $OUT/square_css.o $OUT/square_style.o $OUT/square_content.o $OUT/square_layout_common.o $OUT/square_layout_inline.o $OUT/square_layout_block.o $OUT/square_layout_flex.o $OUT/square_layout_grid.o $OUT/square_layout_table.o $OUT/square_layout_paint.o $OUT/square_css_selectors.o $OUT/square_css_values.o $OUT/square_font.o $OUT/square_image.o $OUT/square_svg.o $OUT/square_gfx.o \
     $OUT/square_net.o $OUT/square_platform.o $OUT/square_platform_dom.o $OUT/square_platform_js.o $OUT/square_platform_js_events.o $OUT/square_platform_api.o $OUT/viewport.o $OUT/zoom_viewport.o $OUT/EventStateManager.o \
     $OUT/renderer_gl.o \
-    -lz -lssl -lcrypto -lpthread -ldl -lm -lGL
+    -lz -lssl -lcrypto -lpthread -ldl -lm -lEGL -lGL
   if [ -f test/engine_main.cpp ]; then
     $CXX -std=c++17 -O2 -Iinclude test/engine_main.cpp -o $OUT/square_engine \
       -L$OUT -lsquare -Wl,-rpath,'$ORIGIN' -lpthread
