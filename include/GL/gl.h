@@ -3,6 +3,11 @@
  * This file is part of the mingw-w64 runtime package.
  * No warranty is given; refer to the file DISCLAIMER.PD within this package.
  */
+#if !defined(_WIN32) && !defined(__MINGW32__)
+/* This vendored header is for MinGW. On Linux, defer to the system OpenGL
+ * header instead of exposing MinGW's windows.h dependency. */
+#include_next <GL/gl.h>
+#else
 #ifndef __gl_h_
 #ifndef __GL_H__
 
@@ -1042,3 +1047,4 @@ typedef void (APIENTRY *PFNGLGETCOLORTABLEPARAMETERFVEXTPROC)(GLenum target,GLen
 
 #endif /* __GL_H__ */
 #endif /* __gl_h_  */
+#endif /* MinGW header */
