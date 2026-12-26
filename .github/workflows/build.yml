@@ -22,7 +22,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++ gcc libssl-dev zlib1g-dev libx11-dev
+          sudo apt-get install -y g++ gcc libssl-dev zlib1g-dev libx11-dev libegl1-mesa-dev libgl1-mesa-dev
 
       - name: Build (libsquare.so + square_engine + square_tab_process + square)
         run: bash ci-build.sh

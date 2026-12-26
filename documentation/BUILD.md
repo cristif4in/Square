@@ -4,7 +4,7 @@
 
 Square is C++17 plus C components. The engine is a shared library (`build/libsquare.so` on Linux, `build/square.dll` on Windows). The app target is `square`/`square.exe`; `square_tab_process` hosts one engine instance; `square_engine` is intended as a public-API headless screenshot tool. Vendored dependencies include QuickJS, CUI, libwebp, zlib, Brotli, HarfBuzz, LunaSVG/PlutoVG and embedded fonts. Do not edit third-party sources for ordinary engine changes.
 
-Linux dependencies listed by README/CI: g++, gcc, OpenSSL development headers, zlib development headers, X11 development headers. Windows paths use MinGW-w64 or MSVC, with Windows networking/security libraries and vendored codec dependencies. Initialize git submodules when `thirdparty/CUI` is absent:
+Linux dependencies: g++, gcc, OpenSSL development headers, zlib development headers, X11 development headers, and EGL/OpenGL development headers (`libegl1-mesa-dev` and `libgl1-mesa-dev` on Ubuntu/Debian). Windows paths use MinGW-w64 or MSVC, with Windows networking/security libraries and vendored codec dependencies. Initialize git submodules when `thirdparty/CUI` is absent:
 
 ```bash
 git submodule update --init thirdparty/CUI
