@@ -561,10 +561,18 @@ bool GlRendererBackend::make_current() {
   if (!hdc_ || !hglrc_) return false;
   return p_wglMakeCurrent(hdc_, hglrc_) == TRUE;
 }
+#else
+bool GlRendererBackend::make_current() {
+  return display_ != EGL_NO_DISPLAY && surface_ != EGL_NO_SURFACE &&
+         context_ != EGL_NO_CONTEXT &&
+         eglMakeCurrent(display_, surface_, surface_, context_) == EGL_TRUE;
+}
+#endif
 
 bool GlRendererBackend::initialize(Surface* surface, const RendererConfig& cfg) {
   if (initialized_) return true;
 
+#if defined(_WIN32) || defined(__MINGW32__)
   /* Load WGL entry points from opengl32.dll. */
   HMODULE opengl32 = GetModuleHandleA("opengl32.dll");
   if (!opengl32) {
