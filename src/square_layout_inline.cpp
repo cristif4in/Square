@@ -7,7 +7,7 @@
 namespace sqrl {
 
 static void measure_text_item(InlineItem* it, const ComputedStyle* cs, LayoutCtx& lc) {
-  void* f = font_for(cs);
+  void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
   it->run.font = f;
   it->run.size = cs->font_size;
   it->run.spacing = cs->letter_spacing;
@@ -283,12 +283,12 @@ static float layout_replaced_item(InlineItem* it, LayoutCtx& lc, float avail_w) 
       asc = last->last_line_baseline > 0 ? last->last_line_baseline - sub->y
                                          : last->y - sub->y + last->h;
     } else {
-      void* f = font_for(cs);
+      void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
       asc = f ? font_ascent(f) : cs->font_size * 0.8f;
     }
     it->baseline = sub->pad_t + sub->bor_t + (asc > 0 ? asc : 0);
   } else {
-    void* f = font_for(cs);
+    void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
     it->baseline = f ? font_ascent(f) : cs->font_size * 0.8f;
   }
   it->h = h;
@@ -446,7 +446,7 @@ float layout_inline_seq(Box* container, std::vector<InlineItem>& seq, LayoutCtx&
     container->ch = 0;
     return 0;
   }
-  void* strut_font = font_for(cs);
+  void* strut_font = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
   float strut_asc, strut_desc;
   float strut_lh = line_height_px(cs, strut_font, lc, &strut_asc, &strut_desc);
   float strut_half = (strut_lh - (strut_asc + strut_desc)) / 2;

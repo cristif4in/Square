@@ -323,7 +323,7 @@ float layout_block_content(Box* b, Node* el, LayoutCtx& lc) {
   for (auto& fl : floats) cur_y = std::max(cur_y, fl.y + fl.h - y0);
 
   if (cs->display == D_LIST_ITEM && cs->list_style != 0) {
-    void* f = font_for(cs);
+    void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
     Node* n = b->node;
     /* ordinal among list-item siblings */
     int ord = 1;

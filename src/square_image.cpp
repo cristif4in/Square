@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <unordered_map>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
@@ -23,7 +24,8 @@ struct StoredImage {
   std::vector<uint32_t> px;  /* 0xAARRGGBB */
 };
 static std::mutex g_img_mtx;
-static std::vector<StoredImage*> g_images; /* 1-based ids */
+static std::unordered_map<int, StoredImage*> g_images;
+static std::atomic<int> g_next_image_id{1};
 
 static const int kMaxImgDim = 16384;
 static const long long kMaxImgPixels = 40LL * 1024 * 1024;
@@ -84,10 +86,12 @@ int image_add_rgba(int w, int h, std::vector<uint8_t> rgba) {
       uint8_t r = rgba[i * 4], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2], a = rgba[i * 4 + 3];
       im->px[i] = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
     }
+    int id = g_next_image_id.fetch_add(1, std::memory_order_relaxed);
+    if (id <= 0) return 0;
     std::lock_guard<std::mutex> lk(g_img_mtx);
-    g_images.push_back(im.get());
+    g_images.emplace(id, im.get());
     im.release();
-    return (int)g_images.size();
+    return id;
   } catch (...) {
     return 0;
   }
@@ -287,8 +291,16 @@ bool image_decode(const std::vector<uint8_t>& bytes, int* out_gfx_id, int* out_w
 }
 void image_cache_clear() {
   std::lock_guard<std::mutex> lk(g_img_mtx);
-  for (auto* p : g_images) delete p;
+  for (auto& entry : g_images) delete entry.second;
   g_images.clear();
+}
+void image_cache_remove(int gfx_id) {
+  if (gfx_id <= 0) return;
+  std::lock_guard<std::mutex> lk(g_img_mtx);
+  auto it = g_images.find(gfx_id);
+  if (it == g_images.end()) return;
+  delete it->second;
+  g_images.erase(it);
 }
 
 static inline uint32_t sample_bilinear(const StoredImage& im, float fx, float fy) {
@@ -323,7 +335,8 @@ void gfx_draw_image(Surface& s, int gfx_id, const Rect& dst, const Rect* src_cro
    * would leave a dangling pointer if a paint is still in flight */
   std::lock_guard<std::mutex> lk(g_img_mtx);
   StoredImage* im = nullptr;
-  if (gfx_id >= 1 && gfx_id <= (int)g_images.size()) im = g_images[gfx_id - 1];
+  auto image_it = g_images.find(gfx_id);
+  if (image_it != g_images.end()) im = image_it->second;
   if (!im || im->w <= 0 || im->h <= 0 || im->px.size() < (size_t)im->w * (size_t)im->h) return;
   float sx0 = 0, sy0 = 0, sw = (float)im->w, sh = (float)im->h;
   Rect draw = dst;

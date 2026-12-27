@@ -95,7 +95,7 @@ bool node_invisible(const ComputedStyle* cs) {
   return !cs || cs->display == D_NONE || cs->visibility_hidden;
 }
 
-void* font_for(const ComputedStyle* cs) {
+void* font_for(const ComputedStyle* cs, uint64_t font_scope_id) {
   if (!cs) return nullptr;
   /* Layout must never copy an unbounded family name: that allocation can
    * throw std::bad_alloc and terminate the process. Clamp any value that
@@ -107,7 +107,7 @@ void* font_for(const ComputedStyle* cs) {
     fams.push_back(f.size() > kMaxFontFamilyName ? f.substr(0, kMaxFontFamilyName) : f);
   }
   if (fams.empty()) fams.push_back("Inter");
-  return font_resolve(fams, cs->font_weight, cs->italic, cs->font_size);
+  return font_resolve(fams, cs->font_weight, cs->italic, cs->font_size, font_scope_id);
 }
 
 float line_height_px(const ComputedStyle* cs, void* font, LayoutCtx& lc, float* asc_out,
@@ -240,7 +240,7 @@ static float measure_text_width(Node* tn, const ComputedStyle* cs, LayoutCtx& lc
   /* measure word-by-word exactly like the inline layout splits runs
    * (word items + single-space items), so shrink-to-fit sizing never
    * underestimates the laid-out width (kerning across spaces differs). */
-  void* f = font_for(cs);
+  void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
   if (!f) return 0;
   float total = 0;
   std::string word;
@@ -358,14 +358,14 @@ static float measure_text_min_width(Node* t, ComputedStyle* cs, LayoutCtx& lc) {
   const std::string& s = t->data;
   /* white-space:nowrap, the smallest the text can get is the whole line */
   if (cs->white_space == WS_NOWRAP) {
-    void* f = font_for(cs);
+    void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
     return f ? font_measure_text(f, s.c_str(), cs->letter_spacing, cs->word_spacing) : 0;
   }
   float worst = 0;
   std::string word;
   auto flush_word = [&]() {
     if (word.empty()) return;
-    void* f = font_for(cs);
+    void* f = font_for(cs, lc.doc ? lc.doc->font_scope_id : 0);
     if (f) worst = std::max(worst, font_measure_text(f, word.c_str(), cs->letter_spacing, cs->word_spacing));
     word.clear();
   };

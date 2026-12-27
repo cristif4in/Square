@@ -152,9 +152,9 @@ void pump_fetches(Instance* inst) {
 static Node* dyn_resolve_node(Instance* inst, int64_t node_id) {
   Node* n = nullptr;
   {
-    std::lock_guard<std::mutex> lk(g_reg_mtx);
-    auto it = g_node_registry.find(node_id);
-    if (it != g_node_registry.end()) n = it->second;
+    std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
+    auto it = inst->node_registry.find(node_id);
+    if (it != inst->node_registry.end()) n = it->second;
   }
   if (!n || !inst->doc || !inst->doc->root) return nullptr;
   for (Node* a = n; a; a = a->parent)

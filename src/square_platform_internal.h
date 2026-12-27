@@ -26,7 +26,7 @@ namespace sqrl {
  * long-running sessions on image-heavy pages (galleries, infinite scroll)
  * don't accumulate every decoded image forever. When the map exceeds
  * kImageCacheMaxEntries, the least-recently-used entries are evicted and
- * their underlying gfx pixels freed via image_cache_clear on those gfx_ids.
+ * their underlying gfx pixels freed by gfx id on eviction.
  * The default cap is 256 decoded images (~256 MB worst case for typical
  * 1MP photos), overridable via SQRL_IMAGE_CACHE_MAX env var. */
 struct ImageCache : ImageCacheView {
@@ -43,6 +43,7 @@ struct ImageCache : ImageCacheView {
   std::list<std::string> lru_order;
   std::unordered_map<std::string, LruIt> lru_pos;
   size_t max_entries = 256;
+  uint64_t generation = 1;
   ImageCache() {
     const char* e = getenv("SQRL_IMAGE_CACHE_MAX");
     if (e) { long v = atol(e); if (v > 0) max_entries = (size_t)v; }
@@ -63,11 +64,7 @@ struct ImageCache : ImageCacheView {
       lru_pos.erase(old_key);
       auto mit = map.find(old_key);
       if (mit != map.end()) {
-        /* drop the gfx image too, image_cache_clear is global, so we don't
-         * call it here; the platform teardown handles final cleanup. For
-         * mid-session eviction we just drop the metadata; the pixels stay
-         * until image_cache_clear() runs. This is a soft eviction, the URL
-         * is forgotten, so a re-fetch will re-decode. */
+        if (mit->second.gfx_id > 0) image_cache_remove(mit->second.gfx_id);
         map.erase(mit);
       }
       requested.erase(old_key);
@@ -122,12 +119,34 @@ struct ImageCache : ImageCacheView {
     { std::lock_guard<std::mutex> lk(mtx); base = base_url; }
     return url_resolve(base, raw);
   }
-  void put(const std::string& resolved, ImageInfo info) {
+  uint64_t current_generation() {
     std::lock_guard<std::mutex> lk(mtx);
+    return generation;
+  }
+  void put(const std::string& resolved, ImageInfo info, uint64_t expected_generation = 0) {
+    std::lock_guard<std::mutex> lk(mtx);
+    if (expected_generation && expected_generation != generation) {
+      if (info.gfx_id > 0) image_cache_remove(info.gfx_id);
+      return;
+    }
+    auto old = map.find(resolved);
+    if (old != map.end() && old->second.gfx_id > 0 &&
+        old->second.gfx_id != info.gfx_id)
+      image_cache_remove(old->second.gfx_id);
     map[resolved] = std::move(info);
     requested.erase(resolved); /* cached/failed result now owns the claim */
     touch_lru(resolved);
     evict_oldest();
+  }
+  void clear() {
+    std::lock_guard<std::mutex> lk(mtx);
+    ++generation;
+    for (const auto& entry : map)
+      if (entry.second.gfx_id > 0) image_cache_remove(entry.second.gfx_id);
+    map.clear();
+    requested.clear();
+    lru_order.clear();
+    lru_pos.clear();
   }
 };
 
@@ -146,6 +165,8 @@ struct Timer {
 struct PendingFetch {
   JSValue callback;        /* JS function(status:int, body:string, err:string) */
   std::atomic<bool> done{false};
+  std::atomic<bool> cancelled{false};
+  uint32_t signal_id = 0;
   int status = 0;
   std::string err;
   std::vector<uint8_t> body;
@@ -153,6 +174,15 @@ struct PendingFetch {
 
 int default_fetch_threads();
 int default_decode_threads();
+
+struct ViewTransitionState {
+  double started_at_ms = 0;
+  double duration_ms = 250;
+  bool active = false;
+  struct Snap { float x = 0, y = 0, w = 0, h = 0; bool valid = false; };
+  std::unordered_map<std::string, Snap> old_snaps;
+  std::unordered_map<std::string, Snap> new_snaps;
+};
 
 struct Instance {
   std::mutex mtx;                 /* protects doc/root_box/state */
@@ -182,6 +212,14 @@ struct Instance {
   ThreadPool decode_pool; /* CPU image decode, kept off fetch workers */
   CookieJar jar;
   ImageCache images;
+  ViewTransitionState view_transition;
+
+  /* DOM wrapper identity and pseudo state belong to this document. */
+  std::mutex node_registry_mtx;
+  std::unordered_map<int64_t, Node*> node_registry;
+  std::unordered_map<Node*, int64_t> node_ids;
+  int64_t next_node_id = 1;
+  Node* document_node = nullptr;
 
   Document* doc = nullptr;
   Box* root_box = nullptr;
@@ -226,6 +264,7 @@ struct Instance {
   std::vector<Timer> timers;
   int next_timer_id = 1;
   std::vector<std::shared_ptr<PendingFetch>> fetches; /* js_mtx */
+  std::unordered_map<uint32_t, std::vector<std::weak_ptr<PendingFetch>>> fetch_signals; /* js_mtx */
   int module_loads_inflight = 0; /* js_mtx; module_loader fetches in flight, counted toward the fetch cap in js_fetch_start */
   /* Dynamically inserted subresources (HTML "insertion steps" for script,
    * link and style elements created by page JS). Fetches run on the pool;
@@ -314,11 +353,6 @@ inline uint64_t square_frame_version(square_instance* inst) {
   return internal ? internal->frame_version.load(std::memory_order_acquire) : 0;
 }
 
-extern std::unordered_map<int64_t, Node*> g_node_registry;
-extern std::mutex g_reg_mtx;
-extern std::unordered_map<Node*, int64_t> g_node_ids;
-extern int64_t g_next_node_id;
-extern Node* g_document_node;      /* "__document__" sentinel */
 extern JSClassID node_class_id;
 
 std::string plat_lc(std::string s);
@@ -331,11 +365,12 @@ std::string url_origin(const std::string& url);
 /* loopback / RFC1918 / link-local / .local host names */
 bool url_is_private_host(const std::string& host);
 HttpResult fetch_sync(Instance* inst, std::string url, const char* dest,
-                      bool block_private_addrs = false);
+                      bool block_private_addrs = false,
+                      const std::atomic<bool>* cancel2 = nullptr);
 HttpResult fetch_sync(Instance* inst, const std::string& url);
 double now_ms();
 void node_finalizer(JSRuntime* rt, JSValue val);
-int64_t node_id_for(Node* n);
+int64_t node_id_for(Instance* inst, Node* n);
 JSValue wrap_node(JSContext* ctx, Node* n);
 Node* unwrap_node_ctx(JSContext* ctx, JSValueConst v);
 void mark_dirty(Instance* inst);
@@ -345,6 +380,7 @@ void report_js_exception(Instance* inst);
 JSValue js_console_log(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue make_console(Instance* inst);
 void refresh_page(Instance* inst);
+void discard_document_state(Instance* inst);
 /* Snapshot of the viewport/zoom state for public getters and the JS viewport
  * pump. All coordinates are layout/CSS px unless noted. */
 struct ViewportState {
@@ -444,6 +480,7 @@ void dyn_resources_reset(Instance* inst);
 bool looks_like_html_document(const std::string& code, const std::string& ctype);
 
 JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
+JSValue js_fetch_cancel(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv);
 JSValue js_attr_names(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_remove_all_children(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);
 JSValue js_matches(JSContext* ctx, JSValueConst t, int argc, JSValueConst* argv);

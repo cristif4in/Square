@@ -34,7 +34,7 @@ inline float res_pct_h(const Length& L, float parent_ch, float em, LayoutCtx& lc
 bool is_blocky(Display d);
 bool is_atomic_inline(Display d);
 bool node_invisible(const ComputedStyle* cs);
-void* font_for(const ComputedStyle* cs);
+void* font_for(const ComputedStyle* cs, uint64_t font_scope_id);
 float line_height_px(const ComputedStyle* cs, void* font, LayoutCtx& lc,
                      float* asc_out = nullptr, float* desc_out = nullptr);
 std::string transform_text(const std::string& in, TextTransform tt);

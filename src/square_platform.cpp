@@ -386,7 +386,13 @@ static void cache_store(const std::string& url, const std::vector<uint8_t>& body
 }
 
 HttpResult fetch_sync(Instance* inst, const std::string& url) { return fetch_sync(inst, url, "document"); }
-HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool block_private_addrs) {
+HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool block_private_addrs,
+                      const std::atomic<bool>* cancel2) {
+  if ((cancel2 && cancel2->load()) || inst->cancel.load()) {
+    HttpResult cancelled;
+    cancelled.err = "cancelled";
+    return cancelled;
+  }
   /* Snapshot the document URL under its lock: fetch_sync also runs on pool
    * threads while the page thread may reassign final_url on navigation —
    * an unlocked read could copy a torn (pointer,length) pair. */
@@ -618,7 +624,8 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
         vh.push_back({"User-Agent", inst->ua});
         if (!ce.etag.empty()) vh.push_back({"If-None-Match", ce.etag});
         if (!ce.last_mod.empty()) vh.push_back({"If-Modified-Since", ce.last_mod});
-        HttpResult rr = net_http_get(url, vh, "GET", 15000, &inst->jar, &inst->cancel, guard_private_addrs);
+        HttpResult rr = net_http_get(url, vh, "GET", 15000, &inst->jar, &inst->cancel,
+                                     guard_private_addrs, cancel2);
         if (rr.status == 304) {
           cache_store(url, ce.body, ce.max_age, ce.etag, ce.last_mod);
           return cached_result();
@@ -696,8 +703,9 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
   if (is_doc) engine_log(1, "[fetch] GET %s", url.c_str());
   HttpResult r;
   for (int attempt = 0; attempt < 4; attempt++) {
-    r = net_http_get(url, hdrs, "GET", 20000, &inst->jar, &inst->cancel, guard_private_addrs);
-    if (inst->cancel) return r;
+    r = net_http_get(url, hdrs, "GET", 20000, &inst->jar, &inst->cancel,
+                     guard_private_addrs, cancel2);
+    if (inst->cancel || (cancel2 && cancel2->load())) return r;
     if (!looks_blocked(r)) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(600 * (attempt + 1)));
     engine_log(2, "[retry] %s (attempt %d, status %d)", url.c_str(), attempt + 1, r.status);
@@ -726,9 +734,10 @@ HttpResult fetch_sync(Instance* inst, std::string url, const char* dest, bool bl
  * published into ImageCache for later find()/paint calls to reuse. */
 void install_image_fetch_hook(Instance* inst) {
   if (!inst) return;
-  inst->images.request_fetch = [inst](const std::string& u) {
+  uint64_t image_generation = inst->images.current_generation();
+  inst->images.request_fetch = [inst, image_generation](const std::string& u) {
     inst->loading.fetch_add(1);
-    inst->pool.submit([inst, u]() {
+    inst->pool.submit([inst, u, image_generation]() {
       HttpResult r;
       try {
         if (g_net_dbg) engine_log(1, "[img-fetch] GET %.70s", u.c_str());
@@ -745,32 +754,32 @@ void install_image_fetch_hook(Instance* inst) {
         ImageInfo bad;
         bad.failed = true;
         bad.url = u;
-        inst->images.put(u, std::move(bad));
+        inst->images.put(u, std::move(bad), image_generation);
         inst->resources_loaded.fetch_add(1);
         inst->loading.fetch_sub(1);
         return;
       }
       std::vector<uint8_t> body = std::move(r.body);
-      inst->decode_pool.submit([inst, u, body = std::move(body)]() mutable {
+      inst->decode_pool.submit([inst, u, image_generation, body = std::move(body)]() mutable {
         try {
           ImageInfo info;
           info.url = u;
           if (image_decode(body, &info.gfx_id, &info.w, &info.h)) {
             info.decoded = true;
-            inst->images.put(u, std::move(info));
+            inst->images.put(u, std::move(info), image_generation);
             inst->dirty = true;
           } else {
             ImageInfo bad;
             bad.failed = true;
             bad.url = u;
-            inst->images.put(u, std::move(bad));
+            inst->images.put(u, std::move(bad), image_generation);
           }
         } catch (...) {
           engine_log(2, "[img-fetch] decode failed with exception: %.70s", u.c_str());
           ImageInfo bad;
           bad.failed = true;
           bad.url = u;
-          inst->images.put(u, std::move(bad));
+          inst->images.put(u, std::move(bad), image_generation);
         }
         inst->resources_loaded.fetch_add(1);
         inst->loading.fetch_sub(1);
@@ -1196,25 +1205,22 @@ static HttpResult fetch_document_timed(Instance* inst, const std::string& url, b
 }
 
 void page_main(Instance* inst, std::string url) {
+  discard_document_state(inst);
   perf_note_nav_start();
   /* Settings capability is per-document: cleared here and re-granted only
    * by the native browser:settings branch below. */
   inst->settings_trusted = false;
-  transitions_reset();
   js_module_cache_clear();
-  inst->images.mtx.lock();
-  inst->images.map.clear();
-  inst->images.requested.clear();
-  inst->images.mtx.unlock();
+  inst->images.clear();
   inst->sel = TextSelection{};
   inst->sel_dragging = false;
   inst->sel_dirty = false;
   inst->press_valid = false;
   {
-    std::lock_guard<std::mutex> lk(g_reg_mtx);
-    g_node_registry.clear();
-    g_node_ids.clear();
-    g_next_node_id = 1;
+    std::lock_guard<std::mutex> rlk(inst->node_registry_mtx);
+    inst->node_registry.clear();
+    inst->node_ids.clear();
+    inst->next_node_id = 1;
   }
   /* drop the previous document's dynamic subresources: their fetches may
    * still land on the pool, but the shared tasks simply orphan and die */
@@ -1260,11 +1266,12 @@ void page_main(Instance* inst, std::string url) {
   inst->doc = html_parse_document(html);
   if (!inst->doc) {
     engine_log(3, "parse failed: document could not be created");
-    g_document_node = nullptr;
+    inst->document_node = nullptr;
     set_state(inst, SQ_STATE_ERROR, 0, "document parse failed");
     return;
   }
-  g_document_node = inst->doc->root;
+  inst->doc->font_scope_id = font_new_scope();
+  inst->document_node = inst->doc->root;
   apply_document_viewport_meta(inst, inst->doc);
   perf_milestone(g_perf.parsed_us);
   inst->doc->base_url = inst->final_url;
@@ -1381,13 +1388,14 @@ void page_main(Instance* inst, std::string url) {
         std::string fam = ff.family;
         int fw = ff.weight;
         bool fi = ff.italic;
+        uint64_t font_scope_id = inst->doc->font_scope_id;
         ff_pending++;
-        inst->pool.submit_priority([inst, url, fam, fw, fi, &ff_pending]() {
+        inst->pool.submit_priority([inst, url, fam, fw, fi, font_scope_id, &ff_pending]() {
           try {
             for (int attempt = 0; attempt < 2 && !inst->cancel; attempt++) {
               HttpResult r = fetch_sync(inst, url, "font");
               if (r.ok && r.status < 400 && !r.body.empty()) {
-                font_register_webface(fam, fw, fi, std::move(r.body));
+                font_register_webface(fam, fw, fi, std::move(r.body), font_scope_id);
                 break;
               }
               if (attempt == 0) std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -1614,7 +1622,8 @@ void page_main(Instance* inst, std::string url) {
       setfn("__sq_get_setting", js_get_setting, 1);
       setfn("__sq_set_setting", js_set_setting, 2);
     }
-    setfn("__sq_fetch_start", js_fetch_start, 2);
+    setfn("__sq_fetch_start", js_fetch_start, 3);
+    setfn("__sq_fetch_cancel", js_fetch_cancel, 1);
     if (getenv("SQRL_NO_FETCH")) {
       JSValue stub;
       { PerfScope jsp(g_perf.js_us, perf_js_depth());
@@ -1712,14 +1721,24 @@ void page_main(Instance* inst, std::string url) {
       "  var method=String((req&&req.method)||o.method||'GET').toUpperCase();"
       "  var hdrs=(req&&req.headers)||o.headers||null;"
       "  var body=('body' in o)?o.body:((req&&req.body)||null);"
+      "  var signal=o.signal||(req&&req.signal)||null;"
+      "  if(signal&&signal.aborted)return Promise.reject(signal.reason||new Error('AbortError'));"
       "  return new Promise(function(resolve,reject){"
+      "    var settled=false, signalId=signal&&signal._sq_id||0;"
+      "    var cleanup=function(){if(signal&&signal.removeEventListener&&abortFn)signal.removeEventListener('abort',abortFn);};"
+      "    var abortFn=function(){if(settled)return;settled=true;"
+      "      if(signalId)globalThis.__sq_fetch_cancel(signalId);cleanup();"
+      "      reject(signal.reason||new Error('AbortError'));};"
+      "    if(signal&&signal.addEventListener)signal.addEventListener('abort',abortFn,{once:true});"
+      "    if(settled)return;"
       "    try { globalThis.__sq_fetch_start(url, function(status, text, err){"
+      "      if(settled)return;settled=true;cleanup();"
       "      if (err) { reject(new TypeError('fetch failed: '+err)); return; }"
       "      var headers=new globalThis.Headers({'content-type':'text/plain'});"
       "      var res=new globalThis.Response(text||'',{status:status,url:url,headers:headers});"
       "      res._method=method; res._requestHeaders=hdrs; res._requestBody=body;"
       "      resolve(res);"
-      "    }); } catch(e) { reject(e); }"
+      "    }, signalId); } catch(e) { if(!settled){settled=true;cleanup();reject(e);} }"
       "  });"
       "};"
       "})();";

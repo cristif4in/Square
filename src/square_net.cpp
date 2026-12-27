@@ -678,12 +678,19 @@ struct StreamOps {
   std::function<bool(const char*, size_t)> write;
 };
 
-static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic<bool>* cancel) {
+static bool cancel_requested(const std::atomic<bool>* cancel,
+                             const std::atomic<bool>* cancel2) {
+  return (cancel && cancel->load()) || (cancel2 && cancel2->load());
+}
+
+static bool read_http_response(StreamOps& io, HttpResult* res,
+                               const std::atomic<bool>* cancel,
+                               const std::atomic<bool>* cancel2) {
   static const size_t kMaxHttpBodyBytes = 256u * 1024u * 1024u;
   std::string buf;
   size_t hdr_end;
   for (;;) {
-    if (cancel && cancel->load()) { res->err = "cancelled"; return false; }
+    if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
     hdr_end = buf.find("\r\n\r\n");
     if (hdr_end != std::string::npos) break;
     if (buf.size() > 256 * 1024) { res->err = "response headers too large"; return false; }
@@ -717,9 +724,10 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
   std::string cl = res->header("Content-Length");
   if (!te.empty() && lower_copy(te).find("chunked") != std::string::npos) {
     for (;;) {
-      if (cancel && cancel->load()) { res->err = "cancelled"; return false; }
+      if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
       size_t eol = body.find("\r\n");
       while (eol == std::string::npos) {
+        if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
         if (body.size() > 256ull * 1024 * 1024) { res->err = "chunked body too large"; return false; }
         char tmp[32768];
         int r = io.read(tmp, sizeof(tmp));
@@ -752,8 +760,10 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
          * a reusable connection remains aligned for its next response. */
         bool trailers_done = false;
         for (;;) {
+          if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
           size_t t = body.find("\r\n");
           while (t == std::string::npos && body.size() <= 65536) {
+            if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
             char tmp[4096];
             int r = io.read(tmp, sizeof(tmp));
             if (r <= 0) break;
@@ -777,6 +787,7 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       const size_t chunk_size = (size_t)chunk;
       const size_t chunk_frame_size = chunk_size + 2;
       while (body.size() < chunk_frame_size) {
+        if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
         char tmp[32768];
         int r = io.read(tmp, sizeof(tmp));
         if (r <= 0) {
@@ -802,7 +813,7 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
       return false;
     }
     while (body.size() < need) {
-      if (cancel && cancel->load()) { res->err = "cancelled"; return false; }
+      if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
       char tmp[32768];
       int r = io.read(tmp, sizeof(tmp));
       if (r <= 0) break;
@@ -817,12 +828,17 @@ static bool read_http_response(StreamOps& io, HttpResult* res, const std::atomic
   } else {
     /* read to EOF */
     for (;;) {
-      if (cancel && cancel->load()) break;
+      if (cancel_requested(cancel, cancel2)) { res->err = "cancelled"; return false; }
       char tmp[32768];
       int r = io.read(tmp, sizeof(tmp));
-      if (r <= 0) break;
+      if (r < 0) { res->err = "connection error while reading response body"; return false; }
+      if (r == 0) break;
+      if (body.size() > kMaxHttpBodyBytes ||
+          (size_t)r > kMaxHttpBodyBytes - body.size()) {
+        res->err = "response body too large";
+        return false;
+      }
       body.append(tmp, (size_t)r);
-      if (body.size() > 256ull * 1024 * 1024) break;
     }
     res->body.assign(body.begin(), body.end());
   }
@@ -1187,7 +1203,8 @@ static const char* kDefaultUA =
 static bool h2_perform(TlsSession* tls, const std::string& method, const std::string& host,
                        const std::string& pq, const std::string& scheme,
                        const std::vector<HttpHeader>& extra_headers, CookieJar* jar,
-                       const std::atomic<bool>* cancel, int timeout_ms, HttpResult* res,
+                       const std::atomic<bool>* cancel, const std::atomic<bool>* cancel2,
+                       int timeout_ms, HttpResult* res,
                        std::string* err) {
   StreamOps io;
   io.read = [tls](char* d, size_t n) { return tls_read(d, n, tls); };
@@ -1270,7 +1287,7 @@ static bool h2_perform(TlsSession* tls, const std::string& method, const std::st
   std::string pending_block; /* CONTINUATION assembly */
   bool in_headers = false;
   while (true) {
-    if (cancel && cancel->load()) { *err = "cancelled"; return false; }
+    if (cancel_requested(cancel, cancel2)) { *err = "cancelled"; return false; }
     if (timed_out()) { *err = "h2: timeout"; return false; }
     uint8_t fh[9];
     int got = 0;
@@ -1563,7 +1580,8 @@ static bool conn_reusable(const HttpResult& r) {
 
 HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& extra_headers,
                         const std::string& method, int timeout_ms, CookieJar* jar,
-                        const std::atomic<bool>* cancel, bool block_private_addrs) {
+                        const std::atomic<bool>* cancel, bool block_private_addrs,
+                        const std::atomic<bool>* cancel2) {
   HttpResult out;
   std::string current = url;
   for (int hop = 0; hop < 8; hop++) {
@@ -1616,7 +1634,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         io.read = [t](char* d, size_t n) { return tls_read(d, n, t); };
         io.write = [t](const char* d, size_t n) { return tls_write(d, n, t); };
         HttpResult res;
-        if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel)) {
+        if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel, cancel2)) {
           if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);
           else conn_close(&pc);
           std::string loc = res.header("Location");
@@ -1634,7 +1652,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         /* stale pooled conn (peer closed after our liveness check):
          * drop it and fall through to a fresh connection */
         conn_close(&pc);
-        if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+        if (cancel_requested(cancel, cancel2)) { out.err = "cancelled"; return out; }
       }
 
       HttpResult res;
@@ -1648,7 +1666,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         TlsSession* tls = nullptr;
         bool h2_ok_flag = false;
         if (!https_session(sock, host, timeout_ms, &tls, &out.err, &h2_ok_flag)) {
-          if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+          if (cancel_requested(cancel, cancel2)) { out.err = "cancelled"; return out; }
           if (attempt == 0) continue; /* retry once */
           return out;
         }
@@ -1657,7 +1675,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         if (h2_ok_flag) {
           /* HTTP/2 over ALPN */
           bool h2ran = h2_perform(tls, method, host, pq, "https", extra_headers, jar, cancel,
-                                  timeout_ms, &res, &out.err);
+                                  cancel2, timeout_ms, &res, &out.err);
           if (getenv("SQRL_H2_DEBUG"))
             fprintf(stderr, "[h2] negotiated=%d ran=%d err='%s' status=%d size=%zu\n",
                     (int)h2_ok_flag, (int)h2ran, out.err.c_str(), res.status, res.body.size());
@@ -1673,7 +1691,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
             io11.read = [tls2](char* d, size_t n) { return tls_read(d, n, tls2); };
             io11.write = [tls2](const char* d, size_t n) { return tls_write(d, n, tls2); };
             if (!io11.write(req.data(), req.size())) { out.err = "send failed"; delete tls2; return out; }
-            okrd = read_http_response(io11, &res, cancel);
+            okrd = read_http_response(io11, &res, cancel, cancel2);
             delete tls2;
             if (getenv("SQRL_H2_DEBUG"))
               fprintf(stderr, "[h2] fallback 1.1: okrd=%d status=%d size=%zu err='%s'\n",
@@ -1692,10 +1710,10 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
             if (attempt == 0) continue; /* retry once */
             return out;
           }
-          okrd = read_http_response(io, &res, cancel);
+          okrd = read_http_response(io, &res, cancel, cancel2);
           if (!okrd) {
             delete tls;
-            if (cancel && cancel->load()) { out = res; return out; }
+            if (cancel_requested(cancel, cancel2)) { out = res; return out; }
             if (attempt == 0) continue; /* retry once */
             out = res;
             return out;
@@ -1714,7 +1732,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
           }
         }
         if (okrd) break;
-        if (cancel && cancel->load()) { out = res; return out; }
+        if (cancel_requested(cancel, cancel2)) { out = res; return out; }
         if (attempt == 0) continue; /* h2 fallback failed: retry once */
         out = res;
         return out;
@@ -1743,7 +1761,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         io.read = [t](char* d, size_t n) { return t->read(d, n); };
         io.write = [t](const char* d, size_t n) { return t->write(d, n); };
         HttpResult res;
-        if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel)) {
+        if (io.write(req.data(), req.size()) && read_http_response(io, &res, cancel, cancel2)) {
           if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);
           else conn_close(&pc);
           std::string loc = res.header("Location");
@@ -1758,7 +1776,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         /* stale pooled conn (peer closed after our liveness check):
          * drop it and fall through to a fresh connection */
         conn_close(&pc);
-        if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+        if (cancel_requested(cancel, cancel2)) { out.err = "cancelled"; return out; }
       }
 
       HttpResult res;
@@ -1772,7 +1790,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
         tls->sock = sock.fd;
         if (!tls->init(host, &out.err)) {
           delete tls;
-          if (cancel && cancel->load()) { out.err = "cancelled"; return out; }
+          if (cancel_requested(cancel, cancel2)) { out.err = "cancelled"; return out; }
           if (attempt == 0) continue; /* retry once */
           return out;
         }
@@ -1785,10 +1803,10 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
           if (attempt == 0) continue; /* retry once */
           return out;
         }
-        okrd = read_http_response(io, &res, cancel);
+        okrd = read_http_response(io, &res, cancel, cancel2);
         if (!okrd) {
           delete tls;
-          if (cancel && cancel->load()) { out = res; return out; }
+          if (cancel_requested(cancel, cancel2)) { out = res; return out; }
           if (attempt == 0) continue; /* retry once */
           out = res;
           return out;
@@ -1858,9 +1876,9 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
           continue; /* stale pooled conn or transient failure: reconnect */
         }
         HttpResult res;
-        if (!read_http_response(io, &res, cancel)) {
+        if (!read_http_response(io, &res, cancel, cancel2)) {
           conn_close(&pc);
-          if (cancel && cancel->load()) { out = res; return out; }
+          if (cancel_requested(cancel, cancel2)) { out = res; return out; }
           continue; /* stale pooled conn or transient failure: reconnect */
         }
         if (!block_private_addrs && conn_reusable(res)) pool_put(&pc);

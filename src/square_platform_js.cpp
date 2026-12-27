@@ -2088,20 +2088,6 @@ class PerformanceObserver {
   takeRecords() { return []; }
 }
 
-class AbortController {
-  constructor() {
-    this.signal = {
-      aborted: false,
-      reason: undefined,
-      onabort: null,
-      addEventListener() {},
-      removeEventListener() {},
-      throwIfAborted() { if (this.aborted) throw new Error('AbortError'); }
-    };
-  }
-  abort(reason) { this.signal.aborted = true; this.signal.reason = reason; }
-}
-
 class URLSearchParamsShim {
   constructor(init) {
     this._m = new Map();
@@ -3060,31 +3046,77 @@ globalThis.XMLHttpRequest.prototype = {
   }
 };
 
-/* AbortController / AbortSignal (fetch signals, throwIfAborted) */
-globalThis.AbortSignal = globalThis.AbortSignal || function AbortSignal() {
-  this.aborted = false; this.reason = undefined; this.onabort = null;
-  this.addEventListener = function () {}; this.removeEventListener = function () {};
-  this.throwIfAborted = function () {
-    if (this.aborted) throw (this.reason || new Error('AbortError'));
+/* AbortController / AbortSignal. Signal IDs let fetch cancel its worker-side
+ * transport without exposing native task pointers to page JavaScript. */
+(function () {
+  let nextSignalId = 1;
+  function abortError() {
+    const e = new Error('The operation was aborted');
+    e.name = 'AbortError';
+    return e;
+  }
+  function AbortSignal() {
+    this.aborted = false;
+    this.reason = undefined;
+    this.onabort = null;
+    this._sq_id = nextSignalId++ >>> 0;
+    if (!this._sq_id) this._sq_id = nextSignalId++ >>> 0;
+    this._listeners = [];
+  }
+  AbortSignal.prototype.addEventListener = function (type, callback, options) {
+    if (type !== 'abort' || typeof callback !== 'function') return;
+    if (this._listeners.some(x => x.callback === callback)) return;
+    const item = { callback, once: !!(options && options.once) };
+    this._listeners.push(item);
+    if (this.aborted) {
+      try { callback.call(this, { type: 'abort', target: this }); } catch (e) {}
+      if (item.once) this.removeEventListener('abort', callback);
+    }
   };
-};
-AbortSignal.timeout = function (ms) { return new AbortSignal(); };
-AbortSignal.abort = function (reason) {
-  const sig = new AbortSignal();
-  sig.aborted = true;
-  sig.reason = reason || new Error('AbortError');
-  return sig;
-};
-globalThis.AbortController = globalThis.AbortController || function AbortController() {
-  const sig = new AbortSignal();
-  this.signal = sig;
-  this.abort = function (reason) {
-    if (sig.aborted) return;
-    sig.aborted = true;
-    sig.reason = reason || new Error('AbortError');
-    if (sig.onabort) try { sig.onabort({ target: sig, type: 'abort' }); } catch (e) {}
+  AbortSignal.prototype.removeEventListener = function (type, callback) {
+    if (type === 'abort') this._listeners = this._listeners.filter(x => x.callback !== callback);
   };
-};
+  AbortSignal.prototype.throwIfAborted = function () {
+    if (this.aborted) throw (this.reason || abortError());
+  };
+  AbortSignal.prototype._abort = function (reason) {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.reason = reason || abortError();
+    const event = { type: 'abort', target: this };
+    const listeners = this._listeners.slice();
+    for (const item of listeners) {
+      try { item.callback.call(this, event); } catch (e) {}
+      if (item.once) this.removeEventListener('abort', item.callback);
+    }
+    if (typeof this.onabort === 'function') {
+      try { this.onabort.call(this, event); } catch (e) {}
+    }
+  };
+  AbortSignal.abort = function (reason) {
+    const signal = new AbortSignal();
+    signal._abort(reason || abortError());
+    return signal;
+  };
+  AbortSignal.timeout = function (ms) {
+    const signal = new AbortSignal();
+    let delay = Number(ms);
+    if (!Number.isFinite(delay) || delay < 0) delay = 0;
+    setTimeout(function () {
+      const e = new Error('The operation timed out');
+      e.name = 'TimeoutError';
+      signal._abort(e);
+    }, delay);
+    return signal;
+  };
+  globalThis.AbortSignal = AbortSignal;
+  globalThis.AbortController = function AbortController() {
+    this.signal = new AbortSignal();
+  };
+  globalThis.AbortController.prototype.abort = function (reason) {
+    this.signal._abort(reason || abortError());
+  };
+})();
 
 /* Image constructor */
 globalThis.Image = function (w, h) {

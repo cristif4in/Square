@@ -1516,8 +1516,10 @@ struct RuleIndex {
   bool built = false;
 };
 static RuleIndex g_rule_index;
+static std::mutex g_rule_index_mtx;
 
 static void build_rule_index(const StyleSheet& sheet) {
+  std::lock_guard<std::mutex> lk(g_rule_index_mtx);
   g_rule_index.by_tag.clear();
   g_rule_index.universal.clear();
   for (const Rule& r : sheet.rules) {
@@ -1574,6 +1576,7 @@ static const Node* find_container_for(const Node* el, const std::string& name_fi
 }
 
 static void collect_rules_for(const Node* el, const StyleSheet& sheet, std::vector<MatchedRule>* out) {
+  std::lock_guard<std::mutex> lk(g_rule_index_mtx);
   /* if the index was built against THIS sheet, use it; otherwise fall back
    * to the linear scan. The UA sheet is a different object and is small, so
    * it always goes through the linear path. */
@@ -1920,9 +1923,33 @@ void transitions_reset() {
   g_anim_running = false;
 }
 
+void transitions_forget(Document* doc) {
+  if (!doc || !doc->root) return;
+  {
+    std::lock_guard<std::mutex> lk(g_trans_mtx);
+    std::vector<Node*> stack{doc->root};
+    while (!stack.empty()) {
+      Node* n = stack.back();
+      stack.pop_back();
+      g_transitions.erase(n);
+      for (Node* child : n->children) stack.push_back(child);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lk(g_rule_index_mtx);
+    if (g_rule_index.source == &doc->sheet) {
+      g_rule_index.built = false;
+      g_rule_index.source = nullptr;
+      g_rule_index.by_tag.clear();
+      g_rule_index.universal.clear();
+    }
+  }
+}
+
 /* drop every global cache that holds pointers into a document being torn
  * down, so a new document can't inherit stale rule matches or transitions */
 void style_reset_global_state() {
+  std::lock_guard<std::mutex> lk(g_rule_index_mtx);
   g_rule_index.built = false;
   g_rule_index.source = nullptr;
   g_rule_index.by_tag.clear();

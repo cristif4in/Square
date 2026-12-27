@@ -1,6 +1,7 @@
 #include "square_gfx_internal.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -68,9 +69,11 @@ struct WebFontFace {
   std::string family;
   int weight = 400;
   bool italic = false;
+  uint64_t scope_id = 0;
   std::shared_ptr<std::vector<uint8_t>> data;
 };
 static std::vector<WebFontFace> g_webfonts;
+static std::atomic<uint64_t> g_next_font_scope{1};
 
 static std::vector<FontSource> g_inter_sources;
 static bool g_inter_loaded = false;
@@ -469,7 +472,7 @@ static FontSource* find_system_font(const std::string& family) {
 }
 
 void font_register_webface(const std::string& family, int weight, bool italic,
-                           std::vector<uint8_t> data) {
+                           std::vector<uint8_t> data, uint64_t scope_id) {
   /* keep only bytes stb_truetype can actually open (ttf/otf) */
   if (data.size() < 12) return;
   if (stbtt_GetFontOffsetForIndex(data.data(), 0) < 0) {
@@ -488,21 +491,45 @@ void font_register_webface(const std::string& family, int weight, bool italic,
   wf.family = fam;
   wf.weight = weight;
   wf.italic = italic;
+  wf.scope_id = scope_id;
   wf.data = std::make_shared<std::vector<uint8_t>>(std::move(data));
   engine_log(1, "[font] registered @font-face '%s' w%d (%zu bytes)", wf.family.c_str(), weight,
              wf.data->size());
   g_webfonts.push_back(std::move(wf));
 }
 
-void* font_resolve(const std::vector<std::string>& families, int weight, bool italic, float size_px) {
+uint64_t font_new_scope() {
+  uint64_t id = g_next_font_scope.fetch_add(1, std::memory_order_relaxed);
+  return id ? id : g_next_font_scope.fetch_add(1, std::memory_order_relaxed);
+}
+
+void font_clear_webfaces(uint64_t scope_id) {
+  if (!scope_id) return;
+  std::lock_guard<std::mutex> lk(g_font_mtx);
+  g_webfonts.erase(std::remove_if(g_webfonts.begin(), g_webfonts.end(),
+                                 [scope_id](const WebFontFace& wf) { return wf.scope_id == scope_id; }),
+                   g_webfonts.end());
+}
+
+void* font_resolve(const std::vector<std::string>& families, int weight, bool italic,
+                   float size_px, uint64_t scope_id) {
   load_inter_sources();
   scan_system_fonts();
   if (size_px < 1) size_px = 1;
-  char keybuf[512];
   std::string fam0 = families.empty() ? "inter" : lower_copy(families[0]);
-  snprintf(keybuf, sizeof(keybuf), "%s|%d|%d|%.2f", fam0.c_str(), weight, italic ? 1 : 0, size_px);
-  std::string key = keybuf;
   std::lock_guard<std::mutex> lk(g_font_mtx);
+  WebFontFace* best = nullptr;
+  int bestd = 1 << 30;
+  for (auto& wf : g_webfonts) {
+    if (wf.scope_id != scope_id || wf.family != fam0 || wf.italic != italic) continue;
+    int d = abs(wf.weight - weight);
+    if (d < bestd) { bestd = d; best = &wf; }
+  }
+  char keybuf[544];
+  snprintf(keybuf, sizeof(keybuf), "%s|%d|%d|%.2f|%llu", fam0.c_str(), weight,
+           italic ? 1 : 0, size_px,
+           (unsigned long long)(best ? scope_id : 0));
+  std::string key = keybuf;
   auto it = g_font_cache.find(key);
   if (it != g_font_cache.end()) return it->second;
 
@@ -510,18 +537,6 @@ void* font_resolve(const std::vector<std::string>& families, int weight, bool it
   FontSource web_src; /* function scope: `src` must outlive the goto below */
   /* @font-face fonts win over fallbacks for their exact family */
   {
-    WebFontFace* best = nullptr;
-    int bestd = 1 << 30;
-    for (auto& wf : g_webfonts) {
-      if (wf.family != fam0) continue;
-      if (italic && !wf.italic) continue;
-      if (!italic && wf.italic) continue;
-      int d = abs(wf.weight - weight);
-      if (d < bestd) {
-        bestd = d;
-        best = &wf;
-      }
-    }
     if (best) {
       /* FontSource view over the shared bytes; font_resolve copies the bytes
        * into the FontEntry, so this function-scope source stays valid. */

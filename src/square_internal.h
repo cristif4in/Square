@@ -273,6 +273,7 @@ typedef std::unordered_map<std::string, std::string> CustomProps;
 
 /* parsed document (square_content.cpp) */
 struct Document {
+  uint64_t font_scope_id = 0;
   bool starting_done = false;
   bool starting_done2 = false;
   Node* root = nullptr;               /* N_DOCUMENT */
@@ -618,7 +619,8 @@ struct CookieJar {
 /* implemented in square_net.cpp */
 HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& extra_headers,
                         const std::string& method, int timeout_ms, CookieJar* jar,
-                        const std::atomic<bool>* cancel, bool block_private_addrs = false);
+                        const std::atomic<bool>* cancel, bool block_private_addrs = false,
+                        const std::atomic<bool>* cancel2 = nullptr);
 void net_init();
 void engine_log(int level, const char* fmt, ...);
 std::string url_resolve(const std::string& base, const std::string& rel);
@@ -674,9 +676,12 @@ struct Surface {
 constexpr size_t kMaxFontFamilyName = 256;
 
 /* font request to cached handle. families in preference order ("Inter", "sans-serif"...) */
-void* font_resolve(const std::vector<std::string>& families, int weight, bool italic, float size_px);
+uint64_t font_new_scope();
+void* font_resolve(const std::vector<std::string>& families, int weight, bool italic,
+                   float size_px, uint64_t scope_id);
 void font_register_webface(const std::string& family, int weight, bool italic,
-                           std::vector<uint8_t> data);
+                           std::vector<uint8_t> data, uint64_t scope_id);
+void font_clear_webfaces(uint64_t scope_id);
 /* logical -> visual reordering for bidi text (simple UAX#9 approximation:
  * reverse RTL+neutral runs as a whole, keep embedded LTR runs readable).
  * Arabic contextual shaping itself is done by HarfBuzz in font_shape(). */
@@ -691,6 +696,7 @@ float font_descent(void* font);         /* positive value */
 int  image_add_rgba(int w, int h, std::vector<uint8_t> rgba); /* returns gfx id */
 bool image_decode(const std::vector<uint8_t>& bytes, int* out_gfx_id, int* out_w, int* out_h);
 void image_cache_clear();
+void image_cache_remove(int gfx_id);
 
 /* drawing primitives, all coordinates in surface space, already clipped rects are
  * passed via `clip` (axis-aligned, may be nullptr) and optional rounded clip `rc`. */
@@ -874,6 +880,7 @@ void style_reanimate(Document* doc, int vw, int vh);
 void style_set_scroll_anim_ctx(int scroll_y, int viewport_h, int page_h);
 /* CSS transitions (square_style.cpp) */
 void transitions_reset();
+void transitions_forget(Document* doc);
 void style_reset_global_state();
 bool css_has_transitions();
 /* a keyframe animation is still advancing (finite animations stop) */

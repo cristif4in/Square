@@ -33,20 +33,14 @@ void node_finalizer(JSRuntime* rt, JSValue val) {
   }
 }
 
-std::unordered_map<int64_t, Node*> g_node_registry;
-std::mutex g_reg_mtx;
-int64_t g_next_node_id = 1;
-Node* g_document_node = nullptr; /* "__document__" sentinel */
-
-std::unordered_map<Node*, int64_t> g_node_ids; /* stable id per node (listener keys) */
-
-int64_t node_id_for(Node* n) {
-  std::lock_guard<std::mutex> lk(g_reg_mtx);
-  auto it = g_node_ids.find(n);
-  if (it != g_node_ids.end()) return it->second;
-  int64_t id = g_next_node_id++;
-  g_node_ids[n] = id;
-  g_node_registry[id] = n;
+int64_t node_id_for(Instance* inst, Node* n) {
+  if (!inst || !n) return 0;
+  std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
+  auto it = inst->node_ids.find(n);
+  if (it != inst->node_ids.end()) return it->second;
+  int64_t id = inst->next_node_id++;
+  inst->node_ids[n] = id;
+  inst->node_registry[id] = n;
   return id;
 }
 
@@ -56,17 +50,19 @@ JSValue wrap_node(JSContext* ctx, Node* n) {
   if (JS_IsException(obj)) return obj;
   NodeSlot* slot = new NodeSlot{n};
   JS_SetOpaque(obj, slot);
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  if (!inst) return JS_ThrowInternalError(ctx, "missing engine instance");
   int64_t id;
   {
-    std::lock_guard<std::mutex> lk(g_reg_mtx);
+    std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
     /* one stable identity per node so JS wrappers share listener keys */
-    auto it = g_node_ids.find(n);
-    if (it != g_node_ids.end()) {
+    auto it = inst->node_ids.find(n);
+    if (it != inst->node_ids.end()) {
       id = it->second;
     } else {
-      id = g_next_node_id++;
-      g_node_ids[n] = id;
-      g_node_registry[id] = n;
+      id = inst->next_node_id++;
+      inst->node_ids[n] = id;
+      inst->node_registry[id] = n;
     }
   }
   JS_SetPropertyStr(ctx, obj, "_ptr", JS_NewInt64(ctx, id));
@@ -74,20 +70,22 @@ JSValue wrap_node(JSContext* ctx, Node* n) {
 }
 
 Node* unwrap_node_ctx(JSContext* ctx, JSValueConst v) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  if (!inst) return nullptr;
   NodeSlot* slot = (NodeSlot*)JS_GetOpaque(v, node_class_id);
   if (slot) return slot->node;
   if (JS_IsNumber(v)) {
     int64_t id = 0;
     JS_ToInt64(ctx, &id, v);
-    std::lock_guard<std::mutex> lk(g_reg_mtx);
-    auto it = g_node_registry.find(id);
-    return it != g_node_registry.end() ? it->second : nullptr;
+    std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
+    auto it = inst->node_registry.find(id);
+    return it != inst->node_registry.end() ? it->second : nullptr;
   }
   if (JS_IsString(v)) {
     const char* s = JS_ToCString(ctx, v);
     bool is_doc = s && strcmp(s, "__document__") == 0;
     if (s) JS_FreeCString(ctx, s);
-    if (is_doc) return g_document_node;
+    if (is_doc) return inst->document_node;
   }
   return nullptr;
 }
@@ -199,7 +197,7 @@ static void dyn_maybe_start_script(Instance* inst, Node* n) {
     if (inline_code.empty()) return;
   }
   auto task = std::make_shared<Instance::PendingScript>();
-  task->node_id = node_id_for(n);
+  task->node_id = node_id_for(inst, n);
   task->url = url;
   task->code = inline_code;
   task->is_module = is_module;
@@ -261,7 +259,7 @@ static void dyn_maybe_start_style_link(Instance* inst, Node* n) {
     inst->dyn_style_started.insert(n);
   }
   auto task = std::make_shared<Instance::PendingStyle>();
-  task->node_id = node_id_for(n);
+  task->node_id = node_id_for(inst, n);
   task->url = url_resolve(dyn_snapshot_base(inst), *href);
   {
     std::lock_guard<std::mutex> lk(inst->js_mtx);

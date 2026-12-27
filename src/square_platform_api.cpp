@@ -2,9 +2,10 @@
 #include "square_content_internal.h" /* lc/trim */
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <chrono>
 #include <cctype>
-#include <cmath>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -359,7 +360,11 @@ JSValue js_scroll_set(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (inst && argc > 0) {
     double y = 0;
-    if (JS_ToFloat64(ctx, &y, argv[0]) == 0) square_set_scroll((square_instance*)inst, (int)y);
+    if (JS_ToFloat64(ctx, &y, argv[0]) == 0 && std::isfinite(y)) {
+      y = std::max((double)std::numeric_limits<int>::min(),
+                   std::min((double)std::numeric_limits<int>::max(), y));
+      square_set_scroll((square_instance*)inst, (int)y);
+    }
   }
   return JS_UNDEFINED;
 }
@@ -404,17 +409,6 @@ JSValue js_get_focus(JSContext* ctx, JSValueConst, int, JSValueConst*) {
  * The returned promise resolves with a ViewTransition-like object exposing
  * finished/updateCallbackDone/skipTransition(). The actual pixel crossfade
  * is performed by the painting step while inst->vt_active is true. */
-struct ViewTransitionState {
-  double started_at_ms = 0;
-  double duration_ms = 250;
-  bool active = false;
-  /* per-name old/new rects (page coordinates) */
-  struct Snap { float x = 0, y = 0, w = 0, h = 0; bool valid = false; };
-  std::unordered_map<std::string, Snap> old_snaps;
-  std::unordered_map<std::string, Snap> new_snaps;
-};
-static ViewTransitionState g_vt_state;
-
 JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
   Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
   if (!inst || !inst->doc || argc < 1 || !JS_IsFunction(ctx, argv[0]))
@@ -435,8 +429,8 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
     if (doc->root) walk(doc->root);
     return snaps;
   };
-  g_vt_state.old_snaps = collect(inst->doc);
-  g_vt_state.started_at_ms = now_ms();
+  inst->view_transition.old_snaps = collect(inst->doc);
+  inst->view_transition.started_at_ms = now_ms();
   /* read duration override from stylesheet ::view-transition-old/new rules;
    * pick the largest 'duration' value found across the rules. */
   double dur_ms = 250;
@@ -449,8 +443,8 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
       }
     }
   }
-  g_vt_state.duration_ms = dur_ms;
-  g_vt_state.active = true;
+  inst->view_transition.duration_ms = dur_ms;
+  inst->view_transition.active = true;
   /* invoke the user callback synchronously (its DOM mutations will trigger
    * mark_dirty internally via the DOM bindings). */
   JSValue ret;
@@ -472,7 +466,7 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
   JSValue vtObj = JS_NewObject(ctx);
   /* ready/finished resolve immediately in this simplified implementation,
    * the actual crossfade animation is driven by the paint loop reading
-   * g_vt_state, not by these promises. */
+   * instance state, not by these promises. */
   JSValue ready_promise;
   { PerfScope jsp(g_perf.js_us, perf_js_depth());
     ready_promise = JS_Eval(ctx, "Promise.resolve()", 17, "<ready>", JS_EVAL_TYPE_GLOBAL);
@@ -482,7 +476,8 @@ JSValue js_start_view_transition(JSContext* ctx, JSValueConst, int argc, JSValue
   JS_SetPropertyStr(ctx, vtObj, "ready", ready_promise);
   JS_SetPropertyStr(ctx, vtObj, "skipTransition",
                     JS_NewCFunction(ctx, [](JSContext* c, JSValueConst, int, JSValueConst*) -> JSValue {
-                      g_vt_state.active = false;
+                      Instance* inst = (Instance*)JS_GetContextOpaque(c);
+                      if (inst) inst->view_transition.active = false;
                       return JS_UNDEFINED;
                     }, "skipTransition", 0));
   return vtObj;
@@ -652,6 +647,8 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
   std::string url = urlc;
   JS_FreeCString(ctx, urlc);
   JSValueConst cb = argc > 1 ? argv[1] : JS_UNDEFINED;
+  uint32_t signal_id = 0;
+  if (argc > 2 && JS_ToUint32(ctx, &signal_id, argv[2]) < 0) return JS_EXCEPTION;
   std::string doc_url;
   {
     /* the page thread rewrites final_url under this lock on navigation */
@@ -705,12 +702,19 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
 
   auto task = std::make_shared<PendingFetch>();
   task->callback = JS_DupValue(ctx, cb);
+  task->signal_id = signal_id;
   inst->loading++;
   Instance* capt = inst;
   std::string u = url;
   bool doc_file = doc_is_file, doc_private = doc_is_private;
+  {
+    std::lock_guard<std::mutex> lk(inst->js_mtx);
+    inst->fetches.push_back(task);
+    if (signal_id) inst->fetch_signals[signal_id].push_back(task);
+  }
   capt->pool.submit([capt, u, doc_origin, task, doc_file, doc_private]() {
-    HttpResult r = fetch_sync(capt, u, "fetch", !doc_file && !doc_private);
+    HttpResult r = fetch_sync(capt, u, "fetch", !doc_file && !doc_private,
+                              &task->cancelled);
     std::string err = r.err;
     std::vector<uint8_t> body = std::move(r.body);
     int status = r.status;
@@ -745,20 +749,35 @@ JSValue js_fetch_start(JSContext* ctx, JSValueConst, int argc, JSValueConst* arg
       task->err = err;
       task->body = std::move(body);
       task->done = true;
+      if (task->signal_id) {
+        auto it = capt->fetch_signals.find(task->signal_id);
+        if (it != capt->fetch_signals.end()) {
+          auto& tasks = it->second;
+          tasks.erase(std::remove_if(tasks.begin(), tasks.end(), [&](const auto& weak) {
+            auto pending = weak.lock();
+            return !pending || pending.get() == task.get();
+          }), tasks.end());
+          if (tasks.empty()) capt->fetch_signals.erase(it);
+        }
+      }
     }
     capt->loading--;
   });
-  {
-    std::lock_guard<std::mutex> lk(inst->js_mtx);
-    if (inst->fetches.size() < 64) {
-      inst->fetches.push_back(task);
-    } else {
-      /* cap reached between check and push: free the duplicated callback
-       * here; the worker's shared_ptr keeps the task alive to publish its
-       * (never pumped) result into an orphan */
-      JS_FreeValue(ctx, task->callback);
-      task->callback = JS_UNDEFINED;
-    }
+  return JS_UNDEFINED;
+}
+
+JSValue js_fetch_cancel(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv) {
+  Instance* inst = (Instance*)JS_GetContextOpaque(ctx);
+  uint32_t signal_id = 0;
+  if (!inst || argc < 1 || JS_ToUint32(ctx, &signal_id, argv[0]) < 0)
+    return JS_UNDEFINED;
+  if (!signal_id) return JS_UNDEFINED;
+  std::lock_guard<std::mutex> lk(inst->js_mtx);
+  auto it = inst->fetch_signals.find(signal_id);
+  if (it != inst->fetch_signals.end()) {
+    for (auto& weak : it->second)
+      if (auto task = weak.lock()) task->cancelled = true;
+    inst->fetch_signals.erase(it);
   }
   return JS_UNDEFINED;
 }
@@ -826,7 +845,6 @@ void square_destroy(square_instance* p) {
   /* Fetch workers submit decode jobs before finishing, so drain the decode
    * pool only after the fetch pool is idle. */
   inst->decode_pool.wait_idle();
-  style_reset_global_state();
   /* free JS values first, then context, then runtime */
   if (inst->jctx) {
     for (auto& t : inst->timers) JS_FreeValue(inst->jctx, t.fn);
@@ -836,9 +854,13 @@ void square_destroy(square_instance* p) {
     {
       std::lock_guard<std::mutex> lk(inst->js_mtx);
       for (auto& f : inst->fetches) {
-        if (f) JS_FreeValue(inst->jctx, f->callback);
+        if (f) {
+          f->cancelled = true;
+          JS_FreeValue(inst->jctx, f->callback);
+        }
       }
       inst->fetches.clear(); /* workers (already drained) held shared_ptrs */
+      inst->fetch_signals.clear();
     }
     for (auto& rv : inst->pending_rejections) JS_FreeValue(inst->jctx, rv);
     inst->pending_rejections.clear();
@@ -850,25 +872,13 @@ void square_destroy(square_instance* p) {
     JS_FreeRuntime(inst->rt);
     inst->rt = nullptr;
   }
-  {
-    std::lock_guard<std::mutex> lk(inst->mtx);
-    if (inst->root_box) {
-      free_box_tree(inst->root_box);
-      inst->root_box = nullptr;
-    }
-    if (inst->doc) {
-      delete inst->doc;
-      inst->doc = nullptr;
-    }
-    for (Node* n : inst->graveyard) node_free(n);
-    inst->graveyard.clear();
-  }
+  discard_document_state(inst);
   {
     std::lock_guard<std::mutex> plk(inst->paint_mtx);
     inst->latest.free_pix();
     inst->layout_surface.free_pix();
   }
-  image_cache_clear();
+  inst->images.clear();
   delete inst;
 }
 
@@ -1244,12 +1254,32 @@ static void run_page_thread(Instance* inst, std::function<void()> fn, std::threa
 
 static void show_loading_placeholder(Instance* inst);
 
+void discard_document_state(Instance* inst) {
+  if (!inst) return;
+  std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  if (inst->doc) {
+    font_clear_webfaces(inst->doc->font_scope_id);
+    transitions_forget(inst->doc);
+  }
+  if (inst->root_box) {
+    free_box_tree(inst->root_box);
+    inst->root_box = nullptr;
+  }
+  delete inst->doc;
+  inst->doc = nullptr;
+  inst->document_node = nullptr;
+  for (Node* n : inst->graveyard) node_free(n);
+  inst->graveyard.clear();
+}
+
 static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
   g_focus_node = nullptr; /* new document: drop :focus */
   /* this entry path never grants the settings capability (only page_main's
    * native browser:settings branch does); drop any stale grant */
   inst->settings_trusted = false;
   if (as_html) {
+    discard_document_state(inst);
     perf_note_nav_start();
     /* build a fake document from html string */
     { std::lock_guard<std::mutex> lk(inst->mtx);
@@ -1263,14 +1293,11 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       set_state_public(inst, SQ_STATE_ERROR, 0, "document parse failed");
       return;
     }
+    inst->doc->font_scope_id = font_new_scope();
     apply_document_viewport_meta(inst, inst->doc);
     perf_milestone(g_perf.parsed_us);
     inst->doc->base_url = inst->final_url;
-    {
-      std::lock_guard<std::mutex> lk(inst->images.mtx);
-      inst->images.map.clear();
-      inst->images.requested.clear();
-    }
+    inst->images.clear();
     inst->images.set_base_url(inst->final_url);
     install_image_fetch_hook(inst);
     { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
@@ -1365,10 +1392,14 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
        * hold shared_ptrs and will write their results into the orphaned
        * objects when they finish, long after this teardown. */
       for (auto& pf : inst->fetches) {
-        if (pf) JS_FreeValue(inst->jctx, pf->callback);
+        if (pf) {
+          pf->cancelled = true;
+          JS_FreeValue(inst->jctx, pf->callback);
+        }
       }
       inst->timers.clear();
       inst->fetches.clear();
+      inst->fetch_signals.clear();
       for (auto& rv : inst->pending_rejections) JS_FreeValue(inst->jctx, rv);
       inst->pending_rejections.clear();
       inst->raf_queue.clear();
@@ -1385,10 +1416,10 @@ static void page_thread_entry(Instance* inst, std::string url, bool as_html) {
       }
     }
     {
-      std::lock_guard<std::mutex> lk(g_reg_mtx);
-      g_node_registry.clear();
-      g_node_ids.clear();
-      g_next_node_id = 1;
+      std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
+      inst->node_registry.clear();
+      inst->node_ids.clear();
+      inst->next_node_id = 1;
     }
     g_hover_node = nullptr;
     for (Node* n : inst->graveyard) node_free(n);
@@ -1649,7 +1680,7 @@ void sqrl_forget_nodes(Node* removed) {
 void sqrl_graveyard_sweep(Instance* inst) {
   if (!inst || inst->graveyard.size() <= 256) return;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
-  std::lock_guard<std::mutex> rlk(g_reg_mtx);
+  std::lock_guard<std::mutex> rlk(inst->node_registry_mtx);
   std::vector<Node*> keep;
   keep.reserve(inst->graveyard.size());
   for (Node* root : inst->graveyard) {
@@ -1660,7 +1691,7 @@ void sqrl_graveyard_sweep(Instance* inst) {
       stack.pop_back();
       if (!n) continue;
       if (n == inst->sel.anchor || n == inst->sel.focus) { referenced = true; break; }
-      if (g_node_ids.find(n) != g_node_ids.end()) { referenced = true; break; }
+      if (inst->node_ids.find(n) != inst->node_ids.end()) { referenced = true; break; }
       for (Node* c : n->children) stack.push_back(c);
     }
     if (referenced) keep.push_back(root);
@@ -1750,9 +1781,9 @@ void fire_queued_clicks(Instance* inst) {
   for (auto& c : q) {
     Node* n = nullptr;
     {
-      std::lock_guard<std::mutex> lk(g_reg_mtx);
-      auto it = g_node_registry.find(c.node_id);
-      if (it != g_node_registry.end()) n = it->second;
+      std::lock_guard<std::mutex> lk(inst->node_registry_mtx);
+      auto it = inst->node_registry.find(c.node_id);
+      if (it != inst->node_registry.end()) n = it->second;
     }
     if (!n) continue;
     /* navigation target? (link href) */
@@ -1962,7 +1993,7 @@ SQRL_API int square_send_click(square_instance* p, float x, float y, int button)
           }
         }
         std::lock_guard<std::mutex> lk(inst->js_mtx);
-        int64_t id = node_id_for(n);
+        int64_t id = node_id_for(inst, n);
         if (id) {
           /* clientX/clientY are layout CSS viewport coordinates. */
           inst->click_queue.push_back({(int)id, lx, ly});
@@ -2267,17 +2298,15 @@ int square_save_png(square_instance* p, const char* path, int full_page) {
   std::lock_guard<std::mutex> plk(inst->paint_mtx);
   if (!inst->doc || !inst->doc->body) return 0;
   int w = inst->vw;
-  int h = full_page ? std::max(inst->page_h, inst->vh) : inst->vh;
-  if (h > 30000) h = 30000;
-  Surface s;
-  s.alloc(w, h);
-  if (!s.pix) return 0;
   /* ensure layout fresh */
   style_tree(inst->doc, inst->vw, inst->vh);
   if (inst->root_box) free_box_tree(inst->root_box);
   inst->root_box = layout_document(inst->doc, inst->vw, inst->vh, &inst->images, true);
-  inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : h;
-  if (full_page) h = std::max(std::min(inst->page_h, 30000), inst->vh);
+  inst->page_h = inst->root_box ? (int)layout_page_height(inst->root_box) : inst->vh;
+  int h = full_page ? std::max(std::min(inst->page_h, 30000), inst->vh) : inst->vh;
+  Surface s;
+  s.alloc(w, h);
+  if (!s.pix) return 0;
   engine_log(1, "[save] root=%p kids=%zu h=%.0f page_h=%d", (void*)inst->root_box,
              inst->root_box ? inst->root_box->kids.size() : 0,
              inst->root_box ? inst->root_box->h : 0.f, inst->page_h);

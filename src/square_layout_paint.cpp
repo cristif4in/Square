@@ -279,7 +279,7 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
         /* placeholder */
         gfx_fill_rect(s, r, Color{40, 60, 80, 80}, nullptr, &ctx.clip, nullptr);
         if (n->cs && n->cs->font_size >= 10) {
-          void* fnt = font_for(n->cs);
+          void* fnt = font_for(n->cs, ctx.lc && ctx.lc->doc ? ctx.lc->doc->font_scope_id : 0);
           const std::string* alt = n->attr("alt");
           if (fnt && alt && !alt->empty()) {
             std::vector<GlyphPos> glyphs;
@@ -417,7 +417,7 @@ static void paint_form_control(Surface& ts, PaintCtx& ctx, Node* n, ComputedStyl
     Color ink = cs->color;
     Color muted{255, 130, 130, 130};
     float fs = cs->font_size;
-    void* fnt = font_for(cs);
+    void* fnt = font_for(cs, ctx.lc && ctx.lc->doc ? ctx.lc->doc->font_scope_id : 0);
     auto draw_text = [&](const std::string& t, Color col) {
       if (!fnt || t.empty() || cb.w < 4) return;
       std::vector<GlyphPos> glyphs;
@@ -475,7 +475,7 @@ static void paint_form_control(Surface& ts, PaintCtx& ctx, Node* n, ComputedStyl
       /* button: label text centered */
       const std::string* val = n->attr("value");
       std::string label = val && !val->empty() ? *val : "Submit";
-      void* fnt2 = font_for(cs);
+      void* fnt2 = font_for(cs, ctx.lc && ctx.lc->doc ? ctx.lc->doc->font_scope_id : 0);
       if (fnt2) {
         float tw = font_measure_text(fnt2, label.c_str(), 0, 0);
         std::vector<GlyphPos> glyphs;
@@ -729,7 +729,7 @@ static void paint_box(Box* b, PaintCtx& ctx) {
 
   /* list marker */
   if (!b->marker_text.empty()) {
-    void* f = font_for(cs);
+    void* f = font_for(cs, ctx.lc && ctx.lc->doc ? ctx.lc->doc->font_scope_id : 0);
     if (f) {
       std::vector<GlyphPos> glyphs;
       font_shape(f, b->marker_text.c_str(), 0, &glyphs);
@@ -739,7 +739,7 @@ static void paint_box(Box* b, PaintCtx& ctx) {
   } else if (b->marker_kind >= 1 && b->marker_kind <= 3) {
     /* shape bullets: disc / circle / square */
     float size = std::max(4.f, cs->font_size * 0.32f);
-    void* f = font_for(cs);
+    void* f = font_for(cs, ctx.lc && ctx.lc->doc ? ctx.lc->doc->font_scope_id : 0);
     float mid_y = b->y + b->pad_t + b->bor_t + (f ? font_ascent(f) * 0.55f : size);
     float cx = b->x + b->pad_l + b->bor_l - b->marker_w * 0.5f + 2;
     Color bc = cs->color;
