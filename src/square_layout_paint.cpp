@@ -1128,6 +1128,10 @@ RendererBackend* configured_renderer_backend() {
     engine_log(1, "[renderer] requested=%s selected=%s", requested, chosen->name());
 #else
     /* Linux: OpenGL 3.1, CPU only if GL cannot initialize. */
+#ifdef __ANDROID__
+    chosen = cpu_renderer_backend();
+    engine_log(1, "[renderer] Android software rasterizer selected");
+#else
     chosen = gl_renderer_backend();
     if (!chosen->initialize(nullptr, cfg)) {
       engine_log(2, "[renderer] OpenGL 3.1 init failed; using CPU");
@@ -1135,6 +1139,7 @@ RendererBackend* configured_renderer_backend() {
       chosen = cpu_renderer_backend();
     }
     engine_log(1, "[renderer] requested=%s selected=%s", requested, chosen->name());
+#endif
 #endif
   });
   return chosen;

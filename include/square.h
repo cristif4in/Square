@@ -163,6 +163,8 @@ SQRL_API const char* square_get_title(square_instance* inst);
 SQRL_API const char* square_get_url(square_instance* inst); /* final URL */
 SQRL_API int         square_get_page_size(square_instance* inst, int* out_w, int* out_h);
 SQRL_API void        square_get_debug_stats(square_instance* inst, square_debug_stats* out);
+/* Monotonic latest-frame version for embedded renderer hosts. */
+SQRL_API uint64_t    square_get_frame_version(square_instance* inst);
 
 /* rendering
  * BGRA (little-endian ARGB), top-down rows, straight alpha.

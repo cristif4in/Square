@@ -1185,6 +1185,11 @@ void square_get_debug_stats(square_instance* p, square_debug_stats* out) {
   out->dom_elements = elements;
 }
 
+uint64_t square_get_frame_version(square_instance* p) {
+  Instance* inst = as_inst(p);
+  return inst ? inst->frame_version.load(std::memory_order_acquire) : 0;
+}
+
 /* page thread runs with a large stack: JS<->binding recursion can go deep */
 struct StackThreadWrapper {
   std::function<void()> fn;

@@ -89,10 +89,47 @@ jobs:
             Build/square_tab_process.exe
             Build/square.exe
 
+  android:
+    name: Android APK build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Install Android SDK, NDK, and CMake
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: 27.2.12479018
+          cmake-version: 3.22.1
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build Android OpenSSL archives
+        run: bash android/build-openssl.sh
+
+      - name: Build Square Browser APK
+        run: gradle --no-daemon --stacktrace --build-cache -p android assembleDebug
+
+      - name: Publish APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: square-android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
   # ---------------------------------------------------------------------------
   # Alpha release job
   #
-  # Runs only when BOTH the linux and windows jobs succeeded, and only for
+  # Runs only when the linux, windows, and Android jobs succeeded, and only for
   # pushes / manual runs on the default branch (never for pull requests).
   #
   # It does not release on every build: it releases once at least
@@ -112,7 +149,7 @@ jobs:
   # ---------------------------------------------------------------------------
   release:
     name: Alpha release
-    needs: [linux, windows]
+    needs: [linux, windows, android]
     if: >-
       github.event_name != 'pull_request' &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -225,17 +262,26 @@ jobs:
           name: square-windows-x64
           path: dist/windows
 
+      - name: Download Android APK
+        if: steps.ver.outputs.release == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: square-android
+          path: dist/android
+
       - name: Create release
         if: steps.ver.outputs.release == 'true'
         run: |
           VERSION="${{ steps.ver.outputs.version }}"
           (cd dist/linux && zip -q -r ../square-linux-x64.zip .)
           (cd dist/windows && zip -q -r ../square-windows-x64.zip .)
+          cp dist/android/app-debug.apk dist/square-android.apk
           ls -la dist/*.zip
 
           gh release create "$VERSION" \
             dist/square-linux-x64.zip \
             dist/square-windows-x64.zip \
+            dist/square-android.apk \
             --repo "$REPO" \
             --target "$GITHUB_SHA" \
             --title "$VERSION" \

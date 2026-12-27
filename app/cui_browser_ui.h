@@ -27,6 +27,7 @@ struct CUIBrowserUI {
     // CUI context + software renderer
     cui_ctx*    ui = nullptr;
     cui_sw_renderer* sw = nullptr;
+    bool        external_context = false;
 
     // Render target buffer (BGRA, top-down, 4 bytes/pixel), owned here.
     uint8_t*    buffer = nullptr;
@@ -60,6 +61,8 @@ struct CUIBrowserUI {
 };
 
 void cui_ui_init(CUIBrowserUI& cui);
+// Attach to a context owned by cui_app; frame lifecycle and presentation stay external.
+void cui_ui_attach(CUIBrowserUI& cui, cui_ctx* ui);
 void cui_ui_shutdown(CUIBrowserUI& cui);
 void cui_ui_resize(CUIBrowserUI& cui, int w, int h);
 // Change the interface scale (1.0 = 100%). Updates CUI's viewport at once, so

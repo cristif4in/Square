@@ -83,6 +83,7 @@ static int cui_key_from_vk(int vk) {
 // Init / shutdown / resize
 
 void cui_ui_init(CUIBrowserUI& cui) {
+    cui.external_context = false;
     cui.sw = cui_sw_create();
     cui_sw_set_incremental(cui.sw, true);
 
@@ -95,8 +96,17 @@ void cui_ui_init(CUIBrowserUI& cui) {
     cui_ui_resize(cui, cui.buffer_w, cui.buffer_h);
 }
 
+void cui_ui_attach(CUIBrowserUI& cui, cui_ctx* ui) {
+    cui.external_context = true;
+    cui.ui = ui;
+    cui.sw = nullptr;
+    cui.buffer = nullptr;
+    cui.buffer_w = cui.buffer_h = cui.stride = 0;
+}
+
 void cui_ui_shutdown(CUIBrowserUI& cui) {
-    if (cui.ui) { cui_destroy(cui.ui); cui.ui = nullptr; }
+    if (cui.ui && !cui.external_context) cui_destroy(cui.ui);
+    cui.ui = nullptr;
     if (cui.sw) { cui_sw_destroy(cui.sw); cui.sw = nullptr; }
     if (cui.buffer) { delete[] cui.buffer; cui.buffer = nullptr; }
     cui.buffer_w = 0;
@@ -152,7 +162,7 @@ float cui_ui_begin_frame(CUIBrowserUI& cui) {
     if (dt > 0.25) dt = 0.25;
     cui.last_time = now;
 
-    cui_begin_frame(cui.ui, (float)dt);
+    if (!cui.external_context) cui_begin_frame(cui.ui, (float)dt);
     return (float)dt;
 }
 
@@ -307,6 +317,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
 }
 
 void cui_ui_render(CUIBrowserUI& cui) {
+    if (cui.external_context) return;
     cui_end_frame(cui.ui);
 
     const cui_draw_data* dd = cui_get_draw_data(cui.ui);
