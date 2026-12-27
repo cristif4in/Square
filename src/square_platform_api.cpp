@@ -1254,7 +1254,7 @@ static void run_page_thread(Instance* inst, std::function<void()> fn, std::threa
 
 static void show_loading_placeholder(Instance* inst);
 
-void discard_document_state(Instance* inst) {
+void sqrl::discard_document_state(Instance* inst) {
   if (!inst) return;
   std::lock_guard<std::recursive_mutex> doclk(inst->doc_mtx);
   std::lock_guard<std::mutex> lk(inst->mtx);
