@@ -1,6 +1,5 @@
 /*
- * Flame baseline JIT.
- *
+ * Flame baseline JIT code. Copyright @2026 Square Project by cristif4in (alt name: rwusmm)
  * Translates QuickJS bytecode to native code one opcode at a time
  */
 #include "flame_internal.h"
@@ -51,8 +50,7 @@ typedef struct FlameJitState {
 #define FL_OFF_SFP        ((int)offsetof(FlameJitState, sfp))
 #define FL_SF_CUR_PC      ((int)offsetof(JSStackFrame, cur_pc))
 
-/* JSValue slot layout: the 64-bit two-struct encoding from quickjs.h
- * (u union at offset 0, int64 tag at offset 8, sizeof == 16). */
+// * (u union at offset 0, int64 tag at offset 8, sizeof == 16). *
 #define FL_SZ_VALUE   16
 #define FL_OFF_U      0
 #define FL_OFF_TAG    8
@@ -65,8 +63,6 @@ typedef struct FlameJitState {
 #define FL_TAG_UNINITIALIZED 4
 #define FL_TAG_OBJECT      (-1)
 
-/* JSObject field offsets for speculative inline paths (same TU as
- * quickjs.c, so these are always correct) */
 #define FL_OFF_CLASS_ID   ((int)offsetof(JSObject, class_id))
 #define FL_OFF_ARR_COUNT  ((int)offsetof(JSObject, u.array.count))
 #define FL_OFF_ARR_VALUES ((int)offsetof(JSObject, u.array.u.values))
@@ -199,13 +195,6 @@ static void h_get_field2(FlameJitState *st)
     *st->sp++ = val;
 }
 
-/* Stack shuffles (swap/rot/perm/insert/nip): done in C with a real temp,
- * mirroring the interpreter exactly. The previous inline machine-code
- * permutations copied slots in an order that read already-overwritten
- * slots (losing and duplicating values), and the insert forms copied the
- * top value without the DupValue the interpreter performs — leaving two
- * slots owning one reference, which double-freed live objects and crashed
- * later in JS_GetPropertyInternal/JS_CreateProperty. */
 static void h_shuffle(FlameJitState *st)
 {
     JSValue *sp = st->sp;
@@ -871,13 +860,7 @@ static void fc_dup_slot(FlameCmp *c, FlReg base, int32_t disp)
     fl_cmp_ri(e, FL_RTMP0, 0);
     fl_jcc(e, FL_GE, done);
     fl_mov_rm(e, FL_RTMP1, base, disp + FL_OFF_U);
-    {
-        int r = fl_reg_x64[FL_RTMP1];
-        if (r >= 8)
-            fl_emit8(e, 0x41);
-        fl_emit8(e, 0xFF);
-        fl_emit8(e, (uint8_t)(r & 7));
-    }
+    fl_inc_mem32(e, FL_RTMP1);
     fl_bind(e, done);
 }
 
@@ -986,7 +969,7 @@ static void fc_emit_binop(FlameCmp *c, uint32_t bc_off, int op)
         else
             fl_mul32_rr(e, FL_RTMP1, FL_RTMP2);
         /* int32 overflow -> double semantics -> deopt */
-        fl_jcc(e, FL_VS, dep);
+        fl_jcc_overflow(e, dep);
         if (op == OP_mul) {
             /* -0 result: r == 0 && (lhs < 0 || rhs < 0) -> deopt */
             fl_cmp_ri(e, FL_RTMP1, 0);

@@ -1,5 +1,5 @@
 /*
- * Flame — x86_64 emitter (SysV + Windows x64 ABIs).
+ * x86_64 emitter for Flame JIT.
  *
  * Conventions shared with flame_baseline.c:
  *   state register : rbx (callee-saved)
@@ -7,10 +7,6 @@
  *   local buffer   : r14 (callee-saved)
  *   scratch        : rax, rcx, rdx, r8-r11 (volatile on both ABIs)
  *   native entry   : int entry(FlameJitState *st)
- *
- * Only instructions the tiers actually emit are implemented; anything
- * else marks the emitter failed and the function falls back to the
- * interpreter.
  */
 #include "flame_emitter.h"
 #include <string.h>
@@ -32,7 +28,7 @@ static int fl_reg_x64[] = {
     [FL_RSTATE] = X_RBX,
     [FL_RSP]    = X_R15,
     [FL_RLOC]   = X_R14,
-    [FL_RARG]   = X_RDX,  /* patched to the host ABI's arg register */
+    [FL_RARG]   = X_RDX,  /* the host ABI's arg register */
     [FL_RCALL]  = X_R11,
 };
 
@@ -63,9 +59,9 @@ static void fl_emit(FlameEmitter *e, const void *bytes, int n)
 
 static void fl_emit8(FlameEmitter *e, uint8_t b)  { fl_emit(e, &b, 1); }
 
-/* ModRM/SIB addressing: [base + disp].
- * NOTE: callers pre-emit their own REX byte (they know reg/base), so this
- * must NOT emit a prefix — it only emits ModRM(+SIB+disp). */
+/* ok
+ * callers pre-emit their own REX byte (they know reg/base), so this
+ * must NOT emit a prefix it only emits ModRM(+SIB+disp).*/
 static void fl_modrm(FlameEmitter *e, int reg, int base, int32_t disp)
 {
     if (base == X_RSP || base == X_R12) {
@@ -158,6 +154,11 @@ void fl_jcc(FlameEmitter *e, FlCond cond, int label)
     { uint32_t z = 0; fl_emit(e, &z, 4); }
 }
 
+void fl_jcc_overflow(FlameEmitter *e, int label)
+{
+    fl_jcc(e, FL_VS, label);
+}
+
 static void fl_resolve(FlameEmitter *e)
 {
     int i;
@@ -178,7 +179,7 @@ static void fl_resolve(FlameEmitter *e)
     }
 }
 
-/* Called by the tier compiler after the last emission. */
+/* called by the tier compiler after the last emission. */
 void fl_finish(FlameEmitter *e)
 {
     fl_resolve(e);
@@ -365,6 +366,14 @@ void fl_dec_mem32(FlameEmitter *e, FlReg ptr)
     if (r >= 8) fl_emit8(e, 0x41);
     fl_emit8(e, 0xFF);
     fl_emit8(e, (uint8_t)(0x08 | (r & 7)));  /* dec dword [ptr] (FF /1) */
+}
+
+void fl_inc_mem32(FlameEmitter *e, FlReg ptr)
+{
+    int r = fl_reg_x64[ptr];
+    if (r >= 8) fl_emit8(e, 0x41);
+    fl_emit8(e, 0xFF);
+    fl_emit8(e, (uint8_t)(r & 7)); /* inc dword [ptr] (FF /0) */
 }
 
 void fl_sar32_cl(FlameEmitter *e, FlReg dst)
@@ -565,7 +574,7 @@ void fl_movq_gp_xmm(FlameEmitter *e, FlReg dst, int vs)
     fl_emit8(e, 0x7E);
     fl_emit8(e, (uint8_t)(0xC0 | ((r & 7) << 3) | vs));
 }
-
+// tears and blood has been poured for hours into this code to get right.
 void fl_fmov_ri64(FlameEmitter *e, int vd, uint64_t bits)
 {
     fl_mov_ri64(e, FL_RTMP2, bits);

@@ -42,6 +42,7 @@ typedef struct FlameEmitter {
         int cond;              /* -1 for unconditional jmp */
     } patches[FL_MAX_PATCHES];
     int label_count, patch_count;
+    int overflow_ne;           /* last multiply reports overflow via NE */
 } FlameEmitter;
 
 void fl_init(FlameEmitter *e, void *buf, size_t cap);
@@ -72,10 +73,12 @@ void fl_add_ri(FlameEmitter *e, FlReg dst, int32_t imm);
 void fl_sub_ri(FlameEmitter *e, FlReg dst, int32_t imm);
 void fl_add32_rr(FlameEmitter *e, FlReg dst, FlReg src); /* sets OF */
 void fl_sub32_rr(FlameEmitter *e, FlReg dst, FlReg src); /* sets OF */
-void fl_mul32_rr(FlameEmitter *e, FlReg dst, FlReg src); /* sets OF */
+void fl_mul32_rr(FlameEmitter *e, FlReg dst, FlReg src); /* sets overflow state */
+void fl_jcc_overflow(FlameEmitter *e, int label);
 void fl_not32(FlameEmitter *e, FlReg dst);
 void fl_push(FlameEmitter *e, FlReg r);
 void fl_pop(FlameEmitter *e, FlReg r);
+void fl_inc_mem32(FlameEmitter *e, FlReg ptr);
 void fl_and32_rr(FlameEmitter *e, FlReg dst, FlReg src);
 void fl_or32_rr(FlameEmitter *e, FlReg dst, FlReg src);
 void fl_xor32_rr(FlameEmitter *e, FlReg dst, FlReg src);

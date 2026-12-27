@@ -24,7 +24,7 @@ fi
 # OpenSSL's Android Configure target discovers the NDK clang wrappers from PATH.
 export PATH="$NDK_TOOLCHAIN:$PATH"
 
-for spec in "arm64-v8a android-arm64" "armeabi-v7a android-arm" "x86_64 android-x86_64"; do
+for spec in "arm64-v8a android-arm64" "x86_64 android-x86_64"; do
   set -- $spec
   abi=$1
   target=$2

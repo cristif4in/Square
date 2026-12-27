@@ -1,11 +1,5 @@
 /*
- * Flame — per-runtime state, tiering policy, executable memory.
- *
- * Each JSRuntime owns one FlameRT (JSRuntime.flame_rt). It tracks the
- * JIT code cache (one allocation block per compiled function), tiering
- * statistics, and the per-runtime enable flag. Executable memory uses
- * VirtualAlloc on Windows and mmap(PROT_EXEC) elsewhere; on ARM64 the
- * instruction cache is flushed after every emission round.
+ * per-runtime state, tiering policy, executable memory for Flame JIT. Copyright @2026 Square Project by cristif4in (alt name: rwusmm)
  */
 #include "flame_internal.h"
 

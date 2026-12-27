@@ -1,4 +1,4 @@
-/* Flame internal declarations. Compiled inside the QuickJS translation unit. */
+/* Flame internal declarations. Compiled inside the QuickJS translation unit. Copyright @2026 Square Project by cristif4in (alt name: rwusmm) */
 #ifndef SQUARE_FLAME_INTERNAL_H
 #define SQUARE_FLAME_INTERNAL_H
 
@@ -8,8 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* QuickJS internal structs (defined later in quickjs.c; this header is
- * included before them). */
 struct JSRuntime;
 struct JSContext;
 struct JSObject;
@@ -62,9 +60,6 @@ typedef enum FlameKind {
     FLAME_KIND_MIXED   = 9,  /* more than one kind observed */
 } FlameKind;
 
-/* Per-bytecode profiling side table, lazily allocated when the function
- * reaches FLAME_HOT_ENTRY_THRESHOLD interpreter entries. Referenced from
- * JSFunctionBytecode.flame_prof. */
 typedef struct FlameCallSite {
     uint32_t pc_off;   /* bytecode offset of the call opcode */
     uint32_t count;    /* call frequency */

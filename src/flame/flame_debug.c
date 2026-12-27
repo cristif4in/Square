@@ -1,5 +1,5 @@
 /*
- * Flame — debug logging, env parsing, statistics skeleton.
+ * debug logging, env parsing, statistics skeleton. Copyright @2026 Square Project by cristif4in (alt name: rwusmm) for Flame Jit.
  *
  * FLAME_DEBUG drives verbosity:
  *   unset/0 : quiet
