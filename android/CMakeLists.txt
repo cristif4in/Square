@@ -36,7 +36,7 @@ target_include_directories(square_z PUBLIC ${ZLIB})
 set(WEBP ${CMAKE_CURRENT_LIST_DIR}/../thirdparty/libwebp)
 file(GLOB WEBP_SOURCES CONFIGURE_DEPENDS
     ${WEBP}/src/dec/*.c ${WEBP}/src/utils/*.c ${WEBP}/src/dsp/*.c)
-list(FILTER WEBP_SOURCES EXCLUDE REGEX "/(cost|cost_[^/]*|enc|enc_[^/]*|.*sse[^/]*|.*neon[^/]*|.*mips[^/]*|.*msa[^/]*)\\.c$")
+list(FILTER WEBP_SOURCES EXCLUDE REGEX "/(cost|cost_[^/]*|enc|enc_[^/]*|.*sse[^/]*|.*mips[^/]*|.*msa[^/]*)\\.c$")
 add_library(square_webp STATIC ${WEBP_SOURCES})
 target_include_directories(square_webp PUBLIC ${WEBP} ${WEBP}/src)
 
