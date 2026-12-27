@@ -107,9 +107,19 @@ jobs:
       - name: Install Android build packages
         run: |
           sdkmanager "platforms;android-35" "build-tools;35.0.0" \
-            "ndk;27.2.12479018" "cmake;3.22.1"
+            "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_SDK_ROOT }}/ndk/27.2.12479018
+            ${{ env.ANDROID_SDK_ROOT }}/cmake/3.22.1
+            ${{ env.ANDROID_SDK_ROOT }}/platforms/android-35
+            ${{ env.ANDROID_SDK_ROOT }}/build-tools/35.0.0
+          key: android-sdk-${{ runner.os }}-ndk-27.2.12479018-cmake-3.22.1-api-35
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -122,11 +132,21 @@ jobs:
         with:
           gradle-version: 8.9
 
+      - name: Cache Android native build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/openssl
+            android/app/.cxx
+          key: android-native-${{ runner.os }}-${{ hashFiles('android/CMakeLists.txt', 'android/build-openssl.sh', 'thirdparty/libwebp/**', 'thirdparty/openssl/**') }}
+          restore-keys: |
+            android-native-${{ runner.os }}-
+
       - name: Build Android OpenSSL archives
         run: bash android/build-openssl.sh
 
       - name: Build Square Browser APK
-        run: gradle --no-daemon --stacktrace --build-cache -p android assembleDebug
+        run: gradle --stacktrace --build-cache -p android assembleDebug
 
       - name: Publish APK artifact
         uses: actions/upload-artifact@v4
