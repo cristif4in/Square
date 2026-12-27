@@ -40,7 +40,7 @@ struct CUIBrowserUI {
 
     // Address bar
     char        address[2048] = "";
-    bool        addr_focused = true;
+    bool        addr_focused = false;
     size_t      caret = 0;
 
     // Tabs: titles, mirrored from the platform's tab list
@@ -107,4 +107,4 @@ void cui_ui_input_mouse_leave(CUIBrowserUI& cui);
 bool cui_ui_is_over_toolbar(const CUIBrowserUI& cui, float x_px, float y_px);
 
 // The toolbar height in logical points (matches the old UI).
-constexpr float kToolbarHeight = 68.0f;
+constexpr float kToolbarHeight = 82.0f;

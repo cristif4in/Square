@@ -198,14 +198,24 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
 
     // Tab strip row
     cui_box tabs_row{};
-    tabs_row.height = CUI_PX(30);
+    tabs_row.height = CUI_PX(36);
     tabs_row.pad_left = 8;
     tabs_row.pad_top = 4;
-    tabs_row.gap = 4;
+    tabs_row.gap = 5;
     tabs_row.align = CUI_ALIGN_CENTER;
     cui_row_begin(cui.ui, &tabs_row);
 
-    // Existing tabs
+    cui_scroll_opts tab_scroll{};
+    tab_scroll.id = "browser-tabs";
+    tab_scroll.width = CUI_FILL;
+    tab_scroll.height = CUI_FILL;
+    tab_scroll.horizontal = true;
+    tab_scroll.gap = 4;
+    cui_scroll_begin(cui.ui, &tab_scroll);
+
+    cui_id active_tab_id = 0;
+    // Existing tabs live in a horizontal viewport so the controls stay within
+    // the screen even when the browser has many tabs.
     for (size_t i = 0; i < cui.tab_titles.size(); i++) {
         cui_push_id_int(cui.ui, (int)i);
 
@@ -224,6 +234,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
                 cui.tab_switch_index = i;
             }
         }
+        if (act) active_tab_id = cui_last_id();
 
         // Close button (small x)
         cui_button_opts copts{};
@@ -236,8 +247,10 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
 
         cui_pop_id(cui.ui);
     }
+    cui_scroll_end(cui.ui);
+    if (active_tab_id) cui_scroll_reveal(cui.ui, "browser-tabs", active_tab_id);
 
-    // New tab "+" button
+    // Keep New Tab outside the scroll area so it remains reachable at any tab count.
     cui_button_opts ntopts{};
     ntopts.variant = CUI_BUTTON_GHOST;
     ntopts.size = CUI_SIZE_SM;
@@ -253,8 +266,8 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
 
     // Address row
     cui_box addr_row{};
-    addr_row.height = CUI_PX(28);
-    addr_row.gap = 4;
+    addr_row.height = CUI_PX(34);
+    addr_row.gap = 5;
     addr_row.align = CUI_ALIGN_CENTER;
     cui_row_begin(cui.ui, &addr_row);
 
@@ -283,13 +296,12 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     aopts.width = CUI_FILL;
     int flags = cui_search_ex(cui.ui, "address", cui.address, sizeof(cui.address), &aopts);
 
-    // Track focus changes. Blur is not tracked here: clicking another toolbar
-    // button must keep the address bar as the typing target.
+    // Track focus changes. A focus request is only made by tapping the field.
     if (flags & CUI_FOCUSED) cui.addr_focused = true;
 
-    // Keep the keyboard on the address field while the app says it is focused,
-    // so typing works right after hovering or clicking anywhere in the toolbar.
-    if (cui.addr_focused) {
+    // Restore focus after rebuilding a frame only while the address field still
+    // owns it; tapping a different control or the page must be allowed to blur.
+    if (cui.addr_focused && (flags & CUI_FOCUSED)) {
         cui_id addr_id = cui_make_id(cui.ui, "address");
         if (cui_focused_id(cui.ui) != addr_id) cui_focus_id(cui.ui, addr_id);
     }

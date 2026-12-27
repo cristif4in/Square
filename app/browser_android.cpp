@@ -195,6 +195,8 @@ static bool input_hook(cui_ctx*, const cui_input_event* ev, void* user) {
     }
     return true;
   }
+  if (ev->kind == CUI_INPUT_MOUSE_BUTTON && pos.y < b.page_top && ev->down)
+    b.toolbar.addr_focused = false; // the address widget will set it again if tapped
   if (ev->kind == CUI_INPUT_SCROLL && pos.y >= b.page_top) {
     square_set_scroll(t.engine, square_get_scroll(t.engine) + (int)std::lround(ev->delta.y * 40));
     return true;
@@ -263,6 +265,7 @@ static void frame(cui_ctx* ui, void* user) {
   cui_set_input_hook(ui, input_hook, &b);
   cui_vec2 size = cui_viewport_size(ui);
   b.density = std::max(1.0f, cui_dpi_scale(ui));
+  b.toolbar.ui_scale = 1.0f;
   int ew = std::max(1, (int)std::lround(size.x * b.density));
   int eh = std::max(1, (int)std::lround(std::max(1.0f, size.y - kToolbarHeight) * b.density));
   for (auto& t : b.tabs) {
@@ -335,7 +338,7 @@ int main() {
   desc.min_width = 320;
   desc.min_height = 480;
   desc.continuous = true;
-  desc.renderer = CUI_RENDERER_SOFTWARE;
+  desc.renderer = CUI_RENDERER_OPENGL;
   desc.theme = CUI_THEME_DARK;
   int result = cui_app_run(&desc, frame, &browser);
   if (browser.ui && browser.page_texture) cui_image_destroy(browser.ui, browser.page_texture);
