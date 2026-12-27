@@ -100,8 +100,16 @@ jobs:
       - name: Install Android SDK, NDK, and CMake
         uses: android-actions/setup-android@v3
         with:
-          ndk-version: 27.2.12479018
-          cmake-version: 3.22.1
+          # Google no longer publishes the legacy `tools` SDK package.
+          # Override the action's older v3 default, which still requests it.
+          packages: platform-tools
+
+      - name: Install Android build packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" \
+            "ndk;27.2.12479018" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Set up Java
         uses: actions/setup-java@v4
