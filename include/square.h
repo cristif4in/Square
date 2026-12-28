@@ -166,8 +166,8 @@ SQRL_API const char* square_get_url(square_instance* inst); /* final URL */
  * document order (largest declared size first within a rel rank), falling
  * back to /favicon.ico at the document origin. Fetching/decoding happens in
  * the background. Returns the icon's total size in bytes (w*h*4) once an
- * icon is available, or 0 while it is absent or still loading. *out_w/*out_h
- * receive the pixel dimensions when an icon is available. Pass buf=NULL to
+ * icon is available, or 0 while it is absent or still loading. The out_w and
+ * out_h parameters receive the pixel dimensions when an icon is available. Pass buf=NULL to
  * query size only; otherwise buf receives the RGBA pixels (straight alpha,
  * top-down) and cap must be at least the returned size for a full copy. The
  * icon is replaced on navigation. */

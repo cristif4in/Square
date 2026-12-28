@@ -1739,12 +1739,14 @@ static void emit_one(FlameCmp *c, const uint8_t *pc, uint8_t op,
         break;
     case OP_define_var:
     case OP_check_define_var:
-        fc_set_param(c, U32(), (uint32_t)imm[0]);
+        u32 = U32();
+        fc_set_param(c, u32, (uint32_t)imm[0]);
         fc_call(c, op == OP_define_var ? (void *)h_define_var :
                                          (void *)h_check_define_var);
         break;
     case OP_define_func:
-        fc_set_param(c, U32(), (uint32_t)imm[0]);
+        u32 = U32();
+        fc_set_param(c, u32, (uint32_t)imm[0]);
         fc_call(c, (void *)h_define_func);
         break;
 

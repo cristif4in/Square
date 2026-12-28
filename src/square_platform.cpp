@@ -824,7 +824,8 @@ static bool ico_extract_png(const std::vector<uint8_t>& body, std::vector<uint8_
   return true;
 }
 
-/*//
+// Largest dimension declared in a <link sizes="192x192 32x32"> attribute
+// (0 when absent or unparseable; "any" yields 0).
 static int favicon_sizes_max(const std::string& sizes) {
   int best = 0;
   size_t p = 0;

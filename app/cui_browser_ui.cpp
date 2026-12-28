@@ -283,7 +283,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
             action = CUI_ACTION_TAB_SWITCHED;
             cui.tab_switch_index = i;
         }
-        if (act) active_tab_id = cui_last_id();
+        if (act) active_tab_id = cui_last_id(cui.ui);
 
         // Favicon badge to the left of the title, when the page supplied one.
         if (i < cui.tab_favicons.size() && cui.tab_favicons[i].tex) {

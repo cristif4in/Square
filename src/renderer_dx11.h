@@ -7,9 +7,11 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#ifdef _MSC_VER
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+#endif
 
 namespace sqrl {
 
