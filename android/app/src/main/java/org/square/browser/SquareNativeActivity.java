@@ -25,13 +25,13 @@ public class SquareNativeActivity extends NativeActivity {
             imeSink.setLayoutParams(new ViewGroup.LayoutParams(1, 1));
             imeSink.setOnEditorActionListener(new EditText.OnEditorActionListener() {
                 @Override
-                public boolean onEditorAction(android.view.TextView v, int actionId,
+                public boolean onEditorAction(android.widget.TextView v, int actionId,
                         android.view.KeyEvent event) {
                     imeEnter = true;
                     return true;
                 }
             });
-            getWindow().getDecorView().addView(imeSink);
+            ((ViewGroup) getWindow().getDecorView()).addView(imeSink);
         }
         return imeSink;
     }
