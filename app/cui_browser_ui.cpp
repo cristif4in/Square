@@ -238,6 +238,9 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     tabs_row.height = CUI_FILL;
     tabs_row.gap = 6;
     tabs_row.align = CUI_ALIGN_CENTER;
+#ifdef __ANDROID__
+    tabs_row.width = CUI_FILL;
+#endif
     cui_row_begin(cui.ui, &tabs_row);
 
     // ROW + scroll_x: cui_scroll_begin would lay the tabs out as a COLUMN.
@@ -268,6 +271,10 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         tab_col.dir = CUI_COLUMN;
         tab_col.gap = 2;
         tab_col.align = CUI_ALIGN_CENTER;
+#ifdef __ANDROID__
+        tab_col.width = CUI_FILL;
+        tab_col.max_width = 240.0f;
+#endif
         cui_box_begin(cui.ui, &tab_col);
 
         cui_card_opts copts{};
@@ -279,6 +286,11 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         copts.pad_x = 10;
         copts.pad_y = 4;
         copts.gap = 6;
+#ifdef __ANDROID__
+        copts.width = CUI_FILL;
+        copts.pad_x = 6;
+        copts.gap = 4;
+#endif
         bool clicked = cui_card_begin(cui.ui, &copts);
         // A click on the nested close button makes the button (not the card)
         // the hovered widget, so switch and close never fire together.
@@ -289,7 +301,11 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         if (act) active_tab_id = cui_last_id(cui.ui);
 
         // Favicon badge to the left of the title, when the page supplied one.
-        if (i < cui.tab_favicons.size() && cui.tab_favicons[i].tex) {
+        bool show_favicon = i < cui.tab_favicons.size() && cui.tab_favicons[i].tex;
+#ifdef __ANDROID__
+        show_favicon = show_favicon && tab_count <= 4;
+#endif
+        if (show_favicon) {
             cui_image_opts im{};
             im.width = CUI_PX(14);
             im.height = CUI_PX(14);
@@ -300,7 +316,11 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         // Title, capped so one long page title cannot stretch the pill.
         cui_text_opts topts{};
         topts.nowrap = true;
+#ifdef __ANDROID__
+        topts.width = CUI_FILL;
+#else
         topts.width = CUI_PX(150);
+#endif
         topts.color = act ? CUI_COLOR_FOREGROUND : CUI_COLOR_TEXT_SECONDARY;
         cui_text_ex(cui.ui, label.c_str(), &topts);
 

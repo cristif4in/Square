@@ -12,10 +12,10 @@
 #include <vector>
 
 #ifdef __ANDROID__
-// Defined in app/square_android_jni.cpp; forwards to
-// org.square.browser.SquareNativeActivity.showKeyboard()/hideKeyboard().
-extern "C" void square_android_show_keyboard(void);
+extern "C" void square_android_show_keyboard(const char* seed);
 extern "C" void square_android_hide_keyboard(void);
+extern "C" int square_android_ime_text(char* out, int cap);
+extern "C" int square_android_ime_enter(void);
 #endif
 
 namespace {
@@ -46,6 +46,7 @@ struct Browser {
   bool pointer_down = false;
   bool page_drag = false;
   bool kb_shown = false; // soft keyboard visibility mirrors addr_focused
+  char ime_last[2048] = "";
   float down_x = 0, down_y = 0, last_y = 0;
   int drag_scroll = 0;
 
@@ -205,8 +206,10 @@ static bool input_hook(cui_ctx*, const cui_input_event* ev, void* user) {
     }
     return true;
   }
-  if (ev->kind == CUI_INPUT_MOUSE_BUTTON && pos.y < b.page_top && ev->down)
-    b.toolbar.addr_focused = false; // the address widget will set it again if tapped
+  if (ev->kind == CUI_INPUT_MOUSE_BUTTON && pos.y < b.page_top && ev->down) {
+    b.toolbar.addr_focused = false;
+    cui_ui_blur(b.toolbar); // the address widget will set it again if tapped
+  }
   if (ev->kind == CUI_INPUT_SCROLL && pos.y >= b.page_top) {
     square_set_scroll(t.engine, square_get_scroll(t.engine) + (int)std::lround(ev->delta.y * 40));
     return true;
@@ -328,6 +331,22 @@ static void frame(cui_ctx* ui, void* user) {
     f.h = fh;
   }
 
+#ifdef __ANDROID__
+  if (b.toolbar.addr_focused) {
+    char ime[2048];
+    if (square_android_ime_text(ime, (int)sizeof ime) && strcmp(ime, b.ime_last) != 0) {
+      std::strncpy(b.toolbar.address, ime, sizeof(b.toolbar.address) - 1);
+      b.toolbar.address[sizeof(b.toolbar.address) - 1] = '\0';
+      strcpy(b.ime_last, ime);
+    }
+    if (square_android_ime_enter()) {
+      navigate(b.tab(), b.toolbar.address);
+      b.toolbar.addr_focused = false;
+      cui_ui_blur(b.toolbar);
+    }
+  }
+#endif
+
   if (!b.toolbar.addr_focused && !b.tabs.empty()) {
     std::strncpy(b.toolbar.address, b.tab().url.c_str(), sizeof(b.toolbar.address) - 1);
     b.toolbar.address[sizeof(b.toolbar.address) - 1] = '\0';
@@ -354,14 +373,13 @@ static void frame(cui_ctx* ui, void* user) {
     navigate(b.tab(), "browser:settings");
   }
 #ifdef __ANDROID__
-  // Soft keyboard follows the address-bar focus: show it when the field gains
-  // focus (tap on the URL pill or focus restore), hide it whenever focus is
-  // lost (page tap, navigation submitted, tab close). Checked after the toolbar
-  // ran so both sides of a transition settle within one frame.
-  if (b.toolbar.addr_focused != b.kb_shown) {
-    b.kb_shown = b.toolbar.addr_focused;
-    if (b.kb_shown) square_android_show_keyboard();
-    else square_android_hide_keyboard();
+  if (b.toolbar.addr_focused && !b.kb_shown) {
+    b.kb_shown = true;
+    strcpy(b.ime_last, b.toolbar.address);
+    square_android_show_keyboard(b.toolbar.address);
+  } else if (!b.toolbar.addr_focused && b.kb_shown) {
+    b.kb_shown = false;
+    square_android_hide_keyboard();
   }
 #endif
   render_page(b, size.x, size.y);
