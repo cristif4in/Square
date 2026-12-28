@@ -240,13 +240,16 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     tabs_row.align = CUI_ALIGN_CENTER;
     cui_row_begin(cui.ui, &tabs_row);
 
-    cui_scroll_opts tab_scroll{};
-    tab_scroll.id = "browser-tabs";
-    tab_scroll.width = CUI_FILL;
-    tab_scroll.height = CUI_FILL;
-    tab_scroll.horizontal = true;
-    tab_scroll.gap = 6;
-    cui_scroll_begin(cui.ui, &tab_scroll);
+    // ROW + scroll_x: cui_scroll_begin would lay the tabs out as a COLUMN.
+    cui_box tab_strip{};
+    tab_strip.id = "browser-tabs";
+    tab_strip.dir = CUI_ROW;
+    tab_strip.scroll_x = true;
+    tab_strip.width = CUI_FILL;
+    tab_strip.height = CUI_FILL;
+    tab_strip.align = CUI_ALIGN_CENTER;
+    tab_strip.gap = 6;
+    cui_box_begin(cui.ui, &tab_strip);
 
     cui_id active_tab_id = 0;
     // Existing tabs live in a horizontal viewport so the controls stay within
@@ -324,7 +327,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         cui_box_end(cui.ui);  // tab_col
         cui_pop_id(cui.ui);
     }
-    cui_scroll_end(cui.ui);
+    cui_box_end(cui.ui);  // tab_strip
     if (active_tab_id) cui_scroll_reveal(cui.ui, "browser-tabs", active_tab_id);
 
     // Keep New Tab outside the scroll area so it remains reachable at any tab count.
@@ -398,25 +401,37 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_NAVIGATE;
     }
 
-    // Star (bookmark) button. Inert: no bookmark feature exists yet.
+    // Star (bookmark) button: intentionally inert, no bookmark feature yet.
     cui_button_opts sopts{};
     sopts.variant = CUI_BUTTON_GHOST;
     sopts.size = CUI_SIZE_SM;
     sopts.tooltip = "Bookmark this page";
     cui_icon_button_ex(cui.ui, CUI_ICON_STAR, &sopts);
 
-    // Overflow button at the far right; opens the settings page.
-    cui_button_opts gopts{};
-    gopts.variant = CUI_BUTTON_GHOST;
-    gopts.size = CUI_SIZE_SM;
-    gopts.tooltip = "More options";
-    if (cui_icon_button_ex(cui.ui, CUI_ICON_ELLIPSIS_VERTICAL, &gopts)) {
-        action = CUI_ACTION_SETTINGS;
+    // "More options" dropdown; its Settings item opens browser:settings.
+    cui_menu_opts mopts{};
+    mopts.variant = CUI_BUTTON_GHOST;
+    mopts.icon = CUI_ICON_ELLIPSIS_VERTICAL;
+    mopts.icon_only = true;   // icon button; the label becomes its tooltip
+    bool menu_open = cui_menu_begin(cui.ui, "More options", &mopts);
+    cui.more_menu_open = menu_open;
+    if (menu_open) {
+        cui_menu_item_opts iopts{};
+        iopts.icon = CUI_ICON_SETTINGS;
+        if (cui_menu_item_ex(cui.ui, "Settings", &iopts))
+            action = CUI_ACTION_SETTINGS;
     }
+    cui_menu_end(cui.ui);
 
     cui_box_end(cui.ui);  // nav_row
 
     cui_box_end(cui.ui);  // column
+
+    // A toolbar press outside the address field blurs it (hides the keyboard).
+    if (action != CUI_ACTION_NONE && cui.addr_focused) {
+        cui.addr_focused = false;
+        cui_focus_id(cui.ui, 0);
+    }
 
     cui.last_action = action;
     return action;

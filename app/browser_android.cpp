@@ -164,6 +164,8 @@ static int vk_from_cui(cui_key key) {
 static bool input_hook(cui_ctx*, const cui_input_event* ev, void* user) {
   Browser& b = *(Browser*)user;
   if (b.tabs.empty()) return false;
+  // Menu open: let CUI handle input so dropdown items stay tappable.
+  if (b.toolbar.more_menu_open) return false;
   Tab& t = b.tab();
   cui_vec2 pos = ev->position;
   if (ev->kind == CUI_INPUT_MOUSE_BUTTON || ev->kind == CUI_INPUT_SCROLL)

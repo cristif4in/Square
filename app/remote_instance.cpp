@@ -144,6 +144,12 @@ struct square_instance {
   int page_w = 0, page_h = 0, scroll = 0, threads = 1;
   std::vector<uint8_t> frame;
   int frame_w = 0, frame_h = 0;
+  /* favicon cache mirrored from the tab process (MSG_FAVICON); serves
+   * get_favicon()/get_favicon_version() without an IPC round trip */
+  std::mutex favicon_mtx;
+  std::vector<uint8_t> favicon_rgba;
+  int favicon_w = 0, favicon_h = 0;
+  uint64_t favicon_ver = 0;
   /* debug telemetry snapshot received from the tab process (MSG_STATS) */
   struct Telemetry {
     bool have = false;
@@ -764,6 +770,32 @@ static void reader_loop(square_instance* inst) {
         }
         break;
       }
+      case MSG_FAVICON: {
+        uint64_t ver = 0;
+        int32_t w = 0, h = 0;
+        const uint8_t* bytes = nullptr;
+        if (r.u64(ver) && r.i32(w) && r.i32(h)) {
+          size_t px = 0;
+          bool ok;
+          if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
+            px = (size_t)w * (size_t)h * 4u;
+            ok = px == r.remaining() && r.bytes(px, bytes);
+          } else if (w == 0 && h == 0) {
+            ok = r.remaining() == 0; /* icon absent or cleared */
+          } else {
+            ok = false;
+          }
+          if (ok) {
+            std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+            inst->favicon_ver = ver;
+            if (px) inst->favicon_rgba.assign(bytes, bytes + px);
+            else inst->favicon_rgba.clear();
+            inst->favicon_w = w;
+            inst->favicon_h = h;
+          }
+        }
+        break;
+      }
       case MSG_RESULT: {
         uint32_t seq = 0;
         int32_t v = 0;
@@ -1350,6 +1382,28 @@ int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
   if (out_w) *out_w = inst->page_w;
   if (out_h) *out_h = inst->page_h;
   return (inst->page_w > 0 && inst->page_h > 0) ? 1 : 0;
+}
+
+int get_favicon(square_instance* p, uint8_t* buf, size_t cap, int* out_w, int* out_h) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 0;
+  std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+  if (inst->favicon_rgba.empty()) return 0;
+  size_t need = inst->favicon_rgba.size();
+  if (buf && need > 0) {
+    size_t n = need < cap ? need : cap;
+    memcpy(buf, inst->favicon_rgba.data(), n);
+  }
+  if (out_w) *out_w = inst->favicon_w;
+  if (out_h) *out_h = inst->favicon_h;
+  return (int)need;
+}
+
+uint64_t get_favicon_version(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 0;
+  std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+  return inst->favicon_ver;
 }
 
 void square_get_debug_stats(square_instance* p, square_debug_stats* out) {

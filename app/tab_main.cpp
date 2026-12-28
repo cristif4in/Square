@@ -162,6 +162,7 @@ int main(int argc, char** argv) {
     float last_hidpi = -1, last_pzoom = -1, last_dpr = -1;
     square_visual_viewport last_vv{};
     bool last_vv_valid = false;
+    uint64_t last_fver = UINT64_MAX; /* sentinel: push the favicon state once on the first tick */
     int stats_ticks = 0;
     while (!poll_stop.load()) {
       int state = square_get_state(inst);
@@ -224,6 +225,30 @@ int main(int argc, char** argv) {
         put_str(pl, "ui.scale");
         put_str(pl, scs);
         send_msg(MSG_SETTING, pl);
+      }
+      /* Favicon: mirror the engine icon to the host only when its version
+       * changed (the host serves get_favicon()/get_favicon_version() from
+       * this cache; w=h=0 with no pixels means absent/cleared). */
+      uint64_t fver = get_favicon_version(inst);
+      if (fver != last_fver) {
+        last_fver = fver;
+        int fw = 0, fh = 0;
+        std::vector<uint8_t> pix;
+        int need = get_favicon(inst, nullptr, 0, &fw, &fh);
+        if (need > 0 && fw > 0 && fh > 0 &&
+            (uint64_t)fw * (uint64_t)fh * 4u == (uint64_t)need) {
+          pix.assign((size_t)need, 0);
+          int got = get_favicon(inst, pix.data(), (size_t)need, &fw, &fh);
+          if (got != need) { pix.clear(); fw = fh = 0; }
+        } else {
+          pix.clear();
+          fw = fh = 0;
+        }
+        std::string fpl;
+        fpl.reserve(12 + pix.size());
+        put_u64(fpl, fver); put_i32(fpl, fw); put_i32(fpl, fh);
+        fpl.append((const char*)pix.data(), pix.size());
+        send_msg(MSG_FAVICON, fpl);
       }
       if (sq_debug_enabled() && ++stats_ticks >= 10) {
         stats_ticks = 0;

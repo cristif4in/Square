@@ -19,13 +19,17 @@ public class SquareNativeActivity extends NativeActivity {
             getWindow().setSoftInputMode(
                     WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
                             | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            View decor = getWindow().getDecorView();
-            decor.requestFocus();
+            View view = getWindow().getCurrentFocus();
+            if (view == null) {
+                View decor = getWindow().getDecorView();
+                decor.requestFocus();
+                view = decor;
+            }
             InputMethodManager imm =
                     (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
-                // toggle the IME explicitly; STATE_VISIBLE keeps it up across resizes.
-                imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
+                // No editor of its own: force the IME up (idempotent, unlike toggle).
+                imm.showSoftInput(view, InputMethodManager.SHOW_FORCED);
             }
         }
     };

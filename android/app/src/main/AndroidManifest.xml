@@ -10,6 +10,7 @@
             android:name="org.square.browser.SquareNativeActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
+            android:windowSoftInputMode="adjustResize|stateHidden"
             android:screenOrientation="unspecified">
             <meta-data android:name="android.app.lib_name" android:value="square_android" />
             <intent-filter>

@@ -61,6 +61,10 @@ enum Msg : uint32_t {
   MSG_RESULT = 5,  /* u32 seq, i32 value */
   MSG_LOG = 6,     /* i32 level, str message (engine log forwarding) */
   MSG_STATS = 7,   /* debug telemetry snapshot from the tab poller (tab_main.cpp) */
+  MSG_FAVICON = 8, /* u64 ver, i32 w, i32 h, RGBA bytes (w*h*4; no bytes when
+                      w=h=0, icon absent/cleared). Pushed by the tab poller
+                      whenever the engine favicon version changes, so the host
+                      can serve get_favicon()/get_favicon_version() locally. */
 };
 
 inline void put_u32(std::string& out, uint32_t v) {

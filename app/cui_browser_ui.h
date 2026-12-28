@@ -17,7 +17,7 @@ enum CUIToolbarAction {
     CUI_ACTION_RELOAD,
     CUI_ACTION_NEW_TAB,
     CUI_ACTION_CLOSE_TAB,
-    CUI_ACTION_SETTINGS,      // gear button
+    CUI_ACTION_SETTINGS,      // "More options" dropdown -> Settings
     CUI_ACTION_TAB_SWITCHED,  // active tab changed
     CUI_ACTION_TAB_CLOSED,    // tab close clicked
 };
@@ -42,6 +42,9 @@ struct CUIBrowserUI {
     char        address[2048] = "";
     bool        addr_focused = false;
     size_t      caret = 0;
+
+    // "More options" dropdown open state; the Android input hook reads it.
+    bool        more_menu_open = false;
 
     // Tabs: titles, mirrored from the platform's tab list
     std::vector<std::string> tab_titles;
