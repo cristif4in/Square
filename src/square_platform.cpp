@@ -792,21 +792,7 @@ void request_image_fetch(Instance* inst, const std::string& raw_url) {
   if (inst) inst->images.request(raw_url);
 }
 
-/* --- favicon (site icon) ---------------------------------------------------
- * The standard way a browser gets a site's icon: <link> elements whose rel
- * contains an icon keyword (apple-touch-icon, icon, shortcut, fluid-icon),
- * resolved against the document, largest declared size first; /favicon.ico
- * at the origin is the last resort. The DOM scan runs on the page thread
- * (the document is alive there); fetches and decodes run on the worker pool
- * so the load pipeline is never blocked. The first candidate that decodes
- * wins; favicon_epoch drops results that land after a newer navigation
- * already started. Known limitation: icons a page's JS inserts long after
- * READY are not picked up (one rescan runs at the READY transition). */
-
-/* Pull the largest PNG entry out of an .ico container. The vendored
- * stb_image has no ICO/BMP decoder, and modern .ico files almost always
- * embed PNG; BMP-only containers are skipped (the candidate is tried as-is
- * and simply fails to decode). */
+// favicon (site icon) lives here.
 static bool ico_extract_png(const std::vector<uint8_t>& body, std::vector<uint8_t>* out) {
   if (body.size() < 22 || body[0] != 0 || body[1] != 0 || body[2] != 1 || body[3] != 0)
     return false;
@@ -838,8 +824,7 @@ static bool ico_extract_png(const std::vector<uint8_t>& body, std::vector<uint8_
   return true;
 }
 
-/* Largest dimension declared in a <link sizes="192x192 32x32"> attribute
- * (0 when absent or unparseable; "any" yields 0). */
+/*//
 static int favicon_sizes_max(const std::string& sizes) {
   int best = 0;
   size_t p = 0;
@@ -856,8 +841,6 @@ static int favicon_sizes_max(const std::string& sizes) {
   return best;
 }
 
-/* Priority of a <link rel> value: 0 apple-touch-icon, 1 icon/shortcut,
- * 2 fluid-icon/moz-icon; -1 when the rel declares no icon at all. */
 static int favicon_rel_rank(const std::string& rel) {
   int rank = -1;
   size_t p = 0;
@@ -889,8 +872,6 @@ static void favicon_try_store(Instance* inst, uint64_t epoch, std::vector<uint8_
   inst->favicon_ver.fetch_add(1, std::memory_order_relaxed);
 }
 
-/* Runs on a pool thread: fetch candidates in priority order, decode the
- * first that works and publish it. fallback ("" when none) is /favicon.ico. */
 static void favicon_fetch_job(Instance* inst, uint64_t epoch,
                               std::vector<std::string> cands, std::string fallback) {
   for (size_t i = 0; i <= cands.size(); i++) {
@@ -917,10 +898,7 @@ static void favicon_fetch_job(Instance* inst, uint64_t epoch,
   }
 }
 
-/* Page thread: scan the document for icon links, then fetch in background. */
 static void favicon_scan(Instance* inst, uint64_t epoch) {
-  /* Snapshot the document URL once under its lock: final_url is written by
-   * navigations and read here off-thread, so never touch it unlocked. */
   std::string doc_url;
   {
     std::lock_guard<std::mutex> lk(inst->mtx);
@@ -974,9 +952,6 @@ static void favicon_scan(Instance* inst, uint64_t epoch) {
   });
 }
 
-/* Entry point: rescan=false right after the document is parsed; the event
- * loop calls it once more at the READY transition (rescan=true) so SPAs that
- * insert <link rel=icon> from JS still get an icon. */
 void schedule_favicon_lookup(Instance* inst, bool rescan) {
   if (!inst) return;
   if (rescan) {
@@ -1023,7 +998,6 @@ IframeData* iframe_cache_get(const std::string& url) {
   return it == g_iframes.end() ? nullptr : it->second;
 }
 
-/* ensure the nested document is laid out and rasterized at the box size */
 Surface* iframe_render(const std::string& url, int w, int h) {
   IframeData* d = iframe_cache_get(url);
   if (!d || d->html.empty() || w < 4 || h < 4) return nullptr;

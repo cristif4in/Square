@@ -1,4 +1,4 @@
-/* JS runtime: QuickJS wiring, module loader, DOM/Web API prelude, event loop */
+/* JS runtime code for Square project. */
 #include "square_platform_internal.h"
 
 #include <algorithm>
@@ -19,10 +19,7 @@
 #include <unistd.h>
 #endif
 
-/* Prelude, event loop) */
-
 namespace sqrl {
-
 
 char* module_normalize(JSContext* ctx, const char* base_name, const char* name, void* opaque) {
   Instance* inst = (Instance*)opaque;
@@ -45,10 +42,6 @@ char* module_normalize(JSContext* ctx, const char* base_name, const char* name, 
 static std::unordered_map<std::string, std::string> g_module_cache;
 static std::deque<std::string> g_module_cache_order; /* insertion order for eviction */
 static const size_t kModuleCacheMaxEntries = 128;
-/* module bytecode cache: keyed by URL + a version tag; the disk cache is
- * written via temp+rename so a crash doesn't leave a corrupt .sqbc
- * (parse+compile of a 200 KB bundle costs ~30-60 ms, reading cached
- * bytecode ~1-3 ms). */
 static std::unordered_map<std::string, std::vector<uint8_t>> g_module_bytecode;
 static std::deque<std::string> g_module_bytecode_order;
 static size_t g_module_bytecode_bytes = 0;
@@ -68,9 +61,6 @@ void js_module_cache_clear() {
   g_module_bytecode_bytes = 0;
 }
 
-/* Bounded insert helpers (oldest-first eviction): a page importing many
- * unique module URLs must not grow these process-global caches without
- * limit. Both lock their own mutex; callers must not hold it. */
 static void module_cache_put(const std::string& key, const std::string& code) {
   std::lock_guard<std::mutex> lk(g_module_mtx);
   bool is_new = g_module_cache.find(key) == g_module_cache.end();
@@ -113,8 +103,7 @@ static void bytecode_cache_put(const std::string& key, const std::vector<uint8_t
   }
 }
 
-/* disk cache: dir from SQRL_BYTECODE_CACHE_DIR, file <sha1(version+URL+full source)>.sqbc;
- * self-contained sha1 avoids an openssl dependency. */
+// disk cache probably is here */
 static void sha1_bytes(const uint8_t* m, size_t n, uint8_t out[20]) {
   uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
   uint64_t bits = (uint64_t)n * 8;
@@ -156,8 +145,7 @@ static void sha1_bytes(const uint8_t* m, size_t n, uint8_t out[20]) {
 static std::string bytecode_cache_path(const std::string& url, const std::string& code) {
   const char* dir = getenv("SQRL_BYTECODE_CACHE_DIR");
   if (!dir || !*dir) return {};
-  /* Hash the FULL source: a 4 KB prefix key lets a changed tail silently
-   * execute stale (or planted) bytecode for this URL. */
+  /* a 4 KB prefix key lets a changed tail silently */
   std::string key = std::string(k_bytecode_version_tag) + "|" + url + "|" + code;
   uint8_t digest[20];
   sha1_bytes((const uint8_t*)key.data(), key.size(), digest);
@@ -193,8 +181,6 @@ static bool sparkplug_disk_load(const std::string& url, const std::string& code,
 
 struct DiskCacheEntry { std::string path; uint64_t size; uint64_t mtime; };
 
-/* Bound the on-disk cache: evict oldest .sqbc files past 512 entries or
- * 256 MB total. Called after each successful store. */
 static void sparkplug_disk_prune(const std::string& path) {
   size_t slash = path.find_last_of('/');
   if (slash == std::string::npos) return;
@@ -240,8 +226,6 @@ static void sparkplug_disk_store(const std::string& url, const std::string& code
                                  const std::vector<uint8_t>& blob) {
   std::string path = bytecode_cache_path(url, code);
   if (path.empty()) return;
-  /* write to a temp file then rename, so a crash mid-write doesn't leave a
-   * corrupt .sqbc that the next run would try to read. */
   std::string tmp = path + ".tmp";
   remove(tmp.c_str()); /* drop any pre-planted symlink at the temp path */
   FILE* f = fopen(tmp.c_str(), "wbx"); /* exclusive create: never follow a symlink */
@@ -258,13 +242,6 @@ static void sparkplug_disk_store(const std::string& url, const std::string& code
   }
 }
 
-/* Module-load policy, mirroring js_fetch_start/fetch_sync. Enforced at the
- * top of module_loader -- before the (process-global) module and bytecode
- * caches are consulted -- so a cache entry populated under a trusted
- * document (file:, private host) cannot be replayed to a public page, and
- * file:/data: specifiers or private hosts are rejected even on a cache hit.
- * The resolved-IP check itself stays in fetch_sync/the socket layer; this
- * is the same early string/policy gate js_fetch_start applies. */
 struct ModulePolicy {
   bool doc_is_file = false;
   bool doc_is_private = false;
@@ -320,9 +297,6 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
     JS_ThrowReferenceError(ctx, "%s", policy_err.c_str());
     return nullptr;
   }
-  /* Cache entries are namespaced by policy context: a module fetched under a
-   * trusted document (file:/private host) or validated against one origin's
-   * CORS rules must never be served to a differently-trusted document. */
   std::string cache_key = policy.trusted ? ("T\x01" + url)
                                          : ("G\x01" + policy.doc_origin + "\x01" + url);
   std::string code;
@@ -391,10 +365,6 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
    * QuickJS or our loader logic invalidates stale entries automatically. */
   std::vector<uint8_t> cached_bc;
   bytecode_cache_get(cache_key, &cached_bc);
-  /* Persistent disk bytecode is trusted only for trusted documents
-   * (file:/private-host): a shared cache directory must not be able to
-   * plant bytecode that a public page then deserializes. Guarded loads
-   * use the in-memory cache only (keyed by full-source hash below). */
   if (cached_bc.empty() && policy.trusted) {
     std::vector<uint8_t> disk_bc;
     if (sparkplug_disk_load(cache_key, code, &disk_bc) && !disk_bc.empty() &&
@@ -405,9 +375,6 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
   }
   if (!cached_bc.empty() && cached_bc.size() >= 6 &&
       memcmp(cached_bc.data(), k_bytecode_version_tag, 5) == 0) {
-    /* tag matches, hydrate directly from bytecode, skipping the parser
-     * and the bytecode compiler. JS_ReadObject with JS_READ_OBJ_BYTECODE
-     * returns the module function object ready for JS_EvalFunction. */
     const uint8_t* body = cached_bc.data() + 5;
     size_t body_len = cached_bc.size() - 5;
     func = JS_ReadObject(ctx, body, body_len, JS_READ_OBJ_BYTECODE);
@@ -425,7 +392,6 @@ JSModuleDef* module_loader(JSContext* ctx, const char* module_name, void* opaque
                      JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     }
     if (JS_IsException(func)) return nullptr;
-    /* serialize the compiled module to the bytecode cache for next time */
     size_t bc_size = 0;
     uint8_t* bc = JS_WriteObject(ctx, &bc_size, func, JS_WRITE_OBJ_BYTECODE);
     if (bc && bc_size > 0) {
@@ -468,8 +434,6 @@ const nodeMap = new Map(); // ptr -> JS wrapper
 
 function wrap(ptr) {
   if (ptr === null || ptr === undefined) return null;
-  /* cache by numeric node id so the same node always yields the same
-   * wrapper object (native handles arrive as fresh objects each call) */
   let key = ptr;
   if (typeof ptr === 'object' && (typeof ptr._ptr === 'number' || typeof ptr._ptr === 'string'))
     key = ptr._ptr;
@@ -561,7 +525,6 @@ class SQClassList {
 
 class SQNode {
   constructor(ptr) {
-    // C bindings pass either an id (number/string) or the raw handle object
     while (ptr && typeof ptr === 'object' && ptr._ptr !== undefined && !(ptr instanceof SQNode === false && ptr.nodeType === undefined)) {
       if (typeof ptr._ptr === 'object' && ptr._ptr !== null && ptr._ptr._ptr !== undefined) { ptr = ptr._ptr; continue; }
       if (typeof ptr._ptr === 'number' || typeof ptr._ptr === 'string' || ptr._ptr === null) { ptr = ptr._ptr; }

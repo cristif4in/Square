@@ -1,3 +1,4 @@
+/** The Android Browser for Square. Copyright @2026 Square Project by cristif4in. */
 package org.square.browser;
 
 import android.app.NativeActivity;
@@ -11,7 +12,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 
-/** Supplies Android's IME with a real editor while the browser UI is native. */
 public final class SquareActivity extends NativeActivity {
     private EditText addressEditor;
     private boolean settingEditorText;

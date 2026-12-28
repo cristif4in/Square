@@ -1,3 +1,4 @@
+/** The Android Browser for Square. Copyright @2026 Square Project by cristif4in. */
 package org.square.browser;
 
 import android.app.NativeActivity;
@@ -7,14 +8,6 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 
-/**
- * NativeActivity subclass that gives the native side control of the soft
- * keyboard. NativeActivity exposes no C API for the IME, so the frame loop in
- * app/browser_android.cpp calls square_android_show_keyboard /
- * square_android_hide_keyboard (app/square_android_jni.cpp), which invoke the
- * two public methods below on the current instance. Both post to the UI
- * thread; the actual work is idempotent and cheap.
- */
 public class SquareNativeActivity extends NativeActivity {
 
     /** Set in onCreate so native code can find the activity via JNI. */
@@ -31,8 +24,7 @@ public class SquareNativeActivity extends NativeActivity {
             InputMethodManager imm =
                     (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
-                // A NativeActivity window has no focused text view, so toggle
-                // the IME explicitly; STATE_VISIBLE keeps it up across resizes.
+                // toggle the IME explicitly; STATE_VISIBLE keeps it up across resizes.
                 imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0);
             }
         }
@@ -65,12 +57,12 @@ public class SquareNativeActivity extends NativeActivity {
         super.onDestroy();
     }
 
-    /** Show the soft keyboard (called from native on address-bar focus). */
+    /** IMPORTANT Show the soft keyboard (called from native on address-bar focus). */
     public void showKeyboard() {
         runOnUiThread(showRunnable);
     }
 
-    /** Hide the soft keyboard (called from native on address-bar blur). */
+    /** IMPORTANT Hide the soft keyboard (called from native on address-bar blur). */
     public void hideKeyboard() {
         runOnUiThread(hideRunnable);
     }
