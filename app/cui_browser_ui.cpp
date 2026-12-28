@@ -234,7 +234,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
                 cui.tab_switch_index = i;
             }
         }
-        if (act) active_tab_id = cui_last_id();
+        if (act) active_tab_id = cui_last_id(cui.ui);
 
         // Close button (small x)
         cui_button_opts copts{};
