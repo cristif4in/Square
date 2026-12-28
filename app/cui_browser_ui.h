@@ -48,6 +48,20 @@ struct CUIBrowserUI {
     size_t active_tab = 0;
     bool   any_loading = false;
 
+    // Per-tab favicons, parallel to tab_titles. The platform polls
+    // get_favicon_version() and copies pixels into `rgba`/`w`/`h` only when the
+    // engine icon changed; cui_ui_toolbar owns the cached `tex` and recreates it
+    // only when `ver` changed. Shrinking the tab list destroys the orphaned
+    // textures there, so the platform only ever grows this vector.
+    struct TabFavicon {
+        std::vector<uint8_t> rgba; // RGBA source pixels (platform-set)
+        int w = 0, h = 0;
+        cui_texture tex = 0;       // cached texture, owned by the UI module
+        uint64_t ver = 0;          // engine favicon version rgba was copied at
+        uint64_t tex_ver = 0;      // version the cached texture was built from
+    };
+    std::vector<TabFavicon> tab_favicons;
+
     // Last frame's action
     CUIToolbarAction last_action = CUI_ACTION_NONE;
 
@@ -106,5 +120,6 @@ void cui_ui_input_mouse_leave(CUIBrowserUI& cui);
 // Query: is the pointer currently over the CUI toolbar area? x, y are in pixels.
 bool cui_ui_is_over_toolbar(const CUIBrowserUI& cui, float x_px, float y_px);
 
-// The toolbar height in logical points (matches the old UI).
-constexpr float kToolbarHeight = 82.0f;
+// The toolbar height in logical points: two rows (tab strip + nav bar) plus
+// the column's padding. Platform code offsets the page by this constant.
+constexpr float kToolbarHeight = 96.0f;

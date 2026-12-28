@@ -695,6 +695,9 @@ float font_descent(void* font);         /* positive value */
 /* image cache */
 int  image_add_rgba(int w, int h, std::vector<uint8_t> rgba); /* returns gfx id */
 bool image_decode(const std::vector<uint8_t>& bytes, int* out_gfx_id, int* out_w, int* out_h);
+/* Copy the pixels of a decoded image back out as RGBA bytes (used by the
+ * favicon API, which keeps its own copy and frees the cache entry). */
+bool image_get_pixels(int gfx_id, int* out_w, int* out_h, std::vector<uint8_t>* out_rgba);
 void image_cache_clear();
 void image_cache_remove(int gfx_id);
 

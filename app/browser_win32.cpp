@@ -440,6 +440,28 @@ static void render_frame() {
   bool can_back = !g_tabs().empty() && g_tabs()[g_active()].can_back();
   bool can_forward = !g_tabs().empty() && g_tabs()[g_active()].can_forward();
 
+  // Favicons: mirror each tab's icon pixels into the toolbar so the tab strip
+  // can draw them. The UI module owns texture creation and drops entries past
+  // the tab count, so this only grows the vector. get_favicon_version() is a
+  // cheap counter, so pixels are copied only when the icon actually changed.
+  if (g_cui.tab_favicons.size() < g_tabs().size())
+    g_cui.tab_favicons.resize(g_tabs().size());
+  for (size_t i = 0; i < g_tabs().size(); i++) {
+    CUIBrowserUI::TabFavicon& f = g_cui.tab_favicons[i];
+    uint64_t ver = get_favicon_version(g_tabs()[i].inst);
+    if (ver == f.ver) continue;
+    f.ver = ver;
+    int fw = 0, fh = 0;
+    int need = get_favicon(g_tabs()[i].inst, nullptr, 0, &fw, &fh);
+    if (need <= 0) { f.rgba.clear(); f.w = f.h = 0; continue; }
+    std::vector<uint8_t> pix((size_t)need);
+    int got = get_favicon(g_tabs()[i].inst, pix.data(), (size_t)need, &fw, &fh);
+    if (got != need || fw <= 0 || fh <= 0) { f.rgba.clear(); f.w = f.h = 0; continue; }
+    f.rgba.swap(pix);
+    f.w = fw;
+    f.h = fh;
+  }
+
   CUIToolbarAction act = cui_ui_toolbar(g_cui,
                                         (int)g_tabs().size(),
                                         tab_titles.data(),

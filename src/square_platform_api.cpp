@@ -2071,6 +2071,27 @@ const char* square_get_url(square_instance* p) {
   return copy.c_str();
 }
 
+int get_favicon(square_instance* p, uint8_t* buf, size_t cap, int* out_w, int* out_h) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 0;
+  std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+  if (inst->favicon_rgba.empty()) return 0;
+  size_t need = inst->favicon_rgba.size();
+  if (buf && need > 0) {
+    size_t n = need < cap ? need : cap;
+    memcpy(buf, inst->favicon_rgba.data(), n);
+  }
+  if (out_w) *out_w = inst->favicon_w;
+  if (out_h) *out_h = inst->favicon_h;
+  return (int)need;
+}
+
+uint64_t get_favicon_version(square_instance* p) {
+  Instance* inst = as_inst(p);
+  if (!inst) return 0;
+  return inst->favicon_ver.load(std::memory_order_relaxed);
+}
+
 int square_get_page_size(square_instance* p, int* out_w, int* out_h) {
   Instance* inst = as_inst(p);
   if (!inst) return 0;

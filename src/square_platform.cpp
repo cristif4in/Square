@@ -792,6 +792,204 @@ void request_image_fetch(Instance* inst, const std::string& raw_url) {
   if (inst) inst->images.request(raw_url);
 }
 
+/* --- favicon (site icon) ---------------------------------------------------
+ * The standard way a browser gets a site's icon: <link> elements whose rel
+ * contains an icon keyword (apple-touch-icon, icon, shortcut, fluid-icon),
+ * resolved against the document, largest declared size first; /favicon.ico
+ * at the origin is the last resort. The DOM scan runs on the page thread
+ * (the document is alive there); fetches and decodes run on the worker pool
+ * so the load pipeline is never blocked. The first candidate that decodes
+ * wins; favicon_epoch drops results that land after a newer navigation
+ * already started. Known limitation: icons a page's JS inserts long after
+ * READY are not picked up (one rescan runs at the READY transition). */
+
+/* Pull the largest PNG entry out of an .ico container. The vendored
+ * stb_image has no ICO/BMP decoder, and modern .ico files almost always
+ * embed PNG; BMP-only containers are skipped (the candidate is tried as-is
+ * and simply fails to decode). */
+static bool ico_extract_png(const std::vector<uint8_t>& body, std::vector<uint8_t>* out) {
+  if (body.size() < 22 || body[0] != 0 || body[1] != 0 || body[2] != 1 || body[3] != 0)
+    return false;
+  int count = (int)(body[4] | ((int)body[5] << 8));
+  size_t best_off = 0, best_size = 0;
+  int best_area = -1;
+  for (int i = 0; i < count && i < 256; i++) {
+    size_t e = 6 + (size_t)i * 16;
+    if (e + 16 > body.size()) break;
+    /* ICONDIRENTRY: width height colorcount reserved planes bitcount
+     * bytesinres imageoffset (16 bytes; 0 width/height means 256) */
+    int w = body[e], h = body[e + 1];
+    if (w == 0) w = 256;
+    if (h == 0) h = 256;
+    uint64_t size = (uint64_t)body[e + 8] | ((uint64_t)body[e + 9] << 8) |
+                    ((uint64_t)body[e + 10] << 16) | ((uint64_t)body[e + 11] << 24);
+    uint64_t off = (uint64_t)body[e + 12] | ((uint64_t)body[e + 13] << 8) |
+                   ((uint64_t)body[e + 14] << 16) | ((uint64_t)body[e + 15] << 24);
+    if (size < 8 || off + size > body.size()) continue;
+    if (body[off] != 0x89 || body[off + 1] != 'P' || body[off + 2] != 'N' ||
+        body[off + 3] != 'G')
+      continue; /* PNG entries only */
+    int area = w * h;
+    if (area > best_area) { best_area = area; best_off = (size_t)off; best_size = (size_t)size; }
+  }
+  if (best_area < 0) return false;
+  out->assign(body.begin() + (ptrdiff_t)best_off,
+              body.begin() + (ptrdiff_t)(best_off + best_size));
+  return true;
+}
+
+/* Largest dimension declared in a <link sizes="192x192 32x32"> attribute
+ * (0 when absent or unparseable; "any" yields 0). */
+static int favicon_sizes_max(const std::string& sizes) {
+  int best = 0;
+  size_t p = 0;
+  while (p < sizes.size()) {
+    size_t xs = sizes.find('x', p);
+    size_t xs_u = sizes.find('X', p);
+    if (xs_u != std::string::npos && (xs == std::string::npos || xs_u < xs)) xs = xs_u;
+    if (xs == std::string::npos) break;
+    long w = strtol(sizes.substr(p, xs - p).c_str(), nullptr, 10);
+    long h = strtol(sizes.c_str() + xs + 1, nullptr, 10);
+    if (w > 0 && h > 0) best = std::max(best, (int)std::max(w, h));
+    p = xs + 1;
+  }
+  return best;
+}
+
+/* Priority of a <link rel> value: 0 apple-touch-icon, 1 icon/shortcut,
+ * 2 fluid-icon/moz-icon; -1 when the rel declares no icon at all. */
+static int favicon_rel_rank(const std::string& rel) {
+  int rank = -1;
+  size_t p = 0;
+  while (p <= rel.size()) {
+    size_t sp = rel.find_first_not_of(" \t\r\n\f", p);
+    if (sp == std::string::npos) break;
+    size_t e = rel.find_first_of(" \t\r\n\f", sp);
+    if (e == std::string::npos) e = rel.size();
+    std::string tok = plat_lc(rel.substr(sp, e - sp));
+    p = e + 1;
+    int r = -1;
+    if (tok == "apple-touch-icon") r = 0;
+    else if (tok == "icon" || tok == "shortcut") r = 1;
+    else if (tok == "fluid-icon" || tok == "moz-icon") r = 2;
+    if (r >= 0 && (rank < 0 || r < rank)) rank = r;
+  }
+  return rank;
+}
+
+static void favicon_try_store(Instance* inst, uint64_t epoch, std::vector<uint8_t>&& rgba,
+                              int w, int h) {
+  if (inst->cancel.load()) return;
+  if (inst->favicon_epoch.load(std::memory_order_relaxed) != epoch) return;
+  std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+  if (inst->favicon_epoch.load(std::memory_order_relaxed) != epoch) return;
+  inst->favicon_rgba = std::move(rgba);
+  inst->favicon_w = w;
+  inst->favicon_h = h;
+  inst->favicon_ver.fetch_add(1, std::memory_order_relaxed);
+}
+
+/* Runs on a pool thread: fetch candidates in priority order, decode the
+ * first that works and publish it. fallback ("" when none) is /favicon.ico. */
+static void favicon_fetch_job(Instance* inst, uint64_t epoch,
+                              std::vector<std::string> cands, std::string fallback) {
+  for (size_t i = 0; i <= cands.size(); i++) {
+    if (inst->cancel.load()) return;
+    std::string url = i < cands.size() ? cands[i] : fallback;
+    if (url.empty()) continue;
+    try {
+      HttpResult r = fetch_sync(inst, url, "favicon");
+      if (!r.ok || r.status >= 400 || r.body.empty()) continue;
+      const std::vector<uint8_t>* src = &r.body;
+      std::vector<uint8_t> ico;
+      if (r.body.size() >= 4 && r.body[0] == 0 && r.body[1] == 0 && r.body[2] == 1 &&
+          r.body[3] == 0 && ico_extract_png(r.body, &ico))
+        src = &ico;
+      int gfx = 0, w = 0, h = 0;
+      if (!image_decode(*src, &gfx, &w, &h)) continue;
+      std::vector<uint8_t> rgba;
+      bool ok = image_get_pixels(gfx, &w, &h, &rgba);
+      image_cache_remove(gfx); /* the favicon keeps its own copy */
+      if (ok && !rgba.empty()) favicon_try_store(inst, epoch, std::move(rgba), w, h);
+    } catch (...) {
+      engine_log(2, "[favicon] fetch failed with exception");
+    }
+  }
+}
+
+/* Page thread: scan the document for icon links, then fetch in background. */
+static void favicon_scan(Instance* inst, uint64_t epoch) {
+  /* Snapshot the document URL once under its lock: final_url is written by
+   * navigations and read here off-thread, so never touch it unlocked. */
+  std::string doc_url;
+  {
+    std::lock_guard<std::mutex> lk(inst->mtx);
+    doc_url = inst->final_url;
+  }
+  struct Cand { std::string url; int rank; int size; };
+  std::vector<Cand> cands;
+  {
+    std::lock_guard<std::recursive_mutex> dlk(inst->doc_mtx);
+    if (!inst->doc || !inst->doc->root) return;
+    std::function<void(Node*)> walk = [&](Node* n) {
+      if (n->type == N_ELEMENT && n->tag == "link") {
+        const std::string* rel = n->attr("rel");
+        const std::string* href = n->attr("href");
+        if (rel && href && !href->empty()) {
+          int rank = favicon_rel_rank(*rel);
+          if (rank >= 0) {
+            const std::string* sizes = n->attr("sizes");
+            cands.push_back(Cand{url_resolve(doc_url, *href), rank,
+                                 sizes ? favicon_sizes_max(*sizes) : 0});
+          }
+        }
+      }
+      for (Node* c : n->children) walk(c);
+    };
+    walk(inst->doc->root);
+  }
+  std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+    if (a.rank != b.rank) return a.rank < b.rank;
+    return a.size > b.size;
+  });
+  if (cands.size() > 6) cands.resize(6);
+  std::vector<std::string> urls;
+  for (auto& c : cands) urls.push_back(c.url);
+  /* /favicon.ico at the document origin as the last resort */
+  std::string fallback;
+  {
+    std::string sch, host, port, pq;
+    if (url_split(doc_url, &sch, &host, &port, &pq) &&
+        (sch == "http" || sch == "https") && !host.empty()) {
+      fallback = sch + "://" + host;
+      if (!port.empty()) fallback += ":" + port;
+      fallback += "/favicon.ico";
+    }
+  }
+  if (urls.empty() && fallback.empty()) return;
+  inst->favicon_inflight.store(true);
+  inst->pool.submit([inst, epoch, urls = std::move(urls), fallback = std::move(fallback)]() {
+    favicon_fetch_job(inst, epoch, urls, fallback);
+    inst->favicon_inflight.store(false);
+  });
+}
+
+/* Entry point: rescan=false right after the document is parsed; the event
+ * loop calls it once more at the READY transition (rescan=true) so SPAs that
+ * insert <link rel=icon> from JS still get an icon. */
+void schedule_favicon_lookup(Instance* inst, bool rescan) {
+  if (!inst) return;
+  if (rescan) {
+    if (inst->favicon_rescan_done || inst->favicon_inflight.load()) return;
+    inst->favicon_rescan_done = true;
+  }
+  {
+    std::lock_guard<std::mutex> lk(inst->favicon_mtx);
+    if (!inst->favicon_rgba.empty()) return; /* this document already has one */
+  }
+  favicon_scan(inst, inst->favicon_epoch.load(std::memory_order_relaxed));
+}
+
 static std::mutex g_iframe_mtx;
 static std::unordered_map<std::string, IframeData*> g_iframes;
 
@@ -1212,6 +1410,16 @@ void page_main(Instance* inst, std::string url) {
   inst->settings_trusted = false;
   js_module_cache_clear();
   inst->images.clear();
+  /* favicon: a new document gets a new icon; the epoch retires any fetch
+   * still in flight from the previous page */
+  {
+    std::lock_guard<std::mutex> flk(inst->favicon_mtx);
+    inst->favicon_rgba.clear();
+    inst->favicon_w = inst->favicon_h = 0;
+    inst->favicon_ver.fetch_add(1, std::memory_order_relaxed);
+  }
+  inst->favicon_epoch.fetch_add(1, std::memory_order_relaxed);
+  inst->favicon_rescan_done = false;
   inst->sel = TextSelection{};
   inst->sel_dragging = false;
   inst->sel_dirty = false;
@@ -1280,6 +1488,7 @@ void page_main(Instance* inst, std::string url) {
   install_image_fetch_hook(inst);
   { std::lock_guard<std::mutex> lk(inst->mtx); inst->page_title = inst->doc->title; }
   engine_log(1, "parsed: %d bytes, title='%s'", (int)html.size(), inst->doc->title.c_str());
+  schedule_favicon_lookup(inst, false);
 
   /* --- stylesheets --- */
   set_state(inst, SQ_STATE_STYLES, 0.3f, "styles");
@@ -2031,6 +2240,7 @@ js_done:;
         std::lock_guard<std::recursive_mutex> doclk2(inst->doc_mtx);
         refresh_page(inst);
         set_state(inst, SQ_STATE_READY, 1.f, "ready");
+        schedule_favicon_lookup(inst, true); /* late <link rel=icon> rescan */
       }
     } else if (now - last_frame > 100) {
       /* idle: one 8 ms sleep instead of 8 ms plus an extra 2 ms wake-up */

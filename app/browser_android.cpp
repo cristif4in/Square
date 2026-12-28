@@ -11,6 +11,13 @@
 #include <string>
 #include <vector>
 
+#ifdef __ANDROID__
+// Defined in app/square_android_jni.cpp; forwards to
+// org.square.browser.SquareNativeActivity.showKeyboard()/hideKeyboard().
+extern "C" void square_android_show_keyboard(void);
+extern "C" void square_android_hide_keyboard(void);
+#endif
+
 namespace {
 
 struct Tab {
@@ -38,6 +45,7 @@ struct Browser {
   float page_top = kToolbarHeight;
   bool pointer_down = false;
   bool page_drag = false;
+  bool kb_shown = false; // soft keyboard visibility mirrors addr_focused
   float down_x = 0, down_y = 0, last_y = 0;
   int drag_scroll = 0;
 
@@ -295,6 +303,29 @@ static void frame(cui_ctx* ui, void* user) {
     if (url && *url) record_page_navigation(t, url);
     titles.push_back(t.title.c_str());
   }
+
+  // Favicons: mirror each tab's icon pixels into the toolbar so the tab strip
+  // can draw them. Growing the vector is safe here; the UI module owns texture
+  // creation and drops orphaned entries when tabs close. get_favicon_version()
+  // is a cheap counter, so pixels are copied only when the icon changed.
+  if (b.toolbar.tab_favicons.size() < b.tabs.size())
+    b.toolbar.tab_favicons.resize(b.tabs.size());
+  for (size_t i = 0; i < b.tabs.size(); i++) {
+    CUIBrowserUI::TabFavicon& f = b.toolbar.tab_favicons[i];
+    uint64_t ver = get_favicon_version(b.tabs[i].engine);
+    if (ver == f.ver) continue;
+    f.ver = ver;
+    int fw = 0, fh = 0;
+    int need = get_favicon(b.tabs[i].engine, nullptr, 0, &fw, &fh);
+    if (need <= 0) { f.rgba.clear(); f.w = f.h = 0; continue; }
+    std::vector<uint8_t> pix((size_t)need);
+    int got = get_favicon(b.tabs[i].engine, pix.data(), (size_t)need, &fw, &fh);
+    if (got != need || fw <= 0 || fh <= 0) { f.rgba.clear(); f.w = f.h = 0; continue; }
+    f.rgba.swap(pix);
+    f.w = fw;
+    f.h = fh;
+  }
+
   if (!b.toolbar.addr_focused && !b.tabs.empty()) {
     std::strncpy(b.toolbar.address, b.tab().url.c_str(), sizeof(b.toolbar.address) - 1);
     b.toolbar.address[sizeof(b.toolbar.address) - 1] = '\0';
@@ -320,6 +351,17 @@ static void frame(cui_ctx* ui, void* user) {
   } else if (action == CUI_ACTION_SETTINGS) {
     navigate(b.tab(), "browser:settings");
   }
+#ifdef __ANDROID__
+  // Soft keyboard follows the address-bar focus: show it when the field gains
+  // focus (tap on the URL pill or focus restore), hide it whenever focus is
+  // lost (page tap, navigation submitted, tab close). Checked after the toolbar
+  // ran so both sides of a transition settle within one frame.
+  if (b.toolbar.addr_focused != b.kb_shown) {
+    b.kb_shown = b.toolbar.addr_focused;
+    if (b.kb_shown) square_android_show_keyboard();
+    else square_android_hide_keyboard();
+  }
+#endif
   render_page(b, size.x, size.y);
 }
 

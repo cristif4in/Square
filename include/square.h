@@ -161,6 +161,22 @@ SQRL_API int         square_get_state(square_instance* inst);
 SQRL_API void        square_wait_state(square_instance* inst, int state, int timeout_ms);
 SQRL_API const char* square_get_title(square_instance* inst);
 SQRL_API const char* square_get_url(square_instance* inst); /* final URL */
+/* Site icon (favicon) of the current document. Discovery follows the HTML
+ * standard: <link rel~="icon|shortcut|apple-touch-icon|fluid-icon"> hrefs in
+ * document order (largest declared size first within a rel rank), falling
+ * back to /favicon.ico at the document origin. Fetching/decoding happens in
+ * the background. Returns the icon's total size in bytes (w*h*4) once an
+ * icon is available, or 0 while it is absent or still loading. *out_w/*out_h
+ * receive the pixel dimensions when an icon is available. Pass buf=NULL to
+ * query size only; otherwise buf receives the RGBA pixels (straight alpha,
+ * top-down) and cap must be at least the returned size for a full copy. The
+ * icon is replaced on navigation. */
+SQRL_API int get_favicon(square_instance* inst, uint8_t* buf, size_t cap,
+                         int* out_w, int* out_h);
+/* Monotonic version of the site icon, bumped whenever it is replaced or
+ * cleared. Poll this (cheap) and call get_favicon() only when it changed,
+ * instead of copying pixels every frame. */
+SQRL_API uint64_t get_favicon_version(square_instance* inst);
 SQRL_API int         square_get_page_size(square_instance* inst, int* out_w, int* out_h);
 SQRL_API void        square_get_debug_stats(square_instance* inst, square_debug_stats* out);
 /* Monotonic latest-frame version for embedded renderer hosts. */

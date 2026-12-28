@@ -294,6 +294,28 @@ void image_cache_clear() {
   for (auto& entry : g_images) delete entry.second;
   g_images.clear();
 }
+bool image_get_pixels(int gfx_id, int* out_w, int* out_h, std::vector<uint8_t>* out_rgba) {
+  if (gfx_id <= 0 || !out_rgba) return false;
+  std::lock_guard<std::mutex> lk(g_img_mtx);
+  auto it = g_images.find(gfx_id);
+  if (it == g_images.end()) return false;
+  const StoredImage* im = it->second;
+  if (!im || im->w <= 0 || im->h <= 0 ||
+      im->px.size() < (size_t)im->w * (size_t)im->h)
+    return false;
+  size_t count = (size_t)im->w * (size_t)im->h;
+  out_rgba->resize(count * 4);
+  for (size_t i = 0; i < count; i++) {
+    uint32_t c = im->px[i]; /* 0xAARRGGBB */
+    (*out_rgba)[i * 4 + 0] = (uint8_t)((c >> 16) & 255); /* R */
+    (*out_rgba)[i * 4 + 1] = (uint8_t)((c >> 8) & 255);  /* G */
+    (*out_rgba)[i * 4 + 2] = (uint8_t)(c & 255);         /* B */
+    (*out_rgba)[i * 4 + 3] = (uint8_t)((c >> 24) & 255); /* A */
+  }
+  if (out_w) *out_w = im->w;
+  if (out_h) *out_h = im->h;
+  return true;
+}
 void image_cache_remove(int gfx_id) {
   if (gfx_id <= 0) return;
   std::lock_guard<std::mutex> lk(g_img_mtx);

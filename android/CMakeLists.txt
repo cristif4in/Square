@@ -106,7 +106,8 @@ target_link_libraries(square_engine PUBLIC square_quickjs square_z square_webp s
 
 add_library(square_android SHARED
     ${CMAKE_CURRENT_LIST_DIR}/../app/browser_android.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../app/cui_browser_ui.cpp)
+    ${CMAKE_CURRENT_LIST_DIR}/../app/cui_browser_ui.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../app/square_android_jni.cpp)
 target_include_directories(square_android PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../include ${CMAKE_CURRENT_LIST_DIR}/../app ${CMAKE_CURRENT_LIST_DIR}/../thirdparty/CUI/include)
 target_link_libraries(square_android PRIVATE square_engine cui

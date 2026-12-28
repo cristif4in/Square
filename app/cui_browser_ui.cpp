@@ -105,6 +105,13 @@ void cui_ui_attach(CUIBrowserUI& cui, cui_ctx* ui) {
 }
 
 void cui_ui_shutdown(CUIBrowserUI& cui) {
+    // Favicon textures belong to the CUI context; free them before it goes away.
+    if (cui.ui) {
+        for (auto& f : cui.tab_favicons) {
+            if (f.tex) { cui_image_destroy(cui.ui, f.tex); f.tex = 0; }
+        }
+    }
+    cui.tab_favicons.clear();
     if (cui.ui && !cui.external_context) cui_destroy(cui.ui);
     cui.ui = nullptr;
     if (cui.sw) { cui_sw_destroy(cui.sw); cui.sw = nullptr; }
@@ -166,6 +173,32 @@ float cui_ui_begin_frame(CUIBrowserUI& cui) {
     return (float)dt;
 }
 
+// Sync cached favicon textures to the per-tab pixels the platform wrote into
+// tab_favicons[i].rgba. Entries past the current tab count are dropped (their
+// textures destroyed); a texture is recreated only when the engine's favicon
+// version changed since the texture was built.
+static void sync_tab_favicon_textures(CUIBrowserUI& cui, size_t tab_count) {
+    if (!cui.ui) return;
+    while (cui.tab_favicons.size() > tab_count) {
+        CUIBrowserUI::TabFavicon& f = cui.tab_favicons.back();
+        if (f.tex) { cui_image_destroy(cui.ui, f.tex); f.tex = 0; }
+        cui.tab_favicons.pop_back();
+    }
+    for (size_t i = 0; i < tab_count && i < cui.tab_favicons.size(); i++) {
+        CUIBrowserUI::TabFavicon& f = cui.tab_favicons[i];
+        if (f.rgba.empty() || f.w <= 0 || f.h <= 0) {
+            if (f.tex) { cui_image_destroy(cui.ui, f.tex); f.tex = 0; }
+            f.tex_ver = f.ver;
+            continue;
+        }
+        if (f.tex == 0 || f.tex_ver != f.ver) {
+            if (f.tex) { cui_image_destroy(cui.ui, f.tex); f.tex = 0; }
+            f.tex = cui_image_create(cui.ui, f.w, f.h, f.rgba.data());
+            f.tex_ver = f.ver;
+        }
+    }
+}
+
 CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
                                 int tab_count,
                                 const char* const* tab_titles,
@@ -184,24 +217,26 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     }
     cui.active_tab = (active_tab < (size_t)tab_count) ? active_tab : 0;
     cui.any_loading = any_loading;
+    sync_tab_favicon_textures(cui, (size_t)tab_count);
 
-    // Toolbar column: dark background, full width, fixed height
-    cui_color bg = CUI_TOKEN_COLOR(CUI_TOKEN_BACKGROUND);  // dark ~#101820
+    // Toolbar column: dark background, full width, fixed height. Row 1 is the
+    // tab strip, row 2 the navigation bar.
+    cui_color bg = CUI_TOKEN_COLOR(CUI_TOKEN_BACKGROUND);  // dark
     cui_box col{};
     col.dir = CUI_COLUMN;
     col.width = CUI_FILL;
     col.height = CUI_PX(kToolbarHeight);
     col.bg = bg;
-    col.pad = 0;
-    col.gap = 0;
+    col.pad_x = 8;
+    col.pad_top = 6;
+    col.pad_bottom = 6;
+    col.gap = 4;
     cui_box_begin(cui.ui, &col);
 
-    // Tab strip row
+    // ---- Row 1: tab strip ----
     cui_box tabs_row{};
-    tabs_row.height = CUI_PX(36);
-    tabs_row.pad_left = 8;
-    tabs_row.pad_top = 4;
-    tabs_row.gap = 5;
+    tabs_row.height = CUI_FILL;
+    tabs_row.gap = 6;
     tabs_row.align = CUI_ALIGN_CENTER;
     cui_row_begin(cui.ui, &tabs_row);
 
@@ -210,7 +245,7 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     tab_scroll.width = CUI_FILL;
     tab_scroll.height = CUI_FILL;
     tab_scroll.horizontal = true;
-    tab_scroll.gap = 4;
+    tab_scroll.gap = 6;
     cui_scroll_begin(cui.ui, &tab_scroll);
 
     cui_id active_tab_id = 0;
@@ -222,29 +257,71 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         bool act = (i == cui.active_tab);
         const char* title = cui.tab_titles[i].c_str();
         std::string label = (title && *title) ? title : "New Tab";
-        if (cui.any_loading && act) label = "⟳ " + label;
 
-        cui_button_opts bopts{};
-        bopts.variant = act ? CUI_BUTTON_PRIMARY : CUI_BUTTON_GHOST;
-        bopts.size = CUI_SIZE_SM;
-        bopts.selected = act;
-        if (cui_button_ex(cui.ui, label.c_str(), &bopts)) {
-            if (!act) {
-                action = CUI_ACTION_TAB_SWITCHED;
-                cui.tab_switch_index = i;
-            }
+        // One tab pill: a rounded surface holding the favicon, the title and
+        // the close button, with a blue underline underneath when active. The
+        // underline keeps its slot even when invisible so pills do not jump.
+        cui_box tab_col{};
+        tab_col.dir = CUI_COLUMN;
+        tab_col.gap = 2;
+        tab_col.align = CUI_ALIGN_CENTER;
+        cui_box_begin(cui.ui, &tab_col);
+
+        cui_card_opts copts{};
+        copts.id = "tab";
+        copts.hoverable = true;   // returns true when the pill body is clicked
+        copts.muted = true;       // pill surface, no border
+        copts.dir = CUI_ROW;
+        copts.align = CUI_ALIGN_CENTER;
+        copts.pad_x = 10;
+        copts.pad_y = 4;
+        copts.gap = 6;
+        bool clicked = cui_card_begin(cui.ui, &copts);
+        // A click on the nested close button makes the button (not the card)
+        // the hovered widget, so switch and close never fire together.
+        if (clicked && !act) {
+            action = CUI_ACTION_TAB_SWITCHED;
+            cui.tab_switch_index = i;
         }
-        if (act) active_tab_id = cui_last_id(cui.ui);
+        if (act) active_tab_id = cui_last_id();
+
+        // Favicon badge to the left of the title, when the page supplied one.
+        if (i < cui.tab_favicons.size() && cui.tab_favicons[i].tex) {
+            cui_image_opts im{};
+            im.width = CUI_PX(14);
+            im.height = CUI_PX(14);
+            im.radius = 7.0f;  // circular
+            cui_image_ex(cui.ui, cui.tab_favicons[i].tex, &im);
+        }
+
+        // Title, capped so one long page title cannot stretch the pill.
+        cui_text_opts topts{};
+        topts.nowrap = true;
+        topts.width = CUI_PX(150);
+        topts.color = act ? CUI_COLOR_FOREGROUND : CUI_COLOR_TEXT_SECONDARY;
+        cui_text_ex(cui.ui, label.c_str(), &topts);
 
         // Close button (small x)
-        cui_button_opts copts{};
-        copts.size = CUI_SIZE_SM;
-        copts.tooltip = "Close tab";
-        if (cui_icon_button_ex(cui.ui, CUI_ICON_X, &copts)) {
+        cui_button_opts xopts{};
+        xopts.size = CUI_SIZE_SM;
+        xopts.tooltip = "Close tab";
+        if (cui_icon_button_ex(cui.ui, CUI_ICON_X, &xopts)) {
             cui.tab_close_index = i;
             action = CUI_ACTION_TAB_CLOSED;
         }
 
+        cui_card_end(cui.ui);
+
+        // Blue accent underline for the active tab.
+        cui_box ul{};
+        ul.width = CUI_FILL;
+        ul.height = CUI_PX(3);
+        ul.radius = 1.5f;
+        ul.bg = act ? CUI_COLOR_ACCENT : CUI_TRANSPARENT;
+        cui_box_begin(cui.ui, &ul);
+        cui_box_end(cui.ui);
+
+        cui_box_end(cui.ui);  // tab_col
         cui_pop_id(cui.ui);
     }
     cui_scroll_end(cui.ui);
@@ -255,24 +332,22 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     ntopts.variant = CUI_BUTTON_GHOST;
     ntopts.size = CUI_SIZE_SM;
     ntopts.tooltip = "New tab (Ctrl+T)";
-    if (cui_button_ex(cui.ui, "+", &ntopts)) {
+    if (cui_icon_button_ex(cui.ui, CUI_ICON_PLUS, &ntopts)) {
         action = CUI_ACTION_NEW_TAB;
     }
 
-    cui_box_end(cui.ui);
+    cui_box_end(cui.ui);  // tabs_row
 
-    // Gap between tab strip and address row
-    cui_gap(cui.ui, 3);
-
-    // Address row
-    cui_box addr_row{};
-    addr_row.height = CUI_PX(34);
-    addr_row.gap = 5;
-    addr_row.align = CUI_ALIGN_CENTER;
-    cui_row_begin(cui.ui, &addr_row);
+    // ---- Row 2: navigation bar ----
+    cui_box nav_row{};
+    nav_row.height = CUI_PX(36);
+    nav_row.gap = 6;
+    nav_row.align = CUI_ALIGN_CENTER;
+    cui_row_begin(cui.ui, &nav_row);
 
     // Back button
     cui_button_opts bopts2{};
+    bopts2.variant = CUI_BUTTON_GHOST;
     bopts2.size = CUI_SIZE_SM;
     bopts2.disabled = !can_back;
     bopts2.tooltip = can_back ? "Back (Alt+Left)" : nullptr;
@@ -280,21 +355,32 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_BACK;
     }
 
+    // Forward button
+    cui_button_opts fopts{};
+    fopts.variant = CUI_BUTTON_GHOST;
+    fopts.size = CUI_SIZE_SM;
+    fopts.disabled = !can_forward;
+    fopts.tooltip = can_forward ? "Forward (Alt+Right)" : nullptr;
+    if (cui_icon_button_ex(cui.ui, CUI_ICON_ARROW_RIGHT, &fopts)) {
+        action = CUI_ACTION_FORWARD;
+    }
+
     // Reload button
     cui_button_opts ropts{};
+    ropts.variant = CUI_BUTTON_GHOST;
     ropts.size = CUI_SIZE_SM;
     ropts.tooltip = "Reload (Ctrl+R / F5)";
     if (cui_icon_button_ex(cui.ui, CUI_ICON_REFRESH_CW, &ropts)) {
         action = CUI_ACTION_RELOAD;
     }
 
-    // Address field: search field with magnifier icon and placeholder
+    // URL pill: rounded input with an info icon at its left.
     cui_input_opts aopts{};
     aopts.placeholder = "Search or type a URL";
-    aopts.icon = CUI_ICON_SEARCH;
+    aopts.icon = CUI_ICON_INFO;
     aopts.size = CUI_SIZE_MD;
     aopts.width = CUI_FILL;
-    int flags = cui_search_ex(cui.ui, "address", cui.address, sizeof(cui.address), &aopts);
+    int flags = cui_input_ex(cui.ui, "address", cui.address, sizeof(cui.address), &aopts);
 
     // Track focus changes. A focus request is only made by tapping the field.
     if (flags & CUI_FOCUSED) cui.addr_focused = true;
@@ -312,17 +398,25 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_NAVIGATE;
     }
 
-    // Gear / settings button at the far right
+    // Star (bookmark) button. Inert: no bookmark feature exists yet.
+    cui_button_opts sopts{};
+    sopts.variant = CUI_BUTTON_GHOST;
+    sopts.size = CUI_SIZE_SM;
+    sopts.tooltip = "Bookmark this page";
+    cui_icon_button_ex(cui.ui, CUI_ICON_STAR, &sopts);
+
+    // Overflow button at the far right; opens the settings page.
     cui_button_opts gopts{};
+    gopts.variant = CUI_BUTTON_GHOST;
     gopts.size = CUI_SIZE_SM;
-    gopts.tooltip = "Settings";
-    if (cui_icon_button_ex(cui.ui, CUI_ICON_SETTINGS, &gopts)) {
+    gopts.tooltip = "More options";
+    if (cui_icon_button_ex(cui.ui, CUI_ICON_ELLIPSIS_VERTICAL, &gopts)) {
         action = CUI_ACTION_SETTINGS;
     }
 
-    cui_box_end(cui.ui);
+    cui_box_end(cui.ui);  // nav_row
 
-    cui_box_end(cui.ui);
+    cui_box_end(cui.ui);  // column
 
     cui.last_action = action;
     return action;

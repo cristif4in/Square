@@ -225,6 +225,19 @@ struct Instance {
   Box* root_box = nullptr;
   std::string page_title;
   std::string final_url;
+  /* Favicon of the current document (schedule_favicon_lookup in
+   * square_platform.cpp). Pixels are copied out of the gfx cache once and
+   * kept here; favicon_epoch increments on every navigation so a fetch that
+   * lands after the next page started cannot publish a stale icon. */
+  std::mutex favicon_mtx;
+  std::vector<uint8_t> favicon_rgba;
+  int favicon_w = 0, favicon_h = 0;
+  std::atomic<uint64_t> favicon_epoch{0};
+  /* Bumped whenever favicon_rgba is replaced (publish) or cleared (nav), so
+   * hosts can poll get_favicon_version() and copy pixels only on change. */
+  std::atomic<uint64_t> favicon_ver{0};
+  std::atomic<bool> favicon_inflight{false}; /* a favicon fetch job is running */
+  bool favicon_rescan_done = false; /* page thread: one late <link rel=icon> rescan per navigation */
   /* Unforgeable-as-capability flag for the built-in settings page: set
    * only by the native loader in page_main (browser:settings branch) and
    * cleared on every other document load. Never derived from final_url,
@@ -346,6 +359,10 @@ struct Instance {
  * Instance::decode_pool and commits via image_add_rgba + ImageCache::put. */
 void install_image_fetch_hook(Instance* inst);
 void request_image_fetch(Instance* inst, const std::string& raw_url);
+/* Favicon discovery: scan <link rel*=icon> in the parsed document and fetch
+ * the best candidate (plus /favicon.ico) in the background. rescan=true
+ * allows one late re-scan per navigation (called at the READY transition). */
+void schedule_favicon_lookup(Instance* inst, bool rescan);
 
 /* Internal revision of the latest painted frame; used by the tab IPC loop. */
 inline uint64_t square_frame_version(square_instance* inst) {

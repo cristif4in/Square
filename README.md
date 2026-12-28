@@ -23,7 +23,7 @@ Square is a from-scratch browser engine written in C++17. It ships as a shared l
     <td align="center" valign="top" colspan="2">
       <img width="520" alt="Wikipedia running in Square" src="https://github.com/user-attachments/assets/d6704b3a-ecdd-49c3-a16b-9531eaa12be4" />
       <br />
-      <sub><b>Wikipedia.org</b> (12/20/2026)</sub>
+      <sub><b>Wikipedia.org</b> (20/12/2026)</sub>
     </td>
   </tr>
 </table>
