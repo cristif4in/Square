@@ -1613,8 +1613,9 @@ static bool hit_text_pos(Box* b, float px, float py, Node** tn, int* off) {
         if (f.run.font) font_shape(f.run.font, f.run.text.c_str(), f.run.spacing, &g, f.run.wspace);
         int k = 0;
         while (k < (int)g.size() && f.run.x + g[k].x < px) k++;
+        if (k > (int)f.run.text.size()) k = (int)f.run.text.size();
         *tn = f.node;
-        *off = k;
+        *off = (int)(f.run.src_off + (size_t)k);
         return true;
       }
     }

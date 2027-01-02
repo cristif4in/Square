@@ -14,6 +14,7 @@ static void measure_text_item(InlineItem* it, const ComputedStyle* cs, LayoutCtx
   it->run.wspace = cs->word_spacing;
   it->run.color = cs->color;
   it->run.text = it->text;
+  it->run.src_off = it->src_off;
   it->adv = f ? font_measure_text(f, it->text.c_str(), cs->letter_spacing, cs->word_spacing) : 0;
   float asc, desc;
   float lh = line_height_px(cs, f, lc, &asc, &desc);
@@ -39,6 +40,7 @@ static void push_text_items(const std::string& data, const ComputedStyle* cs, No
           it.kind = InlineItem::I_TEXT;
           it.node = tn;
           it.text = transform_text(chunk, cs->text_transform);
+          it.src_off = st;
           measure_text_item(&it, cs, lc);
           items->push_back(it);
         }
@@ -56,6 +58,7 @@ static void push_text_items(const std::string& data, const ComputedStyle* cs, No
   const std::string txt = transform_text(src, cs->text_transform);
   size_t i = 0, n = txt.size();
   std::string word;
+  size_t word_start = 0, ws_start = 0;
   while (i < n) {
     if (isspace((unsigned char)txt[i])) {
       if (!word.empty()) {
@@ -63,20 +66,24 @@ static void push_text_items(const std::string& data, const ComputedStyle* cs, No
         it.kind = InlineItem::I_TEXT;
         it.node = tn;
         it.text = word;
+        it.src_off = word_start;
         measure_text_item(&it, cs, lc);
         items->push_back(it);
         word.clear();
       }
+      ws_start = i;
       while (i < n && isspace((unsigned char)txt[i])) i++;
       InlineItem sp;
       sp.kind = InlineItem::I_TEXT;
       sp.node = tn;
       sp.whitespace = true;
       sp.text = " ";
+      sp.src_off = ws_start;
       measure_text_item(&sp, cs, lc);
       items->push_back(sp);
       continue;
     }
+    if (word.empty()) word_start = i;
     word += txt[i];
     i++;
   }
@@ -85,6 +92,7 @@ static void push_text_items(const std::string& data, const ComputedStyle* cs, No
     it.kind = InlineItem::I_TEXT;
     it.node = tn;
     it.text = word;
+    it.src_off = word_start;
     measure_text_item(&it, cs, lc);
     items->push_back(it);
   }

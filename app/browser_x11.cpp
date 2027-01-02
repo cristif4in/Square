@@ -76,6 +76,12 @@ struct BrowserUI {
   double last_repaint = 0;
   std::vector<Tab> tabs;
   size_t active = 0;
+  cui_texture page_tex = 0;
+  std::vector<uint8_t> page_rgba;
+  std::vector<uint8_t> page_bgra;
+  int page_w = 0, page_h = 0;
+  uint64_t page_ver = 0;
+  bool page_needs_render = true;
 
   Tab& cur() { return tabs[active]; }
   square_instance* cur_inst() { return tabs[active].inst; }
@@ -315,10 +321,7 @@ static void ui_apply_scale(BrowserUI& ui) {
   for (auto& t : ui.tabs) square_set_viewport(t.inst, ui.vw, ui.vh);
 }
 
-/* Render the engine page frame into the CUI buffer, below the toolbar.
-   The caller must have already called cui_ui_render() which drew the
-   toolbar into the top of the buffer. */
-static void render_engine_frame(BrowserUI& ui) {
+static void render_page_node(BrowserUI& ui) {
   {
     int tb = (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f);
     if (ui.vw != ui.win_w || ui.vh != ui.win_h - tb) {
@@ -327,7 +330,39 @@ static void render_engine_frame(BrowserUI& ui) {
       square_set_viewport(ui.cur_inst(), ui.vw, ui.vh);
     }
   }
-  /* The image borrows CUI's stable buffer; recreate it only after resize. */
+  if (!ui.cui.ui || ui.vw <= 0 || ui.vh <= 0 || !ui.cur_inst()) return;
+  if (!ui.page_tex || ui.page_w != ui.vw || ui.page_h != ui.vh) {
+    if (ui.page_tex) { cui_image_destroy(ui.cui.ui, ui.page_tex); ui.page_tex = 0; }
+    ui.page_w = ui.vw;
+    ui.page_h = ui.vh;
+    ui.page_rgba.resize((size_t)ui.vw * (size_t)ui.vh * 4);
+    ui.page_bgra.resize((size_t)ui.vw * (size_t)ui.vh * 4);
+    ui.page_tex = cui_image_create(ui.cui.ui, ui.vw, ui.vh, ui.page_rgba.data());
+    ui.page_needs_render = true;
+  }
+  if (!ui.page_tex) return;
+  uint64_t ver = square_get_frame_version(ui.cur_inst());
+  if ((ui.page_needs_render || ver != ui.page_ver) &&
+      square_render_bgra(ui.cur_inst(), ui.page_bgra.data(), ui.vw * 4, ui.vh)) {
+    size_t n = (size_t)ui.page_w * (size_t)ui.page_h;
+    for (size_t i = 0; i < n; i++) {
+      ui.page_rgba[i * 4 + 0] = ui.page_bgra[i * 4 + 2];
+      ui.page_rgba[i * 4 + 1] = ui.page_bgra[i * 4 + 1];
+      ui.page_rgba[i * 4 + 2] = ui.page_bgra[i * 4 + 0];
+      ui.page_rgba[i * 4 + 3] = ui.page_bgra[i * 4 + 3];
+    }
+    cui_image_update(ui.cui.ui, ui.page_tex, 0, 0, ui.page_w, ui.page_h, ui.page_rgba.data(),
+                     ui.page_w * 4);
+    ui.page_ver = ver;
+    ui.page_needs_render = false;
+  }
+  cui_image_opts opts{};
+  opts.width = CUI_FILL;
+  opts.height = CUI_FILL;
+  cui_image_ex(ui.cui.ui, ui.page_tex, &opts);
+}
+
+static void x11_present(BrowserUI& ui) {
   if (!ui.img || ui.image_w != ui.win_w || ui.image_h != ui.win_h) {
     if (ui.img) XDestroyImage(ui.img);
     ui.img = XCreateImage(ui.dpy, DefaultVisual(ui.dpy, DefaultScreen(ui.dpy)),
@@ -336,12 +371,7 @@ static void render_engine_frame(BrowserUI& ui) {
     ui.image_w = ui.img ? ui.win_w : 0;
     ui.image_h = ui.img ? ui.win_h : 0;
   }
-  if (!ui.img) return;
-  int stride = ui.win_w * 4;
-  uint8_t* dst = ui.cui.buffer + (size_t)(int)(kToolbarHeight * ui.cui.ui_scale + 0.5f) * stride;
-  if (square_render_bgra(ui.cur_inst(), dst, stride, ui.vh)) {
-    XPutImage(ui.dpy, ui.win, ui.gc, ui.img, 0, 0, 0, 0, ui.win_w, ui.win_h);
-  }
+  if (ui.img) XPutImage(ui.dpy, ui.win, ui.gc, ui.img, 0, 0, 0, 0, ui.win_w, ui.win_h);
 }
 
 int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
@@ -474,7 +504,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         if (ui.drag_sb) {
           square_scrollbar_drag(ui.cur_inst(), ev.xmotion.y - (int)kToolbarHeight);
           x11_set_cursor(ui, 8);
-        } else if (cui_ui_is_over_toolbar(ui.cui, mx, my)) {
+        } else if (ui.cui.more_menu_open || cui_ui_is_over_toolbar(ui.cui, mx, my)) {
           cui_ui_input_mouse_move(ui.cui, mx, my);
           x11_set_cursor(ui, cui_cursor_kind(ui));
         } else if (ev.xmotion.y >= (int)kToolbarHeight) {
@@ -487,14 +517,16 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
         bool was_sb = ui.drag_sb;
         ui.drag_sb = false;
         float mx = (float)ev.xbutton.x, my = (float)ev.xbutton.y;
-        if (cui_ui_is_over_toolbar(ui.cui, mx, my)) {
+        if (ui.cui.more_menu_open || cui_ui_is_over_toolbar(ui.cui, mx, my)) {
           cui_ui_input_mouse_button(ui.cui, 1, false);
         } else if (!was_sb && ev.xbutton.y >= (int)kToolbarHeight) {
           square_send_click(ui.cur_inst(), mx, my - (float)kToolbarHeight, 0);
         }
       } else if (ev.type == ButtonPress) {
         float mx = (float)ev.xbutton.x, my = (float)ev.xbutton.y;
-        if (ev.xbutton.y < (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f)) {
+        if (ui.cui.more_menu_open) {
+          cui_ui_input_mouse_button(ui.cui, 1, true);
+        } else if (ev.xbutton.y < (int)(kToolbarHeight * ui.cui.ui_scale + 0.5f)) {
           ui.cui.addr_focused = true;
           cui_ui_input_mouse_button(ui.cui, 1, true);
         } else if (ev.xbutton.button == Button1 &&
@@ -506,15 +538,19 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
           ui.cui.addr_focused = false;
           square_send_mouse_down(ui.cur_inst(), mx, my - (float)kToolbarHeight, 0);
         } else if (ev.xbutton.button == Button4 || ev.xbutton.button == Button5) {
-          int pw = 0, ph = 0;
-          square_get_page_size(ui.cur_inst(), &pw, &ph);
-          int scroll_max = ph - ui.vh;
-          if (scroll_max < 0) scroll_max = 0;
-          int step = 3 * (ev.xbutton.button == Button4 ? -1 : 1) * 40;
-          int sy = square_get_scroll(ui.cur_inst()) + step;
-          if (sy < 0) sy = 0;
-          if (sy > scroll_max) sy = scroll_max;
-          square_set_scroll(ui.cur_inst(), sy);
+          if (ui.cui.more_menu_open) {
+            cui_ui_input_scroll(ui.cui, 0, ev.xbutton.button == Button4 ? 120.f : -120.f);
+          } else {
+            int pw = 0, ph = 0;
+            square_get_page_size(ui.cur_inst(), &pw, &ph);
+            int scroll_max = ph - ui.vh;
+            if (scroll_max < 0) scroll_max = 0;
+            int step = 3 * (ev.xbutton.button == Button4 ? -1 : 1) * 40;
+            int sy = square_get_scroll(ui.cur_inst()) + step;
+            if (sy < 0) sy = 0;
+            if (sy > scroll_max) sy = scroll_max;
+            square_set_scroll(ui.cur_inst(), sy);
+          }
         }
       } else if (ev.type == ClientMessage) {
         if ((Atom)ev.xclient.data.l[0] == wm_delete) quit = true;
@@ -526,7 +562,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
     }
 
     if (ui.pointer_valid) {
-      if (cui_ui_is_over_toolbar(ui.cui, ui.pointer_x, ui.pointer_y))
+      if (ui.cui.more_menu_open || cui_ui_is_over_toolbar(ui.cui, ui.pointer_x, ui.pointer_y))
         x11_set_cursor(ui, cui_cursor_kind(ui));
       else if (ui.pointer_y >= (float)(int)kToolbarHeight)
         x11_set_cursor(ui, square_cursor_at(ui.cur_inst(), ui.pointer_x,
@@ -626,9 +662,9 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
       }
     }
 
-    /* Render: CUI toolbar first (clears buffer, draws toolbar), then engine below */
+    render_page_node(ui);
     cui_ui_render(ui.cui);
-    render_engine_frame(ui);
+    x11_present(ui);
     square_telemetry_tick();
     XFlush(dpy);
 
@@ -637,6 +673,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
   }
 
   if (ui.img) XDestroyImage(ui.img);
+  if (ui.page_tex && ui.cui.ui) cui_image_destroy(ui.cui.ui, ui.page_tex);
   for (Cursor cursor : ui.cursors) if (cursor) XFreeCursor(dpy, cursor);
   XFreeGC(dpy, ui.gc);
   XDestroyWindow(dpy, win);

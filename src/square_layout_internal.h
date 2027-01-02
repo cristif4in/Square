@@ -13,6 +13,7 @@ struct InlineItem {
   Node* node = nullptr;
   Box* box = nullptr;
   std::string text;
+  size_t src_off = 0;
   TextRun run;
   float adv = 0;
   float ascent = 0, descent = 0;

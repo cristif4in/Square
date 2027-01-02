@@ -81,6 +81,12 @@ const UINT_PTR kTimerTick = 1;
 const UINT_PTR kTimerPointer = 2;
 CUIBrowserUI g_cui;
 std::string g_startup_url;
+cui_texture g_page_tex = 0;
+std::vector<uint8_t> g_page_rgba;
+std::vector<uint8_t> g_page_bgra;
+int g_page_w = 0, g_page_h = 0;
+uint64_t g_page_frame_ver = 0;
+bool g_page_needs_render = true;
 } // namespace
 
 static std::vector<Tab>& g_tabs() { return g_tabs_storage; }
@@ -425,6 +431,38 @@ static void ui_apply_scale(HWND hwnd) {
   InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+static void render_page_node() {
+  if (!g_cui.ui || g_vw <= 0 || g_vh <= 0 || !g_cur_inst()) return;
+  if (!g_page_tex || g_page_w != g_vw || g_page_h != g_vh) {
+    if (g_page_tex) { cui_image_destroy(g_cui.ui, g_page_tex); g_page_tex = 0; }
+    g_page_w = g_vw;
+    g_page_h = g_vh;
+    g_page_rgba.resize((size_t)g_vw * (size_t)g_vh * 4);
+    g_page_bgra.resize((size_t)g_vw * (size_t)g_vh * 4);
+    g_page_tex = cui_image_create(g_cui.ui, g_vw, g_vh, g_page_rgba.data());
+    g_page_needs_render = true;
+  }
+  if (!g_page_tex) return;
+  uint64_t ver = square_get_frame_version(g_cur_inst());
+  if ((g_page_needs_render || ver != g_page_frame_ver) &&
+      square_render_bgra(g_cur_inst(), g_page_bgra.data(), g_vw * 4, g_vh)) {
+    size_t n = (size_t)g_vw * (size_t)g_vh;
+    for (size_t i = 0; i < n; i++) {
+      g_page_rgba[i * 4 + 0] = g_page_bgra[i * 4 + 2];
+      g_page_rgba[i * 4 + 1] = g_page_bgra[i * 4 + 1];
+      g_page_rgba[i * 4 + 2] = g_page_bgra[i * 4 + 0];
+      g_page_rgba[i * 4 + 3] = g_page_bgra[i * 4 + 3];
+    }
+    cui_image_update(g_cui.ui, g_page_tex, 0, 0, g_vw, g_vh, g_page_rgba.data(), g_vw * 4);
+    g_page_frame_ver = ver;
+    g_page_needs_render = false;
+  }
+  cui_image_opts opts{};
+  opts.width = CUI_FILL;
+  opts.height = CUI_FILL;
+  cui_image_ex(g_cui.ui, g_page_tex, &opts);
+}
+
 /* Render one full frame: CUI toolbar + engine page, into g_cui.buffer.
    Called from WM_TIMER. */
 static void render_frame() {
@@ -525,15 +563,8 @@ static void render_frame() {
     }
   }
 
-  /* Render CUI toolbar into buffer (clears buffer, draws toolbar) */
+  render_page_node();
   cui_ui_render(g_cui);
-
-  /* Render engine page into buffer below toolbar */
-  if (g_vw > 0 && g_vh > 0 && g_cur_inst()) {
-    int stride = g_cui.buffer_w * 4;
-    uint8_t* dst = g_cui.buffer + (size_t)toolbar_px() * stride;
-    square_render_bgra(g_cur_inst(), dst, stride, g_vh);
-  }
   square_telemetry_tick();
 }
 
@@ -573,7 +604,7 @@ static void update_pointer_cursor() {
   POINT pt;
   if (!GetCursorPos(&pt)) return;
   ScreenToClient(g_hwnd, &pt);
-  if (pt.y < toolbar_px())
+  if (g_cui.more_menu_open || pt.y < toolbar_px())
     SetCursor(toolbar_cursor());
   else if (pt.y >= 0 && pt.x >= 0 && pt.x < g_vw)
     SetCursor(page_cursor((float)pt.x, (float)(pt.y - toolbar_px())));
@@ -681,6 +712,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
       ScreenToClient(hwnd, &pt);
       int delta = (int)GET_WHEEL_DELTA_WPARAM(wp);
+      if (g_cui.more_menu_open) {
+        cui_ui_input_scroll(g_cui, 0, delta);
+        return 0;
+      }
       if (pt.y < toolbar_px()) {
         if (!g_tabs().empty()) {
           size_t n = g_tabs().size();
@@ -702,7 +737,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
-      if (cui_ui_is_over_toolbar(g_cui, x, y)) {
+      if (g_cui.more_menu_open || cui_ui_is_over_toolbar(g_cui, x, y)) {
         /* Leaving the page: drop its hover style so no element stays lit. */
         if (g_pointer_in_page && g_cur_inst()) {
           g_pointer_in_page = false;
@@ -739,7 +774,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
-      if (y >= (float)toolbar_px()) {
+      if (g_cui.more_menu_open) {
+        cui_ui_input_mouse_button(g_cui, 1, true);
+        SetCapture(hwnd);
+      } else if (y >= (float)toolbar_px()) {
         /* The page takes the keyboard away from the address bar. */
         g_cui.addr_focused = false;
         cui_ui_blur(g_cui);
@@ -759,8 +797,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONUP: {
       float x = (float)(short)LOWORD(lp), y = (float)(short)HIWORD(lp);
-      if (cui_ui_is_over_toolbar(g_cui, x, y)) {
+      if (g_cui.more_menu_open || cui_ui_is_over_toolbar(g_cui, x, y)) {
         cui_ui_input_mouse_button(g_cui, 1, false);
+        ReleaseCapture();
       } else if (y >= (float)toolbar_px()) {
         SetFocus(hwnd);
         square_send_click(g_cur_inst(), x, y - (float)toolbar_px(), 0);
@@ -866,6 +905,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
       KillTimer(hwnd, kTimerTick);
       KillTimer(hwnd, kTimerPointer);
+      if (g_page_tex && g_cui.ui) { cui_image_destroy(g_cui.ui, g_page_tex); g_page_tex = 0; }
       cui_ui_shutdown(g_cui);
       if (g_dib) { DeleteObject(g_dib); g_dib = nullptr; }
       if (g_bg_brush) { DeleteObject(g_bg_brush); g_bg_brush = nullptr; }

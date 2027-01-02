@@ -27,12 +27,13 @@ struct PaintCtx {
 };
 static const int kMaxPaintDepth = 512;
 
-static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t len, size_t* c0,
-                           size_t* c1);
+static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t run_off, size_t run_len,
+                           size_t* c0, size_t* c1);
 
 static void paint_selected_text(Surface& s, const InlineFrag& f, PaintCtx& ctx) {
   size_t c0 = 0, c1 = 0;
-  if (!text_sel_range(ctx.sel, f.node, f.run.text.size(), &c0, &c1) || c1 <= c0) return;
+  if (!text_sel_range(ctx.sel, f.node, f.run.src_off, f.run.text.size(), &c0, &c1) || c1 <= c0)
+    return;
   auto prefix_x = [&](int k) {
     if (k <= 0) return 0.f;
     std::vector<GlyphPos> g;
@@ -116,18 +117,18 @@ static int node_order_cmp(const Node* a, const Node* b) {
   return i == 0 ? -1 : 1;
 }
 
-static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t len, size_t* c0,
-                           size_t* c1) {
+static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t run_off, size_t run_len,
+                           size_t* c0, size_t* c1) {
   *c0 = 0;
   *c1 = 0;
-  if (!sel || !sel->anchor || !sel->focus || !tn || len == 0) return false;
+  if (!sel || !sel->anchor || !sel->focus || !tn) return false;
   if (tn != sel->anchor && tn != sel->focus) {
     int ord = node_order_cmp(sel->anchor, sel->focus);
     const Node* first = ord <= 0 ? sel->anchor : sel->focus;
     const Node* last = ord <= 0 ? sel->focus : sel->anchor;
     if (node_order_cmp(tn, first) > 0 && node_order_cmp(tn, last) < 0) {
       *c0 = 0;
-      *c1 = len;
+      *c1 = run_len;
       return true;
     }
     return false;
@@ -137,13 +138,14 @@ static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t len,
   int first_off = ord <= 0 ? sel->anchor_off : sel->focus_off;
   const Node* last = ord <= 0 ? sel->focus : sel->anchor;
   int last_off = ord <= 0 ? sel->focus_off : sel->anchor_off;
-  bool is_first = tn == first;
-  bool is_last = tn == last;
-  size_t s0 = is_first ? (size_t)std::max(0, first_off) : 0;
-  size_t s1 = is_last ? (size_t)std::min((int)len, std::max(0, last_off)) : len;
-  if (s1 <= s0) return false;
-  *c0 = s0;
-  *c1 = s1;
+  size_t dlen = tn->data.size();
+  size_t s0 = (size_t)std::max(0, std::min<int>(first_off, (int)dlen));
+  size_t s1 = (size_t)std::max(0, std::min<int>(last_off, (int)dlen));
+  size_t lo = std::max(s0, run_off);
+  size_t hi = std::min(s1, run_off + run_len);
+  if (hi <= lo) return false;
+  *c0 = lo - run_off;
+  *c1 = hi - run_off;
   return true;
 }
 
@@ -165,7 +167,7 @@ static void paint_frags(Box* container, PaintCtx& ctx) {
         {
           size_t c0 = 0, c1 = 0;
           if (ctx.sel && f.node && f.node->sel_style && f.node->sel_style->color.a > 0 &&
-              text_sel_range(ctx.sel, f.node, f.run.text.size(), &c0, &c1) && c0 == 0 &&
+              text_sel_range(ctx.sel, f.node, f.run.src_off, f.run.text.size(), &c0, &c1) && c0 == 0 &&
               c1 == f.run.text.size())
             run_col = f.node->sel_style->color;
         }

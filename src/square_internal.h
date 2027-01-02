@@ -507,6 +507,7 @@ struct GlyphPos { uint32_t gi; float x; void* font = nullptr; /* set when a fall
 
 struct TextRun {
   std::string text;                      /* already transformed (upper/lower) */
+  size_t src_off = 0;
   void* font = nullptr;                  /* gfx FontHandle */
   float size = 16, spacing = 0, wspace = 0;
   Color color{255, 0, 0, 0};
