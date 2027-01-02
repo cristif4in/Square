@@ -58,6 +58,13 @@ static std::string normalize_url(std::string text) {
   size_t b = text.find_last_not_of(" \t\r\n");
   if (a == std::string::npos) return "browser:settings";
   text = text.substr(a, b - a + 1);
+  {
+    std::string clean;
+    clean.reserve(text.size());
+    for (char c : text)
+      if (c != '\t' && c != '\r' && c != '\n') clean.push_back(c);
+    text.swap(clean);
+  }
   if (text.find(' ') != std::string::npos) {
     std::string q;
     for (char c : text) q += c == ' ' ? '+' : c;

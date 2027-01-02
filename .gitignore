@@ -13,6 +13,7 @@ android/openssl/
 *.def
 page.png
 test.txt
+.andorra
 
 
 # misc

@@ -170,6 +170,14 @@ static size_t scheme_colon(const std::string& url) {
   return std::string::npos;
 }
 
+static std::string url_strip_ctl(const std::string& url) {
+  std::string out;
+  out.reserve(url.size());
+  for (char c : url)
+    if (c != '\t' && c != '\r' && c != '\n') out.push_back(c);
+  return out;
+}
+
 bool url_split(const std::string& url, std::string* scheme, std::string* host,
                std::string* port, std::string* path_query) {
   size_t p = scheme_colon(url);
@@ -233,19 +241,20 @@ static void normalize_path(std::vector<std::string>& segs) {
 }
 
 std::string url_resolve(const std::string& base, const std::string& rel) {
-  std::string r = trim_copy(rel);
+  std::string r = trim_copy(url_strip_ctl(rel));
+  std::string b = url_strip_ctl(base);
   /* strip fragment from rel if it contains one before ?-ish handling (fragments not fetched) */
   size_t h0 = r.find('#');
   if (h0 != std::string::npos && r.find('/') != std::string::npos && r.rfind('/') < h0) {
     /* keep as is; fragment removed below for results */
   }
   std::string bs, bh, bp, bq;
-  bool has_base = url_split(base, &bs, &bh, &bp, &bq);
-  if (r.empty()) { std::string out = base; size_t f = out.find('#'); if (f != std::string::npos) out = out.substr(0, f); return out; }
+  bool has_base = url_split(b, &bs, &bh, &bp, &bq);
+  if (r.empty()) { std::string out = b; size_t f = out.find('#'); if (f != std::string::npos) out = out.substr(0, f); return out; }
   if (!has_base) return r;
   if (scheme_colon(r) != std::string::npos) { size_t f = r.find('#'); return f == std::string::npos ? r : r.substr(0, f); }
   if (r.rfind("//", 0) == 0) { std::string out = bs + ":" + r; size_t f = out.find('#'); if (f != std::string::npos) out = out.substr(0, f); return out; }
-  if (r[0] == '#') return base;
+  if (r[0] == '#') return b;
   if (r.rfind("data:", 0) == 0 || r.rfind("about:", 0) == 0 || r.rfind("javascript:", 0) == 0 || r.rfind("blob:", 0) == 0) return r;
 
   std::string dir = bq;
@@ -964,7 +973,10 @@ struct SchannelStream {
      * older SDK headers, and some servers reject the resulting ClientHello. */
     sc.grbitEnabledProtocols = SP_PROT_TLS1_2_CLIENT;
     sc.dwFlags = SCH_CRED_AUTO_CRED_VALIDATION | SCH_CRED_NO_DEFAULT_CREDS |
-                 SCH_USE_STRONG_CRYPTO;
+                 SCH_USE_STRONG_CRYPTO |
+                 SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT |
+                 SCH_CRED_IGNORE_NO_REVOCATION_CHECK |
+                 SCH_CRED_IGNORE_REVOCATION_OFFLINE;
     TimeStamp exp;
     SECURITY_STATUS st = AcquireCredentialsHandleA(nullptr, (SEC_CHAR*)UNISP_NAME_A,
                                                    SECPKG_CRED_OUTBOUND, nullptr, &sc, nullptr,
@@ -1583,7 +1595,7 @@ HttpResult net_http_get(const std::string& url, const std::vector<HttpHeader>& e
                         const std::atomic<bool>* cancel, bool block_private_addrs,
                         const std::atomic<bool>* cancel2) {
   HttpResult out;
-  std::string current = url;
+  std::string current = url_strip_ctl(url);
   for (int hop = 0; hop < 8; hop++) {
     std::string scheme, host, port, pq;
     if (!url_split(current, &scheme, &host, &port, &pq)) {

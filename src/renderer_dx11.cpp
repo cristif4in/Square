@@ -918,6 +918,7 @@ void Dx11RendererBackend::paint_document(Document* doc, Box* root,
                                          const TextSelection* sel,
                                          const Rect* clip) {
   if (!doc || !surface || !surface->pix) return;
+  // this is a temp hack
   /* Keep DX11 as the configured backend, but use the CPU reference painter
    * for page documents until the GPU gradient path is corrected. */
   cpu_renderer_backend()->paint_document(doc, root, surface, images,
