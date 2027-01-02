@@ -126,6 +126,18 @@ static int tab_w(BrowserUI& ui) {
 static bool has_url_scheme(const std::string& s);
 
 static void ui_navigate(BrowserUI& ui, std::string url) {
+  size_t a = url.find_first_not_of(" \t\r\n");
+  if (a == std::string::npos) return;
+  size_t b = url.find_last_not_of(" \t\r\n");
+  url = url.substr(a, b - a + 1);
+  {
+    std::string clean;
+    clean.reserve(url.size());
+    for (char c : url)
+      if (c != '\t' && c != '\r' && c != '\n') clean.push_back(c);
+    url.swap(clean);
+  }
+  if (url.empty()) return;
   if (!has_url_scheme(url)) {
     FILE* f = fopen(url.c_str(), "rb");
     if (f) {

@@ -1804,6 +1804,8 @@ void fire_queued_clicks(Instance* inst) {
           std::string cand_sch = url_scheme_lower(cand);
           bool blocked = url_nav_scheme_blocked(cand_sch, url_scheme_lower(inst->final_url),
                                                 ctx_is_settings_page(ctx));
+          for (unsigned char ch : cand)
+            if (ch < 0x20 || ch == 0x7f) blocked = true;
           if (!blocked) nav = cand;
         }
         break;

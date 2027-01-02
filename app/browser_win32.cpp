@@ -143,6 +143,13 @@ static std::string normalize_url(const std::string& in) {
   while (a < b && isspace((unsigned char)url[a])) a++;
   while (b > a && isspace((unsigned char)url[b - 1])) b--;
   url = url.substr(a, b - a);
+  {
+    std::string clean;
+    clean.reserve(url.size());
+    for (char c : url)
+      if (c != '\t' && c != '\r' && c != '\n') clean.push_back(c);
+    url.swap(clean);
+  }
   if (url.empty() || has_scheme(url)) return url;
   FILE* f = fopen(url.c_str(), "rb");
   if (f) {

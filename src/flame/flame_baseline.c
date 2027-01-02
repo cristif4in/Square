@@ -1779,6 +1779,7 @@ int flame_baseline_compile(JSContext *ctx, JSFunctionBytecode *b)
 void flame_opt_compile(JSContext *ctx, JSFunctionBytecode *b)
 {
     FlameProfile *prof = (FlameProfile *)b->flame_prof;
+    // this is a temp hack
     /* Tier 3 is experimental: opt in via FLAME_TIER3=1 until the deopt
        resume handoff is fully validated. */
     {
@@ -2423,6 +2424,7 @@ void flame_baseline_maybe_compile(JSContext *ctx, JSFunctionBytecode *b)
     }
     if (prof && prof->no_compile)
         return;
+    // this is a temp hack
     /* conservative containment: property-store functions stay interpreted
      * until the exotic-setter teardown interaction is root-caused */
     if (osr_has_prop_store(b)) {
