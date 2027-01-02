@@ -144,6 +144,7 @@ struct square_instance {
   int page_w = 0, page_h = 0, scroll = 0, threads = 1;
   std::vector<uint8_t> frame;
   int frame_w = 0, frame_h = 0;
+  uint64_t frame_ver = 0;
   /* favicon cache mirrored from the tab process (MSG_FAVICON); serves
    * get_favicon()/get_favicon_version() without an IPC round trip */
   std::mutex favicon_mtx;
@@ -643,6 +644,7 @@ static void reader_loop(square_instance* inst) {
           inst->frame.assign(bytes, bytes + (size_t)stride * (size_t)h);
           inst->frame_w = w;
           inst->frame_h = h;
+          inst->frame_ver++;
         }
         break;
       }
@@ -1451,6 +1453,13 @@ int square_render_bgra(square_instance* p, uint8_t* dst, int dst_stride_bytes, i
     memcpy(dst + (size_t)y * dst_stride_bytes,
            inst->frame.data() + (size_t)y * inst->frame_w * 4, (size_t)row_bytes);
   return 1;
+}
+
+uint64_t square_get_frame_version(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst) return 0;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->frame_ver;
 }
 
 void square_set_scroll(square_instance* p, int y) {
