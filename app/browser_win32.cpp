@@ -233,6 +233,7 @@ static void tab_activate(size_t i) {
 }
 
 static void tab_new() {
+  if (g_tabs().size() >= 6) return;
   Tab t;
   t.inst = square_create();
   if (t.inst) {
@@ -481,6 +482,7 @@ static void render_frame() {
     int st = square_get_state(t.inst);
     if (st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR) any_loading = true;
   }
+  g_cui.load_progress = g_tabs().empty() ? 0.f : square_get_progress(g_tabs()[g_active()].inst);
 
   bool can_back = !g_tabs().empty() && g_tabs()[g_active()].can_back();
   bool can_forward = !g_tabs().empty() && g_tabs()[g_active()].can_forward();

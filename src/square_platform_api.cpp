@@ -2038,6 +2038,11 @@ int square_get_state(square_instance* p) {
   return inst ? inst->state.load() : SQ_STATE_IDLE;
 }
 
+float square_get_progress(square_instance* p) {
+  Instance* inst = as_inst(p);
+  return inst ? inst->progress.load() : 0.f;
+}
+
 void square_wait_state(square_instance* p, int state, int timeout_ms) {
   Instance* inst = as_inst(p);
   if (!inst) return;

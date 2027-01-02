@@ -122,30 +122,37 @@ static bool text_sel_range(const TextSelection* sel, const Node* tn, size_t run_
   *c0 = 0;
   *c1 = 0;
   if (!sel || !sel->anchor || !sel->focus || !tn) return false;
-  if (tn != sel->anchor && tn != sel->focus) {
+  size_t dlen = tn->data.size();
+  size_t lo = 0, hi = dlen;
+  if (tn == sel->anchor && tn == sel->focus) {
+    int a = std::min(sel->anchor_off, sel->focus_off);
+    int b = std::max(sel->anchor_off, sel->focus_off);
+    lo = (size_t)std::max(0, std::min(a, (int)dlen));
+    hi = (size_t)std::max(0, std::min(b, (int)dlen));
+  } else {
     int ord = node_order_cmp(sel->anchor, sel->focus);
     const Node* first = ord <= 0 ? sel->anchor : sel->focus;
+    int first_off = ord <= 0 ? sel->anchor_off : sel->focus_off;
     const Node* last = ord <= 0 ? sel->focus : sel->anchor;
-    if (node_order_cmp(tn, first) > 0 && node_order_cmp(tn, last) < 0) {
-      *c0 = 0;
-      *c1 = run_len;
-      return true;
+    int last_off = ord <= 0 ? sel->focus_off : sel->anchor_off;
+    if (tn == first) {
+      lo = (size_t)std::max(0, std::min(first_off, (int)dlen));
+      hi = dlen;
+    } else if (tn == last) {
+      lo = 0;
+      hi = (size_t)std::max(0, std::min(last_off, (int)dlen));
+    } else if (node_order_cmp(tn, first) > 0 && node_order_cmp(tn, last) < 0) {
+      lo = 0;
+      hi = dlen;
+    } else {
+      return false;
     }
-    return false;
   }
-  int ord = node_order_cmp(sel->anchor, sel->focus);
-  const Node* first = ord <= 0 ? sel->anchor : sel->focus;
-  int first_off = ord <= 0 ? sel->anchor_off : sel->focus_off;
-  const Node* last = ord <= 0 ? sel->focus : sel->anchor;
-  int last_off = ord <= 0 ? sel->focus_off : sel->anchor_off;
-  size_t dlen = tn->data.size();
-  size_t s0 = (size_t)std::max(0, std::min<int>(first_off, (int)dlen));
-  size_t s1 = (size_t)std::max(0, std::min<int>(last_off, (int)dlen));
-  size_t lo = std::max(s0, run_off);
-  size_t hi = std::min(s1, run_off + run_len);
-  if (hi <= lo) return false;
-  *c0 = lo - run_off;
-  *c1 = hi - run_off;
+  size_t rlo = std::max(lo, run_off);
+  size_t rhi = std::min(hi, run_off + run_len);
+  if (rhi <= rlo) return false;
+  *c0 = rlo - run_off;
+  *c1 = rhi - run_off;
   return true;
 }
 

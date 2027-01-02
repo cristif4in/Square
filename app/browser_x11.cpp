@@ -586,6 +586,7 @@ int run_x11(square_instance* inst, const std::string& url, int vw, int vh) {
       int st = square_get_state(t.inst);
       if (st != SQ_STATE_IDLE && st != SQ_STATE_READY && st != SQ_STATE_ERROR) any_loading = true;
     }
+    ui.cui.load_progress = ui.tabs.empty() ? 0.f : square_get_progress(ui.cur().inst);
 
     bool can_back = !ui.tabs.empty() && ui.cur().can_back();
 

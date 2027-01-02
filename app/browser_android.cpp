@@ -315,6 +315,7 @@ static void frame(cui_ctx* ui, void* user) {
     if (url && *url) record_page_navigation(t, url);
     titles.push_back(t.title.c_str());
   }
+  b.toolbar.load_progress = b.tabs.empty() ? 0.f : square_get_progress(b.tab().engine);
 
   // Favicons: mirror each tab's icon pixels into the toolbar so the tab strip
   // can draw them. Growing the vector is safe here; the UI module owns texture

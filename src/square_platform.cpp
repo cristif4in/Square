@@ -1273,6 +1273,7 @@ void refresh_page(Instance* inst) {
 
 static void set_state(Instance* inst, int st, float progress, const char* info) {
   inst->state = st;
+  inst->progress.store(progress);
   if (st == SQ_STATE_READY) perf_milestone(g_perf.ready_us);
   if (inst->state_fn) inst->state_fn(inst->state_ud, st, progress, info ? info : "");
 }

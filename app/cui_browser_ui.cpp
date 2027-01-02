@@ -219,6 +219,16 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
     cui.any_loading = any_loading;
     sync_tab_favicon_textures(cui, (size_t)tab_count);
 
+    float target = cui.load_progress;
+    if (target < 0.f) target = 0.f;
+    if (target > 1.f) target = 1.f;
+    if (target < cui.load_shown) {
+        cui.load_shown = target;
+    } else {
+        cui.load_shown += (target - cui.load_shown) * 0.15f;
+        if (target - cui.load_shown < 0.004f) cui.load_shown = target;
+    }
+
     // Toolbar column: dark background, full width, fixed height. Row 1 is the
     // tab strip, row 2 the navigation bar.
     cui_color bg = CUI_TOKEN_COLOR(CUI_TOKEN_BACKGROUND);  // dark
@@ -361,6 +371,14 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
 
     cui_box_end(cui.ui);  // tabs_row
 
+    if (cui.load_shown > 0.002f) {
+        cui_progress_opts popts{};
+        popts.height = 3;
+        popts.width = CUI_FILL;
+        popts.tone = CUI_TONE_ACCENT;
+        cui_progress_ex(cui.ui, cui.load_shown, &popts);
+    }
+
     // ---- Row 2: navigation bar ----
     cui_box nav_row{};
     nav_row.height = CUI_PX(36);
@@ -421,7 +439,6 @@ CUIToolbarAction cui_ui_toolbar(CUIBrowserUI& cui,
         action = CUI_ACTION_NAVIGATE;
     }
 
-    // Star (bookmark) button: intentionally inert, no bookmark feature yet.
     cui_button_opts sopts{};
     sopts.variant = CUI_BUTTON_GHOST;
     sopts.size = CUI_SIZE_SM;

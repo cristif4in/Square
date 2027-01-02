@@ -158,6 +158,7 @@ SQRL_API void square_stop(square_instance* inst);
 
 /* page info */
 SQRL_API int         square_get_state(square_instance* inst);
+SQRL_API float       square_get_progress(square_instance* inst);
 SQRL_API void        square_wait_state(square_instance* inst, int state, int timeout_ms);
 SQRL_API const char* square_get_title(square_instance* inst);
 SQRL_API const char* square_get_url(square_instance* inst); /* final URL */

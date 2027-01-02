@@ -137,6 +137,7 @@ struct square_instance {
   square_state_fn state_fn = nullptr;
   void* state_ud = nullptr;
   int state = SQ_STATE_IDLE;
+  float progress = 0.f;
   std::string title, url;
   bool benchmark_load_active = false;
   std::string benchmark_load_url;
@@ -684,6 +685,7 @@ static void reader_loop(square_instance* inst) {
         if (r.i32(state) && r.f32(progress) && r.str(info)) {
           std::lock_guard<std::mutex> lk(inst->mtx);
           inst->state = state;
+          inst->progress = progress;
           if (state == SQ_STATE_READY && inst->benchmark_load_active &&
               sq_debug_enabled()) {
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1345,6 +1347,13 @@ int square_get_state(square_instance* p) {
   if (inst->dead.load()) return SQ_STATE_ERROR;
   std::lock_guard<std::mutex> lk(inst->mtx);
   return inst->state;
+}
+
+float square_get_progress(square_instance* p) {
+  square_instance* inst = as_inst(p);
+  if (!inst || inst->dead.load()) return 0.f;
+  std::lock_guard<std::mutex> lk(inst->mtx);
+  return inst->progress;
 }
 
 void square_wait_state(square_instance* p, int state, int timeout_ms) {

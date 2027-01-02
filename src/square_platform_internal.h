@@ -188,6 +188,7 @@ struct Instance {
   std::mutex mtx;                 /* protects doc/root_box/state */
   std::recursive_mutex doc_mtx;   /* serializes DOM tree access (JS thread vs layout); recursive so page JS invoked under doc_mtx (e.g. focus sync in square_send_click) may re-enter bindings on the same thread instead of self-deadlocking */
   std::atomic<int> state{SQ_STATE_IDLE};
+  std::atomic<float> progress{0.f};
   std::atomic<bool> cancel{false};
   std::atomic<bool> dirty{false}; /* DOM/style changed to relayout */
   std::atomic<bool> force_full_style{false}; /* :hover changed: descendants need full restyle */

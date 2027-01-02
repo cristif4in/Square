@@ -51,6 +51,9 @@ struct CUIBrowserUI {
     size_t active_tab = 0;
     bool   any_loading = false;
 
+    float  load_progress = 0.f;
+    float  load_shown = 0.f;
+
     // Per-tab favicons, parallel to tab_titles. The platform polls
     // get_favicon_version() and copies pixels into `rgba`/`w`/`h` only when the
     // engine icon changed; cui_ui_toolbar owns the cached `tex` and recreates it
